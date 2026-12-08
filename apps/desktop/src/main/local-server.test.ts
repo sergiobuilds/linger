@@ -52,6 +52,7 @@ import {
   anotherMeMissing,
   changeOwnerPassword,
   checkLocation,
+  checkLocationFlavorOwnership,
   computerNotOnline,
   followHttps,
   fetchLocalOwnerEmail,
@@ -62,6 +63,7 @@ import {
   windowsQuitStopAppDir,
   InstallerApi,
   installLocation,
+  writeFlavorMarker,
   legacyMigrationResult,
   parseSetCookie,
   pollDelayMs,
@@ -4143,6 +4145,19 @@ describe("LocalServerModule", () => {
     expect(again.enroll).toHaveBeenCalled();
     expect(again.module.status().legacyBackup).toBeUndefined();
     await again.host.stop("quit");
+
+    // Non-stable flavors disable legacy Simplex backup detection completely.
+    const isolated = fixture(
+      (home) => ({ ...withCheckout(home), allowLegacyMigration: false }),
+      {},
+      prepare,
+    );
+    await isolated.host.start();
+    await isolated.module.begin();
+    expect(isolated.unenroll).not.toHaveBeenCalled();
+    expect(isolated.config().legacyBackup).toBeUndefined();
+    expect(isolated.module.status().legacyBackup).toBeUndefined();
+    await isolated.host.stop("quit");
   });
 
   it("shows no download step when nothing is downloaded", async () => {
@@ -7545,6 +7560,25 @@ describe("LocalServerModule after a restart", () => {
     expect(used.showStartFailed).toHaveBeenCalledOnce();
     expect(existsSync(path.join(chosen, "installer", "args.json"))).toBe(false);
     await used.host.stop("quit");
+  });
+
+  it("skips legacy Simplex migration when allowLegacyMigration is false", async () => {
+    const f = fixture({ allowLegacyMigration: false }, enrolled, (home) => {
+      legacyInstance(home);
+      mkdirSync(path.join(home, "desktop"), { recursive: true });
+      writeFileSync(
+        path.join(home, "desktop", "local-server.json"),
+        JSON.stringify({
+          home,
+          repo: "/source",
+          origin: "http://localhost:3000",
+        }),
+      );
+    });
+    await f.host.start();
+    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
+    expect(instanceProject(f.home)).toBe("simplex-desktop-1");
+    await f.host.stop("quit");
   });
 
   it("prunes older sources in the background without blocking resume ready", async () => {

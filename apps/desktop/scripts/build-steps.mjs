@@ -46,6 +46,8 @@ export function loadBundledChangelog(desktopDir, version) {
 export function desktopEsbuildConfigs({
   desktopDir,
   version,
+  flavor = resolveBuildFlavor(desktopDir),
+  updatePublicKey = resolveBuildUpdatePublicKey(desktopDir, flavor),
   sourceArchive = null,
   sourceDependencies = null,
   bundledChangelog = loadBundledChangelog(desktopDir, version),
@@ -135,6 +137,7 @@ export async function buildInstallerBundle({
   bundledSource,
   sourceArchive = null,
   env = process.env,
+  flavor = resolveBuildFlavor(desktopDir, env.LINGER_FLAVOR, env),
   preserveNativeArchives = false,
   allowMissingNativeArchives = false,
   log = console.log,
@@ -145,10 +148,14 @@ export async function buildInstallerBundle({
   );
   const installerDist = path.resolve(desktopDir, "../linger-installer/dist");
   const targetDir = path.join(desktopDir, "dist", "installer");
+  const installerArgs = [
+    "--flavor-defines",
+    JSON.stringify(localInstallationFlavorDefines(flavor)),
+  ];
 
   await runNodeScript(
     installerScript,
-    [],
+    installerArgs,
     "installer build failed",
     desktopDir,
   );

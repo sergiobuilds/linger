@@ -160,6 +160,14 @@ export interface UpdaterOptions {
   readonly spawnRetryDelayMs?: number;
   readonly downloadMaxAttempts?: number;
   readonly downloadRetryDelayMs?: number;
+  // Directory prefixes for update staging and backup folders beside the
+  // installed app; kept distinct per flavor so side-by-side installs never
+  // remove each other's update directories.
+  readonly stagedPrefix?: string;
+  readonly oldPrefix?: string;
+  // Per-user Windows uninstall HKCU subkey updated after an archive swap;
+  // omitted from the helper config when equal to the stable default.
+  readonly uninstallRegistryKey?: string;
   // When true, BundleUpdaterModule is the single decision source via signed
   // Schema 3 `app-manifest.json`; background Shell polling skips independent
   // `manifest.json` checks so compatible shells never trigger full downloads.
@@ -195,6 +203,8 @@ const RETRY_DELAY_MS = 5 * 60_000;
 const CLEANUP_DELAY_MS = 60_000;
 const POST_BUSY_CLEANUP_DELAY_MS = 5_000;
 const OLD_PREFIX = ".Linger-old-";
+const DEFAULT_WINDOWS_UNINSTALL_KEY =
+  "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Linger";
 const WINDOWS_APPLY_COMMAND = "apply-windows-update";
 const SPAWN_RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const SPAWN_MAX_ATTEMPTS = 10;
@@ -525,8 +535,14 @@ export class UpdaterModule implements Module {
           checkStopped,
           priorStagedRef,
         } = scope;
+        let feedUrl: URL;
+        try {
+          feedUrl = new URL(feed);
+        } catch {
+          throw new UpdateError("The update feed must use https");
+        }
         const allowLoopback = allowLoopbackUpdateFeed();
-        if (!isAllowedUpdateFeedUrl(new URL(feed), { allowLoopback })) {
+        if (!isAllowedUpdateFeedUrl(feedUrl, { allowLoopback })) {
           throw new UpdateError("The update feed must use https");
         }
         const urls = feedUrls(feed);
@@ -1181,6 +1197,9 @@ export class UpdaterModule implements Module {
         throw error;
       }
       await copyFile(sourceHelper, helperPath);
+      const stagedPrefix = this.#stagedPrefix();
+      const oldPrefix = this.#oldPrefix();
+      const registryKey = this.#options.uninstallRegistryKey;
       await writeFile(
         configPath,
         JSON.stringify({
@@ -1259,7 +1278,7 @@ export class UpdaterModule implements Module {
     trackPath: (target: string) => void,
   ): Promise<string> {
     const parent = path.dirname(installDir);
-    const stagedParent = path.join(parent, `${STAGED_PREFIX}${version}`);
+    const stagedParent = path.join(parent, `${this.#stagedPrefix()}${version}`);
     trackPath(stagedParent);
     await rm(stagedParent, this.#rmOptions(true));
     await mkdir(stagedParent, { recursive: true });
@@ -1307,7 +1326,7 @@ export class UpdaterModule implements Module {
   ): Promise<string> {
     const appBundle = this.#appBundle();
     const parent = await this.#macosStagingParent(appBundle);
-    const staged = path.join(parent, `${STAGED_PREFIX}${version}`);
+    const staged = path.join(parent, `${this.#stagedPrefix()}${version}`);
     trackPath(staged);
     await rm(staged, { recursive: true, force: true });
     await mkdir(staged, { mode: 0o700 });
@@ -1391,14 +1410,15 @@ export class UpdaterModule implements Module {
     backupDir: string,
     fallbackBackupDir?: string,
   ): Promise<void> {
-    let old = path.join(backupDir, `${OLD_PREFIX}${Date.now()}`);
+    const oldPrefix = this.#oldPrefix();
+    let old = path.join(backupDir, `${oldPrefix}${Date.now()}`);
     let untrackOld = this.#trackActivePath(old);
     try {
       await rename(bundle, old);
     } catch (error) {
       untrackOld();
       if (!fallbackBackupDir || !isPermissionDenied(error)) throw error;
-      old = path.join(fallbackBackupDir, `${OLD_PREFIX}${Date.now()}`);
+      old = path.join(fallbackBackupDir, `${oldPrefix}${Date.now()}`);
       untrackOld = this.#trackActivePath(old);
       try {
         await rename(bundle, old);
@@ -1424,7 +1444,7 @@ export class UpdaterModule implements Module {
     const bundleParent = path.dirname(bundle);
     const fallbackWrapper = path.join(
       bundleParent,
-      `${STAGED_PREFIX}${version}-${randomUUID().slice(0, 8)}`,
+      `${this.#stagedPrefix()}${version}-${randomUUID().slice(0, 8)}`,
     );
     const untrackFallback = this.#trackActivePath(fallbackWrapper);
     try {
@@ -1450,6 +1470,14 @@ export class UpdaterModule implements Module {
       );
       untrackFallback();
     }
+  }
+
+  #stagedPrefix(): string {
+    return this.#options.stagedPrefix ?? STAGED_PREFIX;
+  }
+
+  #oldPrefix(): string {
+    return this.#options.oldPrefix ?? OLD_PREFIX;
   }
 
   #appBundle(): string {
@@ -1638,10 +1666,12 @@ export class UpdaterModule implements Module {
             : undefined;
       if (swapParent) {
         const isWindows = this.#options.platform === "win32";
-        const oldPrefix = isWindows ? OLD_PREFIX.toLowerCase() : OLD_PREFIX;
+        const rawOldPrefix = this.#oldPrefix();
+        const rawStagedPrefix = this.#stagedPrefix();
+        const oldPrefix = isWindows ? rawOldPrefix.toLowerCase() : rawOldPrefix;
         const stagedPrefix = isWindows
-          ? STAGED_PREFIX.toLowerCase()
-          : STAGED_PREFIX;
+          ? rawStagedPrefix.toLowerCase()
+          : rawStagedPrefix;
         for (const name of await readdir(swapParent)) {
           const normalized = isWindows ? name.toLowerCase() : name;
           if (

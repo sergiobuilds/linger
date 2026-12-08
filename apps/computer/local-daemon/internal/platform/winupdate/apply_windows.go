@@ -43,14 +43,16 @@ var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0
 // Request describes a pre-staged Windows Desktop update to apply after the
 // running application exits.
 type Request struct {
-	ParentPID    int    `json:"parentPid,omitempty"`
-	InstallDir   string `json:"installDir"`
-	StagedDir    string `json:"stagedDir"`
-	Version      string `json:"version"`
-	RegistryKey  string `json:"registryKey,omitempty"`
-	SkipRegistry bool   `json:"skipRegistry,omitempty"`
-	Relaunch     *bool  `json:"relaunch,omitempty"`
-	LogPath      string `json:"logPath,omitempty"`
+	ParentPID       int    `json:"parentPid,omitempty"`
+	InstallDir      string `json:"installDir"`
+	StagedDir       string `json:"stagedDir"`
+	Version         string `json:"version"`
+	RegistryKey     string `json:"registryKey,omitempty"`
+	SkipRegistry    bool   `json:"skipRegistry,omitempty"`
+	Relaunch        *bool  `json:"relaunch,omitempty"`
+	LogPath         string `json:"logPath,omitempty"`
+	StagedDirPrefix string `json:"stagedDirPrefix,omitempty"`
+	OldDirPrefix    string `json:"oldDirPrefix,omitempty"`
 }
 
 type applyDeps struct {
@@ -591,6 +593,15 @@ func validateRequest(req Request) (validatedRequest, error) {
 	if !versionPattern.MatchString(req.Version) {
 		return validatedRequest{}, fmt.Errorf("invalid update version %q", req.Version)
 	}
+	validatedStagedPrefix, err := validateDirPrefix(req.StagedDirPrefix, stagedDirPrefix, "stagedDirPrefix")
+	if err != nil {
+		return validatedRequest{}, err
+	}
+	validatedOldPrefix, err := validateDirPrefix(req.OldDirPrefix, oldDirPrefix, "oldDirPrefix")
+	if err != nil {
+		return validatedRequest{}, err
+	}
+	lowerStagedPrefix := strings.ToLower(validatedStagedPrefix)
 	installDir, err := validateLocalPath(req.InstallDir, "installDir")
 	if err != nil {
 		return validatedRequest{}, err
@@ -622,12 +633,12 @@ func validateRequest(req Request) (validatedRequest, error) {
 	stagedParent := filepath.Dir(stagedDir)
 	var wrapperDir string
 	switch {
-	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir)):
+	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir), lowerStagedPrefix):
 		wrapperDir = ""
-	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent)):
+	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent), lowerStagedPrefix):
 		wrapperDir = stagedParent
 	default:
-		return validatedRequest{}, errors.New("stagedDir must live inside a sibling .Linger-update-* folder beside installDir")
+		return validatedRequest{}, fmt.Errorf("stagedDir must live inside a sibling %s* folder beside installDir", validatedStagedPrefix)
 	}
 
 	if err := verifyDirChainNoReparse(installDir); err != nil {

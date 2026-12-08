@@ -16,6 +16,7 @@ export interface StartMenuShortcutDependencies {
   // unrelated portable installations.
   readonly launcherPath?: string;
   readonly appUserModelId: string;
+  readonly shortcutName?: string;
   readonly env: NodeJS.ProcessEnv;
   readonly exists?: (file: string) => boolean;
   readonly realpath?: (file: string) => string;
@@ -65,7 +66,7 @@ export function markStartMenuShortcut(
     "Windows",
     "Start Menu",
     "Programs",
-    "Linger.lnk",
+    deps.shortcutName ?? "Linger.lnk",
   );
   if (!(deps.exists ?? existsSync)(shortcut)) return false;
   let existing: ShortcutDetails;
