@@ -143,6 +143,7 @@ export async function buildInstallerBundle({
   sourceArchive = null,
   env = process.env,
   flavor = resolveBuildFlavor(desktopDir, env.LINGER_FLAVOR, env),
+  updatePublicKey = resolveBuildUpdatePublicKey(desktopDir, flavor, env),
   preserveNativeArchives = false,
   allowMissingNativeArchives = false,
   log = console.log,
@@ -155,7 +156,7 @@ export async function buildInstallerBundle({
   const targetDir = path.join(desktopDir, "dist", "installer");
   const installerArgs = [
     "--flavor-defines",
-    JSON.stringify(localInstallationFlavorDefines(flavor)),
+    JSON.stringify(localInstallationFlavorDefines(flavor, updatePublicKey)),
   ];
 
   await runNodeScript(

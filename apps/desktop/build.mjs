@@ -20,6 +20,7 @@ import {
   buildRuntime,
   RUNTIME_TARGETS,
 } from "./scripts/build-native-runtime.mjs";
+import { resolveBuildFlavor } from "./scripts/flavor.mjs";
 import { writeShellSeedManifest } from "./scripts/build-shell-seed-manifest.mjs";
 
 const desktopDir = fileURLToPath(new URL(".", import.meta.url));
@@ -207,6 +208,7 @@ const buildShellSeed = async () => {
   // for web/backend/node-native-deps.
   const { outFile, bytes } = await writeShellSeedManifest({
     appVersion: version,
+    channel,
     ...(target ? { target } : {}),
     distributionsFromFs: true,
     outFile: path.join(seedDir, "seed-manifest.json"),

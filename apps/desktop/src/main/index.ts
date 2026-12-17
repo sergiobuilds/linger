@@ -136,7 +136,7 @@ import {
 import { createProxiedFetch } from "./system-proxy.js";
 import { TrayModule } from "./tray.js";
 import { updateNotice } from "./tray-menu.js";
-import { compareVersions } from "./update-manifest.js";
+import { compareVersions, PLATFORM_TARGETS } from "./update-manifest.js";
 import { UpdaterModule, updateInstallFor } from "./updater.js";
 import { WindowManagerModule, registerAppScheme } from "./window-manager.js";
 import {
@@ -731,6 +731,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     target: bundleTarget,
     enabled:
       DESKTOP_FLAVOR.release.enableBundleUpdater &&
+      (PLATFORM_TARGETS as readonly string[]).includes(bundleTarget) &&
       (app.isPackaged || process.env.LINGER_ENABLE_BUNDLE_UPDATER === "1"),
     isLocalMode: isLocalServerMode,
     maintainsLocalModels: () => localServer.maintainsLocalModels(),
