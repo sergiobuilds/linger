@@ -4,12 +4,126 @@ const LEGACY_LOCAL_AGENT_PI_MODEL = "localmodels/localmodels-agent";
 const LEGACY_BYOK_PI_MODEL = "localmodels/localmodels-byok";
 const BYOK_PI_PROVIDER_PREFIX = "localmodels-byok/";
 const LEGACY_BYOK_PI_PROVIDER = "localmodels-byok";
+const REMOTE_KIT_LOCAL_PI_RE = /^localmodels-lib-remote\.[^/]+\/.+/i;
+const IMPORTED_LOCAL_PI_RE = /^localmodels-lib-local-/i;
+
+function isCuratedLocalPiSelector(normalized: string | undefined): boolean {
+  if (!normalized) return false;
+  return (
+    managedPiModelSource(normalized) === "local" &&
+    !REMOTE_KIT_LOCAL_PI_RE.test(normalized) &&
+    !IMPORTED_LOCAL_PI_RE.test(normalized)
+  );
+}
 
 /** Minimal Runtime model entry accepted by `findRuntimeModelMatch`. */
 export interface LocalPiRuntimeModelCandidate {
   readonly id: string;
   readonly isDefault?: boolean | undefined;
   readonly is_default?: boolean | undefined;
+  readonly aliases?: readonly string[] | undefined;
+}
+
+/** Minimal local-models snapshot row carrying physical, slot, and legacy Pi selectors. */
+export interface LocalPiAliasRow {
+  readonly slot_id?: string | undefined;
+  readonly pi_model?: string | undefined;
+  readonly slot_pi_model?: string | undefined;
+  readonly legacy_pi_models?: readonly string[] | undefined;
+}
+
+/**
+ * Indexes normalized Pi selector aliases (physical `pi_model`, canonical
+ * `slot_pi_model`, and `legacy_pi_models`) across local model rows, grouping
+ * rows that share a `slot_id` so every selector for a slot maps to all its
+ * known selectors.
+ */
+export function indexLocalPiModelAliases(
+  rows: readonly LocalPiAliasRow[] | undefined,
+): Map<string, readonly string[]> {
+  const bySelector = new Map<string, Set<string>>();
+  if (!rows || rows.length === 0) return new Map();
+
+  const slotGroups = new Map<string, Set<string>>();
+  const addNormalized = (set: Set<string>, raw: string | undefined) => {
+    const normalized = normalizeLocalPiModel(raw);
+    if (normalized && isCuratedLocalPiSelector(normalized)) {
+      set.add(normalized);
+    }
+  };
+
+  for (const row of rows) {
+    if (
+      row.pi_model &&
+      !isCuratedLocalPiSelector(normalizeLocalPiModel(row.pi_model))
+    ) {
+      continue;
+    }
+    const group = row.slot_id
+      ? (slotGroups.get(row.slot_id) ?? new Set<string>())
+      : new Set<string>();
+    if (row.slot_id && !slotGroups.has(row.slot_id)) {
+      slotGroups.set(row.slot_id, group);
+    }
+    addNormalized(group, row.pi_model);
+    addNormalized(group, row.slot_pi_model);
+    for (const legacy of row.legacy_pi_models ?? []) {
+      addNormalized(group, legacy);
+    }
+    for (const selector of group) {
+      bySelector.set(selector, group);
+    }
+  }
+
+  const result = new Map<string, readonly string[]>();
+  for (const [selector, group] of bySelector) {
+    const aliases: string[] = [];
+    for (const candidate of group) {
+      if (candidate !== selector) {
+        aliases.push(candidate);
+      }
+    }
+    if (aliases.length > 0) {
+      result.set(selector, aliases);
+    }
+  }
+  return result;
+}
+
+/**
+ * Enriches Pi runtime model options with normalized physical/legacy aliases
+ * derived from the computer's local models snapshot so persisted physical Pi
+ * selectors match canonical `slot_pi_model` entries.
+ */
+export function attachLocalPiModelAliases<
+  T extends LocalPiRuntimeModelCandidate,
+>(
+  models: readonly T[],
+  rows: readonly LocalPiAliasRow[] | undefined,
+): readonly T[] {
+  if (models.length === 0 || !rows || rows.length === 0) return models;
+  const aliasIndex = indexLocalPiModelAliases(rows);
+  if (aliasIndex.size === 0) return models;
+  let changed = false;
+  const enriched = models.map((model) => {
+    const normalizedId = normalizeLocalPiModel(model.id);
+    if (!isCuratedLocalPiSelector(normalizedId)) return model;
+    const indexed = normalizedId ? aliasIndex.get(normalizedId) : undefined;
+    if (!indexed || indexed.length === 0) return model;
+    const seen = new Set<string>();
+    const combined: string[] = [];
+    for (const raw of [...(model.aliases ?? []), ...indexed]) {
+      const normalized = normalizeLocalPiModel(raw);
+      if (normalized && normalized !== normalizedId && !seen.has(normalized)) {
+        seen.add(normalized);
+        combined.push(normalized);
+      }
+    }
+    if (combined.length === 0) return model;
+    changed = true;
+    return { ...model, aliases: combined };
+  });
+  return changed ? enriched : models;
 }
 
 /**
@@ -136,6 +250,15 @@ export function findRuntimeModelMatch<T extends LocalPiRuntimeModelCandidate>(
     ({ id }) => normalizeLocalPiModel(id) === normalized,
   );
   if (byNormalized) return byNormalized;
+  const byAlias = isCuratedLocalPiSelector(normalized)
+    ? models.find(({ aliases }) =>
+        aliases?.some((alias) => {
+          const normalizedAlias = normalizeLocalPiModel(alias);
+          return Boolean(normalizedAlias && normalizedAlias === normalized);
+        }),
+      )
+    : undefined;
+  if (byAlias) return byAlias;
   if (normalized === LEGACY_LOCAL_AGENT_PI_MODEL) {
     const localModels = models.filter(({ id }) =>
       normalizeLocalPiModel(id).startsWith(LOCAL_PI_PROVIDER_PREFIX),
