@@ -131,12 +131,16 @@ const COHORT_JOIN_WINDOW_MS = 250;
 
 /** Whether a Pi Runtime model ID belongs to the BYOK model source. */
 export function isByokModelId(id: string | undefined): boolean {
-  if (!id) return false;
-  return (
-    id === "localmodels-byok" ||
-    id === "localmodels/localmodels-byok" ||
-    id.startsWith("localmodels-byok/")
-  );
+  return managedPiModelSource(id) === "byok";
+}
+
+/** The Pi provider behind a BYOK model ID. A self-hosted server has its own, so
+ * it shares no place, limit, or cooldown with the BYOK account. */
+function byokProvider(id: string | undefined): string | undefined {
+  if (!id || !isByokModelId(id)) return undefined;
+  const provider = id.trim().split("/", 1)[0];
+  // The legacy selector "localmodels/localmodels-byok" names the BYOK account.
+  return provider === "localmodels" ? "localmodels-byok" : provider;
 }
 
 function isValidConcurrency(value: number | undefined): value is number {
@@ -154,8 +158,8 @@ function pinnedLocalConcurrency(limit: number): ConcurrencyRange {
 /**
  * Units an endpoint runs at once, from where it starts to how far probing may
  * take it. The signed-in account serves many requests and starts high.
- * BYOK endpoints follow three buckets: pinned manual or trusted private
- * `/props` concurrency (`fixed: true`), or unfixed auto probing (`1..8` via
+ * BYOK endpoints follow three buckets: pinned manual or saved slot
+ * concurrency (`fixed: true`), or unfixed auto probing (`1..8` via
  * comparable batch TPS). Verified local library concurrency stays pinned at
  * the reported slot count.
  */
@@ -188,12 +192,14 @@ export function endpointConcurrency(
     targetIsByok ||
     (!targetIsLocal && defaultModel && isByokModelId(defaultModel.id))
   ) {
+    const sameProvider = (id: string | undefined) =>
+      byokProvider(id) === byokProvider(targetModel);
     const byokModel = targetIsByok
       ? (models?.find((model) => model.id === targetModel) ??
-        (defaultModel && isByokModelId(defaultModel.id)
+        (defaultModel && sameProvider(defaultModel.id)
           ? defaultModel
           : undefined) ??
-        models?.find((model) => isByokModelId(model.id)))
+        models?.find((model) => sameProvider(model.id)))
       : defaultModel;
     if (isValidConcurrency(byokModel?.concurrency)) {
       return {
@@ -1667,7 +1673,8 @@ function priorityOf(work: ModelWork): number {
 
 function endpointModelLane(endpoint: ModelEndpoint): string | undefined {
   if (endpoint.runtimeType !== "pi" || !endpoint.model) return undefined;
-  if (isByokModelId(endpoint.model)) return "byok";
+  const byok = byokProvider(endpoint.model);
+  if (byok) return byok;
   if (managedPiModelSource(endpoint.model) === "local") {
     return `local:${normalizeLocalPiModel(endpoint.model)}`;
   }

@@ -1822,7 +1822,7 @@ describe("ComputerDaemonModule system proxy", () => {
         sequence: 201,
         publishedAt: "2026-12-06T01:02:03Z",
         version: kit.toolSource.version,
-        npmVersion: options.npmVersion ?? "0.2.9-rc.1",
+        npmVersion: options.npmVersion ?? "0.2.11-rc.1",
         sourceCommit: kit.toolSource.sourceCommit,
         compatibility: {
           cliContract: "3.1",
@@ -1904,13 +1904,13 @@ describe("ComputerDaemonModule system proxy", () => {
       const bundledKit = stageVerifiedKit(
         toolsRoot,
         bundledSha,
-        "0.2.8",
+        "0.2.10",
         "1".repeat(40),
       );
       const nextKit = stageVerifiedKit(
         toolsRoot,
         nextSha,
-        "0.2.9rc1",
+        "0.2.11rc1",
         "2".repeat(40),
       );
       writeFileSync(
@@ -1975,7 +1975,7 @@ describe("ComputerDaemonModule system proxy", () => {
         await localServer.start(ctx);
 
         // Switch Desktop beta -> stable: Restart #1 must retire active.json and
-        // rewrite config.runtimeEnvironment + computer/config.json to bundled 0.2.8.
+        // rewrite config.runtimeEnvironment + computer/config.json to bundled 0.2.10.
         config.update({ updateChannel: "stable" });
         bus.emit("update.channel_changed", "stable");
         await vi.waitFor(() => expect(children).toHaveLength(2), {
@@ -2002,7 +2002,7 @@ describe("ComputerDaemonModule system proxy", () => {
         );
 
         // Trigger Restart #2 (e.g., workspace grant change): steady-state bundled
-        // launch must keep bundled 0.2.8, never resurrect nextSha, and skip
+        // launch must keep bundled 0.2.10, never resurrect nextSha, and skip
         // redundant installedPinnedTool verification.
         vi.mocked(localmodelsTool.installedPinnedTool).mockClear();
         bus.emit("grants.changed");
@@ -2047,7 +2047,7 @@ describe("ComputerDaemonModule system proxy", () => {
     const oldKit = stageVerifiedKit(
       toolsRoot,
       "c".repeat(64),
-      "0.2.8",
+      "0.2.10",
       "3".repeat(40),
     );
     const newSha = "d".repeat(64);
@@ -2058,10 +2058,10 @@ describe("ComputerDaemonModule system proxy", () => {
         platform: process.platform,
         arch: process.arch,
         localmodelsTool: {
-          url: `https://downloads.example.com/kits/0.2.9/${currentKitTarget()}.tgz`,
+          url: `https://downloads.example.com/kits/0.2.11/${currentKitTarget()}.tgz`,
           sha256: newSha,
           bytes: 102400,
-          version: "0.2.9",
+          version: "0.2.11",
           sourceCommit: "4".repeat(40),
           manifestSha256: "e".repeat(64),
           runtimeBaselines: {
@@ -2139,13 +2139,13 @@ describe("ComputerDaemonModule system proxy", () => {
     const bundledKit = stageVerifiedKit(
       toolsRoot,
       "1".repeat(64),
-      "0.2.8",
+      "0.2.10",
       "1".repeat(40),
     );
     const nextKit = stageVerifiedKit(
       toolsRoot,
       "2".repeat(64),
-      "0.2.9rc1",
+      "0.2.11rc1",
       "2".repeat(40),
     );
     writeFileSync(
@@ -2276,7 +2276,7 @@ describe("ComputerDaemonModule system proxy", () => {
     const bundledKit = stageVerifiedKit(
       toolsRoot,
       "f".repeat(64),
-      "0.2.8",
+      "0.2.10",
       "5".repeat(40),
     );
     writeFileSync(
@@ -2352,25 +2352,25 @@ describe("ComputerDaemonModule system proxy", () => {
     const hotUpdatedKit = stageVerifiedKit(
       toolsRoot,
       "7".repeat(64),
-      "0.2.9",
+      "0.2.11",
       "7".repeat(40),
     );
     const { keyId, publicKey } = await writeSignedActiveKit(
       toolsRoot,
       hotUpdatedKit,
-      { channel: "stable", npmVersion: "0.2.9" },
+      { channel: "stable", npmVersion: "0.2.11" },
     );
-    // Shell upgrade ships distribution.json pinning 0.2.10, not yet unpacked on disk.
+    // Shell upgrade ships distribution.json pinning 0.2.12, not yet unpacked on disk.
     writeFileSync(
       path.join(installerDirectory, "distribution.json"),
       JSON.stringify({
         platform: process.platform,
         arch: process.arch,
         localmodelsTool: {
-          url: `https://downloads.example.com/kits/0.2.10/${currentKitTarget()}.tgz`,
+          url: `https://downloads.example.com/kits/0.2.12/${currentKitTarget()}.tgz`,
           sha256: "8".repeat(64),
           bytes: 102400,
-          version: "0.2.10",
+          version: "0.2.12",
           sourceCommit: "8".repeat(40),
           manifestSha256: "9".repeat(64),
           runtimeBaselines: {
@@ -2446,13 +2446,13 @@ describe("ComputerDaemonModule system proxy", () => {
       {
         name: "active_channel_disallowed",
         channel: "next" as const,
-        npmVersion: "0.2.9-rc.1",
+        npmVersion: "0.2.11-rc.1",
         minLingerVersion: "0.2.2",
       },
       {
         name: "active_incompatible",
         channel: "stable" as const,
-        npmVersion: "0.2.9",
+        npmVersion: "0.2.11",
         minLingerVersion: "9.0.0",
       },
     ].flatMap((kit) => [false, true].map((locked) => ({ ...kit, locked }))),
@@ -2470,7 +2470,7 @@ describe("ComputerDaemonModule system proxy", () => {
       const staleKit = stageVerifiedKit(
         toolsRoot,
         "4".repeat(64),
-        channel === "next" ? "0.2.9rc1" : "0.2.9",
+        channel === "next" ? "0.2.11rc1" : "0.2.11",
         "4".repeat(40),
       );
       const { keyId, publicKey } = await writeSignedActiveKit(
@@ -2478,17 +2478,17 @@ describe("ComputerDaemonModule system proxy", () => {
         staleKit,
         { channel, npmVersion, minLingerVersion },
       );
-      // Bundled 0.2.8 is not unpacked on disk so installedPinnedTool returns undefined.
+      // Bundled 0.2.10 is not unpacked on disk so installedPinnedTool returns undefined.
       writeFileSync(
         path.join(installerDirectory, "distribution.json"),
         JSON.stringify({
           platform: process.platform,
           arch: process.arch,
           localmodelsTool: {
-            url: `https://downloads.example.com/kits/0.2.8/${currentKitTarget()}.tgz`,
+            url: `https://downloads.example.com/kits/0.2.10/${currentKitTarget()}.tgz`,
             sha256: "5".repeat(64),
             bytes: 102400,
-            version: "0.2.8",
+            version: "0.2.10",
             sourceCommit: "5".repeat(40),
             manifestSha256: "6".repeat(64),
             runtimeBaselines: {

@@ -347,7 +347,9 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
     });
     const row = await findTtsRow(section, "moss-tts-nano-100m");
     expect(
-      within(section).getByText(/text is sent to the remote kit/i),
+      within(section).getByText(
+        /text is sent to the self-hosted linger model runtime/i,
+      ),
     ).toBeInTheDocument();
     expect(
       within(row).queryByRole("button", { name: /remove|delete/i }),
@@ -517,12 +519,11 @@ describe("VoiceTtsSection inside VoiceSettingsPage", () => {
 
     // Visiting Voice Settings silently pre-warms the selected idle local model
     await waitFor(() =>
-      expect(fixture.actions).toContainEqual(
-        expect.objectContaining({
-          action: "load",
-          model_id: "kokoro-v1.0-int8",
-        }),
-      ),
+      expect(fixture.actions).toContainEqual({
+        action: "load",
+        model_id: "kokoro-v1.0-int8",
+        use_gpu: true,
+      }),
     );
 
     // Inline Preview beside Voice plays the bundled static MP3 at once

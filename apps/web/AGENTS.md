@@ -128,11 +128,100 @@ tool completions and the next call, until a narrative beat or Run stop.
   site hostname and browse icon (including for legacy `teamhub_open_web`
   records) using non-completed phrasing when failed. Native reads of `.md`, `.mdx`, and `.markdown` files
   preserve the source and highlight headings, list markers, and bold spans.
-- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), pairing QR graphics (`QrCodeGraphic`), WeChat server pairing/verification, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), registry-driven network pairing (plugin-declared QR, HTTPS link, notice, input, choice and confirmation views) and manifest capabilities, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+  The optional manifest scan hint sets dialog instructions and retry wording.
+  The plugin view alone determines the active controls. A verification step
+  can keep the original QR and copy action visible alongside the input.
+  A plugin deep link pins one channel to a Computer. Otherwise prefer its
+  bound Computer and show an available alternative for explicit re-pairing.
+  Detect plugin support from inventory or a reported ACP runtime.
+- `src/features/plugins` renders Settings › Plugins from TeamHub's
+  `local_plugins` inventory. An absent list is unknown, an empty list is
+  authoritative. Allow retry when online and require a known list for import.
+  Show the execution policy switch only when its own value is reported.
+  Settings, Apps, Agent connectors and chat use `plugins/plugin-status.ts`.
+  The switch reflects enablement. Only an online, enabled connector with a
+  verified login and a successful, nonempty listing counts as connected.
+  Use the connector's tool count for listing availability. Only the Agent
+  needs tool names. A pending tool verification on a static key does not offer
+  browser sign-in. Retry locked credentials with a fingerprint-only refresh
+  and reload the Computer inventory for sibling plugins. Direct Room delivery
+  alone inserts the implicit peer before a managed Skill.
+  For unverified packages, the uninstall dialog identifies the local recovery
+  folder. Other errors do not imply that a recovery copy will be kept.
+  An anonymous listing proves only discovery. Show disconnect only for a
+  reported HTTP grant. Require a pairable channel status for pairing.
+  A diagnostic without capabilities is never a runtime. Keep removal
+  available for damaged packages. Keep package errors visible when no connector
+  reports the failure. Show connector state before capability labels when
+  attention is needed. Keep full descriptions searchable and
+  show them in details. Keep setup visible in the row. Runtime-only plugins needing
+  credentials open setup before activation. Block local runtime activation and
+  explain the Computer policy before submitting secrets if local execution is
+  explicitly off. Keep disable and removal available. Clearing a required credential
+  disables the runtime. An expired grant remains revocable in setup.
+  Explicit enable can start browser sign-in for one stdio connector reporting
+  `required` with a matching package fingerprint. Offer partial grants and
+  retries as owner actions. Poll only while authorization is pending.
+  Show an unsuccessful replacement alongside the still-connected account.
+  Use saved grant presence to offer local disconnect even on a failed probe.
+  Keep unverified access distinct from a confirmed connection.
+  HTTP MCP sign-in requires a separate owner gesture in Settings or Chat.
+  Use `rooms/cards/connection-card.tsx` for MCP prompts in chat.
+  App and browser decisions use the Room card shell. Keep the directory
+  and Settings layouts independent.
+  Show the trusted name and one line of context beside
+  the icon, with the action or status on the right. Use the installed plugin
+  icon and description for MCP. CLI links must expose the real destination
+  URL even when the Agent supplied a different label.
+  CLI and MCP actions require the same active owner DM and Agent author.
+  Agent links marked `linger:connect` identify the Computer, plugin, connector
+  and fingerprint. Match the peer's online local Computer and resolve names
+  and status from its inventory. A CLI action opens the authorization page.
+  The Skill checks the result.
+  Never use a supplied label or URL to open OAuth. Disconnect forgets just
+  this local connection. Disabling preserves the grant.
+  ZIP import requires the selected Computer to match the local Desktop identity.
+  Desktop opens the native file picker. Every plugin with the runtime capability
+  shares the full built-in setup steps, including after sign-in and while
+  editing credentials. Group `docs_url` and `subscription_url` beside the first
+  primary field or in the footer when there is none. Keep Subscription
+  disabled without a plan URL. Saved secrets use a masked placeholder. Type
+  directly to replace them. Empty fields and checks preserve stored values
+  without sending them. Saving enables the plugin. Removing one saved value
+  requires separate confirmation and must never activate a disabled plugin.
+  Keep the enable switch on the plugin row only.
+  Following a link never changes authorization. For a CLI with no input
+  fields, show its login instruction when it requests authentication.
+  Owner changes carry the reviewed fingerprint. The setup dialog keeps the one
+  it opened with. If the package changes meanwhile, block saving until the owner
+  reopens it. Credentials pass through
+  TeamHub and Agent Service to the Computer. Refresh inventory after changes.
+  Create and edit Agent use `local-computer/local-plugin.ts` for harness
+  selection and model routes. Keep explicit choices scoped to that plugin
+  during sign-in, inventory reload and moves. Never select a different ACP
+  plugin from the aggregate model list. Use the plugin's own installation hint or
+  direct the owner to Plugins when the hint is absent.
+  Search and capability filters use the selected Computer's inventory. A
+  composite package counts once in each of its categories. Open a row to
+  view details scoped by `computer` and `plugin`. Keep search and filters
+  when returning to the list. Show only reported metadata, connectors and
+  skills. Show the Computer's reason for a failed plugin or connector in
+  details. Configuration and uninstall live there too. Keep first-time
+  setup directly accessible on the list.
+  Confirm removal before deleting installation files. Direct chats keep drafts
+  editable, block sending and link to Plugins when an online Computer reports an
+  ACP binding that is removed or not ready, because it cannot start the run.
+  Local Skill suggestions insert a slash shortcut in chat. Exclude local-only
+  references from TeamHub's hosted Skill attachments.
 - `src/features/local-computer/computers-page.tsx`: Settings › Computers
   (`settings/computers`) shows only the current Computer: the one this desktop
   runs on (even while offline), else the most recently seen, preferring an
-  online one. It has no Computer list, count, or `?computer=` link; TeamHub
+  online one. Its Harness row orders installed built-ins and runtime plugins
+  before uninstalled ones, shows four cards at desktop width, and scrolls
+  horizontally. It opens the same setup dialog as Settings › Plugins. Do not add plugin
+  IDs to the built-in app list.
+  It has no Computer list, count, or `?computer=` link; TeamHub
   still knows every Computer. When the Connect flow is available (a remote
   workspace), a newer recommended Linger Computer shows a quiet `Update to
 <version>` that opens the same update dialog as a required update.
@@ -142,7 +231,12 @@ tool completions and the next call, until a narrative beat or Run stop.
   Connectors Web search group reads it with live quota. Saving a key or the
   default from either refreshes both.
 - `src/features/local-models`: Settings › Models (`settings/models?computer=<id>`).
-  Its tabs read and switch the Computer's model source (Local model, BYOK);
+  Its tabs read and switch the Computer's model source (Local model,
+  Self-hosted on supported Computers, BYOK). The Self-hosted form keeps its
+  own draft and asks the Computer to discover a server on Test or refresh.
+  Show the Kit badge and audio opt-in only for a recognized deployment.
+  A successful switch can update zero Pi Agents. Confirm removal of a saved
+  connection separately. Removing it does not switch Agents.
   Voice models live only in Settings › Voice, and service API keys live on
   Settings › Third party (`settings/services`, `ApiKeysSettings`), with an old
   `models?tab=keys` link redirecting there,
@@ -256,9 +350,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
   download the Computer accepted can be cancelled before its first progress. The status line reads Downloading with the percent done. A
   `loading` row running the one-time concurrency probe
   (`concurrency_probing: true`) distinguishes capacity checks from model startup.
-  Runtime settings show the served model and Independent Kit source for an
-  independent deployment. Keep the opaque selector for routing and preserve
-  existing Agent selections when the Computer default changes.
+  Runtime settings show the served model and `Self-hosted model` source for any
+  self-hosted server. User-visible text calls the Kit Linger Model Runtime.
+  Keep the opaque selector for routing and preserve existing Agent selections
+  when the Computer default changes.
   Model dialogs follow the app's plain style: a title, one sentence, and at
   most two buttons, with no tinted boxes, badges, or lists. Stop (the `actionUnload` action, which only frees memory: the Agents on the
   model start it again when they next need it) and Remove name the Agents that
@@ -398,8 +493,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
      choice. Refresh appears on the card of a Computer that reports local speech
      unavailable (silence auto-stop and idle-unload TTL are fixed to defaults of
      `0` and `900s`). Manages local speech models (`local-speech` invalidation
-     hints, background `load` prewarm on selection, and fallback notices) and
-     browser-local
+     hints, background `load` on explicit or automatic selection, and fallback
+     notices). Voice Settings warms an idle local selection once. Send retention
+     settings with `configure` and only the model and GPU preference with `load`.
+     Also handles browser-local
      microphone selection (`localStorage` only); there is no microphone test. Changing speech config or active speech
      provider retires idle live `VoiceControlProvider` sessions so the next
      recording picks up the new provider/model immediately without interrupting
@@ -814,6 +911,18 @@ computer` group. An absent model is downloadable unless the Computer refuses
   entered text and adjacent labels on their own text tokens.
 - Chat Markdown ends bare URLs at CJK prose punctuation without changing
   explicit links, email autolinks, or code spans.
+- An Agent can offer browser authorization in Chat with a Markdown link
+  such as `[App](<https://login.example.org/verify> "linger:authorize/my-plugin")`.
+  Render the full URL as an external link only in an active direct conversation
+  with the owner's own Agent on an online local Computer, with a mounted Skill
+  and exact declared origin. An origin alone cannot attest to the request.
+  Unmatched external destinations use normal link handling. Other contexts show plain text.
+  Use a plain app name and the provider's external HTTPS verification URL.
+  Reject credentials in the authority, local domains, same-host URLs and IP
+  literals. Never put a device code, token, or secret in messages. Show the
+  destination host and open it externally on click, skipping the preview.
+  The CLI owns login and credential storage. Verify the result and required
+  permissions before resuming work. Following a link never proves access.
 - The Room and Thread composers keep the last 50 sent messages of up to
   2,000 characters per draft scope in this browser's `localStorage`
   (`room-drafts.ts`); a full quota drops older entries, and local sign-out
@@ -843,20 +952,6 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `FolderFanDeck` is lazy-loaded (with CSS in `src/app/globals.css`) to keep
   the expanded rail and Web directory modal off the initial JS bundle budget.
   The rail steps by at most the number of previews that fit in its viewport.
-- HTML artifact previews on Desktop run inside the shell's isolated
-  `WebContentsView` via `NativeArtifactPreview` and `NativeViewSurface`
-  (`window.lingerDesktop.artifactPreview`, only for `http(s)` document-preview
-  capability URLs; `blob:` snapshots stay in the sandboxed iframe). Capacity
-  overflow, HTTP errors, and load/policy failures fail closed to an alert
-  recovery surface and never fall back to an executable main-window `<iframe>`.
-  Temporary DOM overlays hide the native view while preserving state, whereas
-  tab deactivation or sidebar collapse (`hidden || !sidebarOpen`) closes the
-  native view immediately so per-preview permissions and capture streams stop.
-  In the sidebar, HTML documents omit the duplicate `UnifiedDocumentPageHeader`
-  so the viewport stays zero-chrome at rest; Desktop hosts actions through the
-  native hover pill and custom dropdown overlay (following `useTheme()`), while
-  Web, loading, error, and download-only fallback states keep a DOM floating
-  action bar with document actions and gated Download/Retry controls.
 - Compose conditional class names with `cn` from `src/lib/cn.ts`.
 - Do not add CSS Modules or feature-level `.css` files, and do not add new hex
   colors in TSX. Use inline `style` only for runtime-computed values.

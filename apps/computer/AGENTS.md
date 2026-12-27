@@ -119,9 +119,8 @@
     manual context limits. Refresh automatic limits from the provider model
     list off the user turn. Explicit limits and positive legacy pins win.
     Match the full model ID and reuse metadata only for the same endpoint
-    and credentials. Verify OpenAI Chat structured output on save. Retry
-    missing legacy private results in the background with backoff. Never
-    infer an engine or probe private control paths based on an API URL.
+    and credentials. Verify OpenAI Chat structured output only on save.
+    Never infer an engine or probe private control paths based on an API URL.
   - For managed models the Kit owns engine classification, structured
     output support, thinking controls, prefill planning, and concurrency.
     Consume `localmodels.model-runtime/v1` on both hosts, bound to the
@@ -147,7 +146,8 @@
     `remote-kits/<provider>.json` survives Pi profile regeneration. Preserve
     older chat profiles that only have Pi credentials. Only bind chat protocols
     the Kit serves. Other deployments stay visible for management.
-    Require explicit `--kit-audio` with `--kit-url` before sending any audio or
+    Require explicit audio consent in Settings or via `--kit-audio` with
+    `--kit-url` before sending any audio or
     synthesis text to an independent Kit. Remote catalogs are read-only.
     Use the Kit HTTP client for ASR, TTS, full catalog reads and voice lists
     when the server advertises audio. Keep local lifecycle controls on the
@@ -165,6 +165,11 @@
     The Kit owns the additive request options. Linger supplies prefix IDs and
     anchors, and Pi owns the static prompt, tools and session-free execution.
     User leases preempt idle steps. Never infer opt-ins from engine names.
+    After the plan's own steps, prefill the optional `voice` prompt of the
+    static-prefix bundle as `linger-voice`, tool-free and at a call's effort,
+    with an idle step's request. A plan without idle steps skips it, because
+    voice must not hold RAM between calls. The anchor stops the prefill before
+    the call context, so renaming an assistant or a Room keeps it valid.
   - For a pending `runtime.probe_key`, wait in the background for Kit's
     instance-bound HTTP capacity measurement and publish the result immediately.
     Keep the loaded endpoint usable with one slot while capacity is pending
@@ -178,7 +183,7 @@
     Missing or incompatible projections leave the existing serving contract
     intact. Keep lifecycle operations, engine-specific adapters, telemetry
     and warm-up decisions in the Kit. The Daemon owns credentials, destination
-    checks, HTTP and persistence. Require Kit `0.2.8rc1` or later for managed
+    checks, HTTP and persistence. Require Kit `0.2.10rc1` or later for managed
     inference and check both
     policies before activation or rollback. Keep network repair off the Computer
     connection path. Revalidate parked candidates before exposing them.
@@ -341,6 +346,10 @@
   reporting sanitized `runner.local_speech` snapshots (never sending `base_url`
   or `key_file` over the wire), handling `execute:local_speech_action`, and
   relaying `execute:local_asr_transcribe` to the selected audio deployment.
+  Starting with 0.82.0, relay an explicit `is_final` as `X-Linger-ASR-Final`
+  (0 for preview, 1 for final). Return `loop_detected` only for an explicitly
+  requested preview that hit the Qwen3-ASR repetition guard. Omit both fields
+  with legacy peers because their envelope decoders are strict.
   A download or load is answered on its first Kit event. Missing the answer
   deadline leaves the job and its HTTP event stream running. Reconnect only
   the event read and skip events already delivered. Throttle snapshot updates
@@ -464,33 +473,16 @@
   owned-process cleanup) and `apps/teamhub-cli`'s secondary `validate-private-path`
   fallback when `LINGER_COMPUTER_DAEMON` is configured; its Windows-only
   `apply-windows-update <config-json>`
-  subcommand (`internal/platform/winupdate`: platform-neutral `layout.go`,
-  Windows orchestration `apply_windows.go`, and Windows filesystem/reparse/registry
-  helpers `fs_windows.go`) serves Desktop background self-updates by moving its
-  cwd to the config file's folder (Windows refuses to rename a directory that is
-  any process's cwd), waiting for the exiting Desktop PID, running bounded-parallel
-  full-tree `ComputeStagedTreeSHA256` verification immediately before promotion
-  when `stagedTreeSha256` is supplied, promoting `stagedDir`
-  into `$INSTDIR\app-<version>` without renaming `installDir` as a whole,
-  atomically advancing `$INSTDIR\current.json`, syncing the zero-lock outer thin
-  launcher (`cmd/linger-win-launcher`, compiled as `resources\launcher\Linger.exe`
-  and copied to `$INSTDIR\Linger.exe`; skipping legacy flat file sweeps unless
-  outer `Linger.exe` is positively confirmed to match the active thin launcher
-  SHA-256), preserving `Uninstall Linger.exe` + `resources\stops-services` +
-  `resources\app\dist\installer\installer.js` compat markers, logging Windows
-  Restart Manager (`RmGetList`) lock holders and writing structured
-  `update-apply-result.json` failure receipts outside `installDir` on failure,
-  updating HKCU `DisplayVersion` when `InstallLocation` matches, sweeping
-  unlocked legacy flat files best-effort once the outer launcher is confirmed
-  replaced, removing the empty `.Linger-update-*` wrapper, retained signed
-  archive, and prior failure receipt on success, and relaunching
-  `app-<version>\Linger.exe` detached with that same folder as its cwd. `cmd/linger-win-launcher` is a
-  pure-Go `-H=windowsgui` thin launcher that resolves `$INSTDIR\current.json`
-  (with highest-SemVer `app-*` fallback), launches `app-<version>\Linger.exe`
-  with `cwd` outside `installDir` and exits immediately on GUI launches (holding
-  zero lock on `$INSTDIR\Linger.exe`), and forwards `--quit` /
-  `ELECTRON_RUN_AS_NODE=1` synchronously for NSIS and legacy uninstaller
-  compatibility; nothing else calls either.
+  subcommand (`internal/platform/winupdate`) serves Desktop background
+  self-updates by moving its cwd to the config file's folder (Windows
+  refuses to rename a directory that is any process's cwd), waiting for the
+  exiting Desktop PID, preserving
+  `Uninstall Linger.exe` and `resources\stops-services`, swapping `installDir`
+  atomically with bounded retries and rollback, logging Windows Restart
+  Manager (`RmGetList`) lock holders on metadata or rename failures, updating
+  HKCU `DisplayVersion` when `InstallLocation` matches, removing the empty
+  `.Linger-update-*` wrapper, and relaunching `Linger.exe` detached with that
+  same folder as its cwd; nothing else calls either.
 - Chrome invokes `linger-computer-daemon native-messaging` (or the sibling
   `linger-computer native-messaging` launcher) as the Native Messaging host
   `com.heylinger.computer`. Each running Daemon registers its control socket
@@ -548,15 +540,19 @@
   keep low-TTFT token streaming. Use only provider-declared reasoning
   parameters for BYOK. Non-streaming
   structured calls can switch thinking off when the active profile permits
-  it and Pi enforces the native schema, leaving cloud BYOK
-  endpoints untouched, and falling back once to prompt-level schema instructions
-  (`PiNativeJSONSchema: false`) if a non-streaming native `json_schema` call
-  fails —
+  it and Pi enforces the native schema, leaving BYOK endpoints without a
+  saved thinking control untouched, and falling back once to prompt-level
+  schema instructions (`PiNativeJSONSchema: false`) if a non-streaming
+  native `json_schema` call fails —
   keeping prompt-level schema instructions when enforcement or requested
   streaming is unavailable, and resident `PiModelSessions` reuse over
   `pi --mode rpc --no-session --no-tools` for streaming/multi-turn `SessionKey`-scoped calls;
   `PiModelCall.Warmup` is excluded from the session signature so Turn 1 reuses
-  a warmed process, recoverable warm-up outcomes (empty text, `length`, or
+  a warmed process, a warm-up that starts a structured session on a local
+  or remote Kit model only reads the prompt (its one request is capped at one output token
+  and reports empty text). Only that intentional one-token `length` stop
+  skips Pi's automatic compaction and retry. Real overflow and normal turns
+  retain recovery. Recoverable warm-up outcomes (empty text, `length`, or
   `no_assistant`) retain the session only after verifying idle state, wiping
   Pi's in-memory transcript via `new_session`, re-verifying managed idle state
   via `get_state`, and re-applying any clamped `set_thinking_level` (retiring
@@ -735,55 +731,6 @@
   mode used by `internal/linger/localtools/cua_mac_query_darwin.go` (mirrored in
   embedded `mac_cg_query_darwin.swift` for unbundled developer runs, with
   automatic fallback to `/usr/bin/osascript`).
-- Live computer viewport supervision (`internal/linger/localtools/live_viewport_state.go`,
-  `live_viewport_bridge.go`, `live_viewport_capture.go`) extends the private
-  `takeoverBridge` IPC endpoint (Unix domain socket on macOS/Linux via
-  `takeover_listen_unix.go`; owner-only Named Pipe `\\.\pipe\linger-bt-<hex>`
-  with `privatefs.PipeSecurityDescriptor()` on Windows via
-  `takeover_listen_windows.go`) with `POST /live-viewport` (zero-capture
-  multi-agent `viewports[]` + `viewport` metadata discovery, ordered with
-  active `takeover` handoffs first), `POST /live-viewport/frame` (on-demand
-  read-only JPEG capture with SHA-256 versioning, `ETag`/`If-None-Match`/
-  `sinceVersion` `304` deduplication, mid-capture navigation-generation
-  rejection, and shared `encodeLiveViewportImage` / `downscaleImage`),
-  `POST /live-viewport/control` (`pause`/`resume` wired to
-  `op.pauseGate.TrySetPaused` and forwarding `{"paused": bool}` to
-  `windowShareWatcher` for compatibility with older desktop PiP helpers;
-  current buttonless `FloatingPIP.setExternalPaused` is a no-op),
-  `POST /browser-takeover/cover` (pre-captured read-only static JPEG cover
-  taken before `setPhoneViewport`), `GET /browser-takeover/lifecycle[/wait]`,
-  and `POST /browser-takeover/decision-settle` (plus lease-less `return`/
-  `cancel` while `pending`). `Manager.pauseGateEnabled()` enables `pauseGate`
-  on macOS, Windows, and Linux whenever the mobile `takeover` bridge is active
-  (and on macOS when desktop `PiP` is enabled), `nativeBrowserCall` and
-  `linuxComputerCall` honor `op.pauseGate.Wait(ctx)` before acquiring locks or
-  journal slots, and Linux `run_actions` checks `pauseGate` / revision before
-  each step so a mobile pause stops remaining steps and releases the desktop
-  lease cleanly. Agent Chrome capture opens an ephemeral read-only CDP
-  connection (`Target.attachToTarget` + `Page.captureScreenshot` + awaited
-  `Target.detachFromTarget`) serialized with `pinTakeoverPage` via
-  `acquireViewportCaptureSlot`, rejects frames while a returned page target is
-  pending cleanup, and never modifies viewport metrics; `user_chrome` captures
-  tab-scoped read-only frames through the active extension-owned Playwright MCP
-  client (`browser_observe_screenshot` via `requestUnobserved` under
-  `holdBrowserCalls -> browserLane -> browserFocus -> viewportCaptureSlot`,
-  purely in memory, isolating HTTP disconnect from `mcpClient.stop()`, and
-  caching the latest frame during in-flight browser calls) and publishes
-  non-interactive static-cover `browser_takeover` checkpoint cards
-  (`canTakeover: false`) on `report_blocker` without dropping the user's Chrome
-  tab or holding `desktopLane`; macOS native windows capture on demand via
-  `linger-window-share`'s `capture_frame` command
-  (`SCScreenshotManager.captureImage`, requiring a non-zero `windowID` and
-  capped at 2 MiB) without keeping background capture streams running when no
-  phone is observing; Windows native windows capture on demand via
-  `window_share_windows.go` (`PrintWindow(..., PW_RENDERFULLCONTENT)` with
-  `flags=0` fallback, `desktopReady()` lock-screen checks before queueing,
-  after acquiring a capture slot, and before returning pixels, and pre/post
-  `GetWindowThreadProcessId` + process creation-time binding to the tracked
-  PID); Linux supports browser (`agent_browser`) live viewport and
-  takeover/blocker reporting (including Wayland graphical sessions where X11
-  desktop automation is unavailable via `unavailableComputerTools()`), while
-  Linux desktop window capture remains unsupported (`window_share_other.go`).
 - `LINGER_COMPUTER_UI_FEATURES` (parsed exclusively in
   `internal/computerconfig/ui_features.go` and forwarded as canonical JSON
   booleans to `extensions/pi-mcp.mjs` and its sibling modules

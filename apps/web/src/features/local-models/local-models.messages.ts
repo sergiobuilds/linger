@@ -186,6 +186,24 @@ export const localModelsMessages = defineMessages("localModels", {
   removeDescription: "Deletes its files and frees {size} of disk.",
   usedByAgents: "Agents that use it will need another model.",
   // Where the Agents of a Computer get their model.
+  hostedRemove: "Remove connection",
+  hostedConfirmRemove: "Remove",
+  hostedRemoveHelp:
+    "Remove the saved server and key from this computer? Agents using this server will need another model. The server will keep running.",
+  hostedRemoved: "Connection removed. No agents were switched.",
+  hostedSave: "Save & Switch",
+  modeHosted: "Self-hosted",
+  sourceHosted: "Self-hosted \u00b7 {model}",
+  hostedSaved: "Model saved. Choose Pi in chat to use it.",
+  hostedUrl: "Server URL",
+  hostedHint:
+    "Use HTTPS or a local tunnel for Linger Model Runtime. Other servers can also use private network HTTP.",
+  hostedUrlInvalid: "Enter the server address, optionally ending in /v1.",
+  hostedKit: "Linger Model Runtime",
+  hostedStandard: "OpenAI compatible",
+  hostedEmpty: "No chat models are loaded. Load one on the server and refresh.",
+  hostedAudio: "Send audio and speech synthesis requests to this server",
+  hostedConcurrency: "Concurrency {count}",
   modeByok: "BYOK",
   modeLocal: "Local model",
   modeSubscription: "Subscription",
@@ -500,10 +518,10 @@ export const localModelsMessages = defineMessages("localModels", {
     "The local model tools on this computer didn't answer. Check that they're installed and working, then open this page again.",
   libraryInactiveTitle: "Local models are off on {computer}",
   libraryInactiveBody:
-    "The Kit is installed. Enable local models to open the library.",
+    "Linger Model Runtime is installed. Enable local models to open the library.",
   libraryEnable: "Enable local models",
   libraryOnDevice: "Models on {computer}",
-  independentKit: "{model} · Independent Kit. Manage this model on its host.",
+  independentKit: "{model} · Self-hosted model. Manage it on its host.",
   libraryToolNotInstalledTitle: "Local models aren't set up on {computer}",
   libraryToolNotInstalledBody:
     "The computer owner can set up local models here. Linger downloads the required tools if needed.",

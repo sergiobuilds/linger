@@ -460,7 +460,7 @@ func (s *SpeechLibrary) Refresh(ctx context.Context) wire.LocalSpeechSnapshot {
 func (s *SpeechLibrary) RefreshRuntime(ctx context.Context) wire.LocalSpeechSnapshot {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	if s.library != nil && (s.library.remoteAudioSelector() != "" || s.currentTool().hasModelServer()) {
+	if s.library != nil && (s.library.RemoteAudioSelector() != "" || s.currentTool().hasModelServer()) {
 		return s.refreshLocked(ctx)
 	}
 	if s.currentTool() == nil {
@@ -486,7 +486,7 @@ func (s *SpeechLibrary) RefreshRuntime(ctx context.Context) wire.LocalSpeechSnap
 }
 
 func (s *SpeechLibrary) refreshLocked(ctx context.Context) wire.LocalSpeechSnapshot {
-	if selector := s.library.remoteAudioSelector(); selector != "" {
+	if selector := s.library.RemoteAudioSelector(); selector != "" {
 		return s.refreshRemote(ctx, selector)
 	}
 	tool, toolGen := s.currentToolSnapshot()
@@ -829,7 +829,7 @@ func (s *SpeechLibrary) hasAdoptedJobLocked(snapshot wire.LocalSpeechSnapshot) b
 // Act executes one owner-chosen speech action (download, cancel, remove, load,
 // unload, configure, refresh) and returns nil when accepted or a refusal.
 func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline time.Time) (refusal *wire.LocalSpeechActionRefusal, answered bool) {
-	if s.library.remoteAudioSelector() != "" {
+	if s.library.RemoteAudioSelector() != "" {
 		if action.Name == SpeechActionRefresh {
 			s.Refresh(ctx)
 			return nil, true
@@ -837,7 +837,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Manage the audio deployment on its Kit host."}, true
 	}
 	if err := s.toolHandle.activate(ctx, false); err != nil {
-		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare the LocalModels Kit."}, true
+		return &wire.LocalSpeechActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true
 	}
 	if s.currentTool() == nil {
 		return &wire.LocalSpeechActionRefusal{Code: CodeToolNotInstalled}, true
@@ -911,7 +911,7 @@ func (s *SpeechLibrary) Act(ctx context.Context, action SpeechAction, deadline t
 	var stdout, stderr string
 	var err error
 	if tool.hasManagement() {
-		stdout, err = s.runAudioAction(runCtx, tool, toolGen, sidecarKindSpeech, action)
+		stdout, err = s.runAudioAction(runCtx, tool, toolGen, sidecarKindSpeech, action.kitRequest())
 	} else {
 		stdout, stderr, err = s.runToolWith(runCtx, tool, speechActionArgsForBaseDir(tool.BaseDirectory, action))
 	}
@@ -1107,6 +1107,26 @@ func (s *SpeechLibrary) speechActionArgs(action SpeechAction) []string {
 	return speechActionArgsForBaseDir(baseDir, action)
 }
 
+// kitRequest keeps only the settings the Kit accepts for the action, like
+// TtsAction.kitRequest.
+func (a SpeechAction) kitRequest() SpeechAction {
+	if a.Name == SpeechActionConfigure {
+		a.IncludeGPUEngine = nil
+		return a
+	}
+	request := SpeechAction{Name: a.Name}
+	if a.Name != SpeechActionUnload {
+		request.Model = a.Model
+	}
+	switch a.Name {
+	case SpeechActionLoad:
+		request.UseGPU = a.UseGPU
+	case SpeechActionDownload:
+		request.IncludeGPUEngine = a.IncludeGPUEngine
+	}
+	return request
+}
+
 func speechActionArgsForBaseDir(baseDir string, action SpeechAction) []string {
 	args := []string{"-P", "-s", "-m", "localmodels", "speech"}
 	switch action.Name {
@@ -1170,7 +1190,7 @@ func (s *SpeechLibrary) startStreamingAction(ctx context.Context, action SpeechA
 		s.prepareSpeechCommand(cmd)
 		return cmd
 	}
-	first, answered := s.streamAudioAction(ctx, deadline, tool, gen, sidecarKindSpeech, action, s.jobDirectory, cfg)
+	first, answered := s.streamAudioAction(ctx, deadline, tool, gen, sidecarKindSpeech, action.kitRequest(), s.jobDirectory, cfg)
 	if !answered {
 		return nil, false
 	}
@@ -1614,7 +1634,7 @@ func (s *SpeechLibrary) tryDirectUnload(
 // ShutdownSidecar asks the installed Kit to stop its local worker.
 // Only legacy Kits permit direct loopback control.
 func (s *SpeechLibrary) ShutdownSidecar(ctx context.Context) error {
-	if s.library.remoteAudioSelector() != "" {
+	if s.library.RemoteAudioSelector() != "" {
 		return nil
 	}
 	tool := s.currentTool()
@@ -1847,15 +1867,7 @@ func (c *KitClient) postTranscription(ctx context.Context, audioBytes []byte, re
 		return SpeechTranscribeResult{}, err
 	}
 
-	var headers map[string]string
-	if req.IsFinal != nil {
-		phase := "0"
-		if *req.IsFinal {
-			phase = "1"
-		}
-		headers = map[string]string{"X-Linger-ASR-Final": phase}
-	}
-	resp, err := c.postAudioWithHeaders(ctx, kitASR, writer.FormDataContentType(), body.Bytes(), false, headers)
+	resp, err := c.postAudio(ctx, kitASR, writer.FormDataContentType(), body.Bytes(), false, req.IsFinal)
 	if err != nil {
 		return SpeechTranscribeResult{}, err
 	}

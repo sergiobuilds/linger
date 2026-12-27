@@ -7,7 +7,9 @@ Gateway and runs Agents. The daemon exits with the app.
 
 ## Common Commands
 
-- `pnpm --filter @linger/desktop test`: unit tests (no Electron binary needed).
+- `make check-desktop` runs the Desktop checks without Go. `make check-computer-go`
+  runs the ZIP import suite against the real daemon parser. To run just that suite
+  use `pnpm --filter @linger/desktop test src/main/local-plugins.test.ts` with Go installed.
 - `pnpm --filter @linger/desktop typecheck`: typecheck the app.
 - `pnpm --filter @linger/desktop build`: bundle `dist/` with esbuild and
   build the Go daemon for this machine into `dist/computer/<platform>-<arch>/`
@@ -90,170 +92,6 @@ Gateway and runs Agents. The daemon exits with the app.
   `linger-url-preview:<id>`. When that frame's final response refuses
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
-- HTML Document previews in the sidebar and document detail surface use a
-  dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
-  for IPC/lifecycle coordination, `src/main/artifact-preview-session.ts` for
-  isolated session/network/permission/teardown control,
-  `src/main/artifact-preview-proxy.ts`, `src/main/artifact-preview-upgrade.ts`,
-  and `src/main/artifact-preview-upstream.ts` for dual-branch 4-port
-  scheme-separated loopback SSRF & upstream system-proxy HTTP/CONNECT/Upgrade/SOCKS
-  proxying, `src/main/artifact-preview-wiring.ts` for WebContents event and
-  fullscreen wiring, `src/main/artifact-preview-types.ts` for shared
-  host/preview types, `src/main/artifact-preview-policy.ts` for pure
-  SSRF/DNS/IP/permission policy, and `artifactPreview` in the preload API) where
-  each open preview receives its own ephemeral in-memory Electron session
-  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
-  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
-  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
-  cross-document storage leakage on the shared preview origin and remaining
-  physically isolated from both Linger's `defaultSession` and
-  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels disallowed
-  schemes (`file:`, `app:`, `devtools:`), Linger's main origin, and literal or
-  alternate numeric loopback/private/link-local/unspecified/benchmark
-  (`198.18.0.0/15`) IPv4/IPv6 addresses synchronously (serving as the mandatory
-  first gate before Chromium's implicit loopback/link-local PAC bypass), while
-  `session.setProxy(electronProxyConfig(previewOrigin))` installs an inline
-  `data:` PAC script (`mode: "pac_script"`) that returns `DIRECT` strictly for
-  the active `previewOrigin` and routes `http://`, `https://`, `ws://`, and
-  `wss://` to four dedicated scheme-pinned loopback listeners in
-  `ArtifactPreviewProxy` (so concurrent same-host `https`/`wss` connections
-  preserve their exact scheme for upstream PAC/Clash routing). On direct routes
-  (`DIRECT` / `NO_PROXY`), the proxy resolves every hostname once
-  (`dns.lookup(..., { all: true })`, fail-closed on lookup errors/timeouts),
-  rejects all non-public ranges including `198.18.0.0/15`, and pins the outbound
-  TCP socket directly to the validated public IP (plus re-verifying
-  `socket.remoteAddress` on connect) to eliminate DNS rebinding TOCTOU bypasses;
-  on explicit upstream proxy routes (`HTTP`, `HTTPS`, `SOCKS5`, `SOCKS4/4a`,
-  e.g. Clash), Linger's main `serverUrl` origin/port, `localhost` /
-  `*.localhost`, literal/alternate non-public IPs (including literal
-  `198.18.0.0/15`), and real non-public DNS answers (loopback, RFC 1918,
-  link-local/metadata, CGNAT, ULA) are still rejected locally before contacting
-  the upstream proxy, while under the explicit Fake-IP trust boundary (an active
-  explicit upstream proxy paired with host DNS returning only synthetic
-  `198.18.0.0/15` for a non-literal hostname, e.g., Clash/Surge default Fake-IP
-  mode) final domain resolution and loopback/private-target enforcement are
-  explicitly delegated to the user's configured upstream proxy (non-literal
-  aliases such as `127.0.0.1.nip.io` or attacker `A 127.0.0.1` records may be
-  forwarded by hostname under that combination and are not claimed to have local
-  zero-SSRF enforcement); external-link navigation (`isSafeExternalLink`) shares
-  this same DNS/Fake-IP contract before `openExternal`, approved local preview
-  origin discovery (`document-preview.env`, active only when
-  `localServer.ownsWindow()` is true) fails closed if unreadable, and remote
-  deployments verify isolated `DocumentPreviewPublicOrigin` directly against the
-  trusted `serverUrl` while rejecting protocol downgrades and client-loopback
-  origins from non-loopback servers; navigation stays inside the preview session
-  root while safe external links and `window.open` launch in the OS browser;
-  `<a download>` and Blob exports route through `will-download` into the OS
-  Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,
-  `clipboard-sanitized-write`, `mediaKeySystem`) are allowed for the active
-  main-frame document while hardware and privacy requests (`camera`,
-  `microphone`, `screen`, `geolocation`, `notifications`, `clipboard-read`,
-  `midi`) are bound strictly to the requesting main frame and document URL,
-  require an explicit per-preview user confirmation dialog (plus macOS TCC
-  prompts via `com.apple.security.device.camera` / `NSCameraUsageDescription`),
-  and are revoked on sibling navigation, file/tab switch (which closes the view
-  and releases active capture), close-to-tray window hide (which tears down open
-  artifact views and sessions immediately and signals mounted surfaces to reopen
-  cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
-  load errors, and renderer crashes hide the native view and report typed
-  failures so the SPA renders a recovery fallback instead of a blank surface.
-  Sidebar HTML previews keep zero extra in-card topbar chrome by layering a
-  single shared transparent zero-preload `WebContentsView` hover pill
-  (`src/main/artifact-preview-overlay.ts` and
-  `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
-  `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
-right: 10px`): hidden and fully pass-through while idle, fading in on pointer
-  hover/download/focus and out after a 200ms leave delay, and expanding the
-  transparent overlay to render a Linger-styled custom rounded dropdown menu
-  (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,
-  with keyboard navigation and click-outside/blur dismissal) directly above the
-  active preview view instead of OS `Menu.popup()` so the HTML surface never
-  hides or flashes white; switching tabs, collapsing the sidebar, entering HTML
-  fullscreen, failed session switches, or hiding the preview tear down the
-  overlay immediately. Screen-sharing (`getDisplayMedia`) uses an isolated
-  thumbnail picker window (`src/main/artifact-screen-picker.ts`, coordinated by
-  `ArtifactScreenPickerController`) that strips the default Electron menu bar on
-  Windows/Linux (`setMenu(null)` + `autoHideMenuBar: true`), focuses its
-  `WebContentsView` for immediate `Escape` / `Alt+F4` / `Cmd/Ctrl+W` dismissal,
-  omits `modal: true` on Linux X11 while keeping `parent` transient stacking so
-  titlebar close and `WM_DELETE_WINDOW` work under Openbox, and dismisses
-  automatically (with a `hideSeq` guard preventing post-hide permission grants)
-  whenever the owning preview tab hides, reloads, reopens, navigates, crashes,
-  closes, or suspends.
-
-- HTML Document previews in the sidebar and document detail surface use a
-  dedicated isolated `WebContentsView` host (`src/main/artifact-preview-views.ts`
-  for IPC/lifecycle coordination, `src/main/artifact-preview-session.ts` for
-  isolated session/network/permission/teardown control,
-  `src/main/artifact-preview-proxy.ts`, `src/main/artifact-preview-upgrade.ts`,
-  and `src/main/artifact-preview-upstream.ts` for dual-branch 4-port
-  scheme-separated loopback SSRF & upstream system-proxy HTTP/CONNECT/Upgrade/SOCKS
-  proxying, `src/main/artifact-preview-wiring.ts` for WebContents event and
-  fullscreen wiring, `src/main/artifact-preview-types.ts` for shared
-  host/preview types, `src/main/artifact-preview-policy.ts` for pure
-  SSRF/DNS/IP/permission policy, and `artifactPreview` in the preload API) where
-  each open preview receives its own ephemeral in-memory Electron session
-  partition (`linger-artifact-<nonce>`, `sandbox: true`, `contextIsolation: true`,
-  `nodeIntegration: false`, no preload). This replaces restricted `<iframe>`
-  embedding for HTTP(S) `/v0/document-previews/` URLs while preventing
-  cross-document storage leakage on the shared preview origin and remaining
-  physically isolated from both Linger's `defaultSession` and
-  `persist:linger-preview`: `webRequest.onBeforeRequest` cancels disallowed
-  schemes (`file:`, `app:`, `devtools:`), Linger's main origin, and literal or
-  alternate numeric loopback/private/link-local/unspecified IPv4/IPv6 addresses
-  synchronously (serving as the mandatory first gate before Chromium's implicit
-  loopback/link-local PAC bypass), while `session.setProxy(electronProxyConfig(previewOrigin))`
-  installs an inline `data:` PAC script (`mode: "pac_script"`) that returns
-  `DIRECT` strictly for the active `previewOrigin` and routes `http://`,
-  `https://`, `ws://`, and `wss://` to four dedicated scheme-pinned loopback
-  listeners in `ArtifactPreviewProxy` (so concurrent same-host `https`/`wss`
-  connections preserve their exact scheme for upstream PAC/Clash routing). On direct routes (`DIRECT` / `NO_PROXY`), the proxy
-  resolves every hostname once (`dns.lookup(..., { all: true })`, fail-closed on
-  lookup errors/timeouts), rejects all non-public ranges including `198.18.0.0/15`,
-  and pins the outbound TCP socket directly to the validated public IP (plus
-  re-verifying `socket.remoteAddress` on connect) to eliminate DNS rebinding
-  TOCTOU bypasses; when an explicit upstream system/PAC/env proxy (`HTTP`,
-  `HTTPS`, `SOCKS5`, `SOCKS4/4a`, e.g. Clash) applies, the proxy first rejects
-  literal non-public/alternate IPs and DNS answers resolving to loopback,
-  RFC 1918, link-local/metadata, CGNAT, or ULA ranges before ever touching the
-  upstream proxy (permitting Clash Fake-IP `198.18.0.0/15` only for non-literal
-  proxied domains), then forwards the validated public hostname so the upstream
-  proxy applies domain rules and clean remote DNS resolution; external-link
-  navigation also checks DNS fail-closed before `openExternal`, approved local
-  preview origin discovery (`document-preview.env`, active only when
-  `localServer.ownsWindow()` is true) fails closed if unreadable, and remote
-  deployments verify isolated `DocumentPreviewPublicOrigin` directly against the
-  trusted `serverUrl` while rejecting protocol downgrades and client-loopback
-  origins from non-loopback servers; navigation stays inside the preview session
-  root while safe external links and `window.open` launch in the OS browser;
-  `<a download>` and Blob exports route through `will-download` into the OS
-  Downloads folder; ergonomic capabilities (`fullscreen`, `pointerLock`,
-  `clipboard-sanitized-write`, `mediaKeySystem`) are allowed for the active
-  main-frame document while hardware and privacy requests (`camera`,
-  `microphone`, `screen`, `geolocation`, `notifications`, `clipboard-read`,
-  `midi`) are bound strictly to the requesting main frame and document URL,
-  require an explicit per-preview user confirmation dialog (plus macOS TCC
-  prompts via `com.apple.security.device.camera` / `NSCameraUsageDescription`),
-  and are revoked on sibling navigation, file/tab switch (which closes the view
-  and releases active capture), close-to-tray window hide (which tears down open
-  artifact views and sessions immediately and signals mounted surfaces to reopen
-  cleanly when the window shows again), or close; and HTTP `>= 400`, main-frame
-  load errors, and renderer crashes hide the native view and report typed
-  failures so the SPA renders a recovery fallback instead of a blank surface.
-  Sidebar HTML previews keep zero extra in-card topbar chrome by layering a
-  single shared transparent zero-preload `WebContentsView` hover pill
-  (`src/main/artifact-preview-overlay.ts` and
-  `src/main/artifact-preview-overlay-html.ts`, `artifactPreview.setOverlay` /
-  `artifactPreview.onAction` in the preload API) at top-right (`top: 10px;
-right: 10px`): hidden and fully pass-through while idle, fading in on pointer
-  hover/download/focus and out after a 200ms leave delay, and expanding the
-  transparent overlay to render a Linger-styled custom rounded dropdown menu
-  (matching `ActionMenu` / `DocumentActionsMenu` Light and Black Dark tokens,
-  with keyboard navigation and click-outside/blur dismissal) directly above the
-  active preview view instead of OS `Menu.popup()` so the HTML surface never
-  hides or flashes white; switching tabs, collapsing the sidebar, entering HTML
-  fullscreen, failed session switches, or hiding the preview tear down the
-  overlay immediately.
 
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
@@ -300,6 +138,39 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   `desktop.config_unreadable` with the file and reason and shows a dialog
   naming them, with Try Again (reads it again), Show File and Quit; the file
   is never written over.
+- `src/main/local-plugins.ts`: `window.lingerDesktop.plugins.importZip(computerId)` opens
+  a native `.zip` file picker in the main process. `plugin-archive.ts` validates
+  and extracts ZIP entries (16 MiB archive, 64 entries, 8 MiB per file,
+  24 MiB expanded). `plugin-manifest.ts` passes metadata to the active
+  Computer's `plugin-manifest` command before provisioning. Explicit platform
+  lists must include the current Computer. Only offline catalog inspection in an
+  isolated directory accepts other targets and skips npm installation. This uses
+  discovery's manifest, SVG, YAML frontmatter and Skill size rules. A Skill
+  allows 4 MiB per file, 16 MiB total and 64 KiB for `SKILL.md`. If the
+  Computer lacks the command, update it before importing. A package cannot claim trust or specify a host
+  credential file. Desktop accepts composite
+  `manifest.json` bundles (`runtime`, `connectors`, `skills/<name>/SKILL.md`) or
+  standalone `SKILL.md` archives (synthesizing `manifest.json` from frontmatter).
+  Require a version-aware Computer parser and check that each channel command
+  is bundled before provisioning. Reject files outside the bundle layout before provisioning. Desktop extracts bundled `bin/` executables and
+  `skills/` trees or provisions runtime and `stdio` connector `npm_package`s into
+  `~/.linger/plugins/<id>/runtime/` with npm lifecycle scripts disabled
+  (`--ignore-scripts`). All npm declarations require an exact package
+  version, even when the command is already installed. The installer accepts proxy URLs without embedded credentials.
+  Use a hoisted pnpm layout so moving the package preserves dependencies.
+  Ignore ancestor pnpm workspaces so dependencies stay
+  inside the reviewed plugin directory. Write owner-only
+  `~/.linger/plugins/<id>/manifest.json` (`0600` in a `0700` directory, plus
+  Windows private ACLs) without sending archive bytes or executable commands
+  over TeamHub. Check the selected Computer before and after file selection and
+  again before publishing. Stage the entire package in a hidden directory
+  on the same filesystem and rename it into place in one operation. Count flat
+  manifests, plugin directories and live staging reservations against the
+  32-plugin limit. Interrupted stages do not occupy IDs or slots, and the next
+  import removes those whose Desktop process has ended. Never remove
+  a pre-existing folder with no manifest. Ask the owner to move it aside.
+  Imported packages start disabled. Replacing one requires
+  explicit uninstall followed by a fresh import and owner approval.
 - `src/main/local-server.ts`: LocalServer, the setup page's install
   path. Install preflight rejects a previously refused location, checks
   location writability, and on Windows checks both the install home and the
@@ -973,50 +844,11 @@ right: 10px`): hidden and fully pass-through while idle, fading in on pointer
   warm local services running. When `win32-x64-archive` or `installDir` is
   absent, it falls back cleanly to downloading and running `setup.exe`
   (`/update /relaunch`).
-  Windows versioned layout helpers (`src/main/windows-install-layout.ts`) and
-  idle startup GC (`src/main/windows-versioned-gc.ts`) detect both legacy flat
-  (`<installDir>\Linger.exe`) and versioned
-  (`<installDir>\app-<version>\Linger.exe`) NSIS installs via
-  `parseWindowsInstallLayout`, keep Start Menu shortcuts (`start-menu-shortcut.ts`),
-  relaunch targets, and Windows "Open at login" (`createDesktopLoginItemAdapter`)
-  pinned to the stable outer `<installDir>\Linger.exe` thin launcher, and during
-  idle `#cleanup()` directly compare outer `<installDir>\Linger.exe` SHA-256
-  against `<activeVersionDir>\resources\launcher\Linger.exe` (swapping atomically
-  when outdated and sweeping legacy flat runtime files strictly after positive
-  SHA-256 confirmation) while removing superseded `app-*` folders.
   Staged shell update persistence and startup recovery live in
-  `src/main/staged-update-store.ts` (with two-layer Windows staged digest
-  helpers in `src/main/windows-staged-digest.ts` and post-exit Windows apply
-  failure receipt recovery in `src/main/windows-apply-recovery.ts`): once a
-  shell package is verified, extracted, and prepared, `UpdaterModule`
-  atomically persists schema-1 metadata (`mode`, `version`, `path`, target
-  bundle/installDir, `pkg` digest/size, and optional Windows `archivePath`,
-  `treeSha256`, `criticalSha256`, `helperSha256` computed in bounded parallel
-  during background extraction) to `<userData>/updates/staged-update.json`
-  while keeping the signed archive retained until `apply-windows-update`
-  succeeds. On startup, `consumeWindowsApplyFailureReceipt` consumes any
-  `update-apply-result.json` receipt, surfaces structured `errorCode`
-  (`"locked"` | `"disk_full"` | `"permission"` | `"unknown"`), `lockingApps`,
-  and `failedVersion` to `DesktopUpdateSheet`, protects any rollback-failed
-  `app-*` directory from startup GC, and retains the confined signed archive so
-  Try Again authenticates and re-extracts it through `#applyResolvedPackage`
-  with 0 bytes re-downloaded; `UpdaterModule.clearFailure({ force,
-  clearRetainedStage })`, `handleCompatibleManifestShellState()` (called from
-  `BundleUpdater.onCompatibleManifest`), and `mergeDesktopUpdateState()`
-  (including custom V2 feeds with `bundleLastCheckSucceeded: true`) share
-  `isSuppressibleShellUpdateFailure()` so non-transient `phase: "install"`
-  failures stay visible across 60s background polls, manual Try Again
-  (`IPC.updateCheck`) routes retained Shell retries through `manifest.shell`
-  (or legacy `manifest.json` when `manifest.shell` is absent) with 0 bytes
-  re-downloaded, and `#retainedFailedWindowsStage` is only discarded on
-  successful Shell apply or `release.committed` (never by generic
-  `clearFailure({ force: true })` on a rolled-back/compatible feed). Before spawning the detached
-  Windows apply helper, `UpdaterModule` runs a sub-second critical-files
-  preflight (`computeWindowsStagedCriticalSha256` on `<= 5` boot/helper files)
-  and authenticates the copied helper binary (`computeWindowsFileSha256 ===
-helperSha256`), then delegates full parallel tree verification
-  (`ComputeStagedTreeSHA256`) to the authenticated Go helper immediately before
-  promotion. On startup,
+  `src/main/staged-update-store.ts`: once a shell package is verified,
+  extracted, and prepared, `UpdaterModule` atomically persists schema-1
+  metadata (`mode`, `version`, `path`, target bundle/installDir, and `pkg`
+  digest/size) to `<userData>/updates/staged-update.json`. On startup,
   `UpdaterModule.start()` restores valid stages back to `ready` after strict
   regular-file, version (`> current`), path-confinement, exact
   `.Linger-update-<version>` wrapper, and on-disk integrity checks (non-empty
@@ -1106,7 +938,7 @@ helperSha256`), then delegates full parallel tree verification
   stack run records (`runtime/localmodels/state/stacks/*.run.json` and `.progress`),
   local deployment records (`runtime/localmodels/state/deployments/local/*.json`),
   and deployment engine logs (`runtime/localmodels/models/deployments/*/server.log` and `engine.log`),
-  capped in count and byte size and excluding `byok.json`,
+  capped in count and byte size and excluding `byok.json`, `self-hosted.json`,
   `byok-credentials.json`, `api-key` (including speech/TTS sidecar keys), `*.key`, and model weights. `summary.json`
   and `local_server.install_failed` record the installer's own `stage` (such as
   `runtime` vs `services`) and structured `errorCode` / `errorCauseCode`
@@ -1682,21 +1514,10 @@ helperSha256`), then delegates full parallel tree verification
   `src/main/legacy-bridge.ts` keeps only the old bridge paths and the socket
   handshake that this needs; the bridge itself was deleted.
 - `scripts/build-daemon.mjs`: cross-compiles the daemon, stamped with the
-  `apps/computer` release the Gateway checks, the Windows Desktop TeamHub CLI
-  launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`,
-  and the zero-lock Windows outer thin launcher (`cmd/linger-win-launcher`) to
-  `dist/computer/win32-x64/linger-win-launcher.exe`. `make check-computer-go`
-  runs `--all` and `--verify-teamhub-launcher` so `make check-desktop` requires
-  no Go toolchain. `packaging/win/package.py` stamps `linger.ico` + `VersionInfo`
-  onto the thin launcher via `packaging/win/resources.mjs`, bundles it at
-  `resources/launcher/Linger.exe` in portable zips (verified by
-  `verify_win_launcher_archive`), and `packaging/win/installer.nsi` +
-  `packaging/win/versioned-layout.nsh` install payloads into
-  `$INSTDIR\app-${VERSION}`, write `$INSTDIR\current.json` + outer thin
-  launcher `$INSTDIR\Linger.exe` + legacy uninstaller compat markers, resolve
-  `$INSTDIR\current.json` (with simple `app-*` / flat fallback for
-  `distribution.json`), and probe all existing `app-*` and flat locks before
-  stop/close.
+  `apps/computer` release the Gateway checks, and the Windows Desktop TeamHub
+  CLI launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`.
+  `make check-computer-go` runs `--all` and `--verify-teamhub-launcher` so
+  `make check-desktop` requires no Go toolchain.
 - `scripts/stage-computer-tools.mjs`: stages the browser and computer-control
   tools (with `@earendil-works/pi-coding-agent`'s `createMcpExtension` bundled
   beside `jiti`, `@playwright/mcp`, `quickjs-wasi`, and Cua drivers) and their
@@ -1862,7 +1683,7 @@ building a package.
   Offline resume preserves working library paths
   without downloading a replacement for a remote chat source. Subscription repairs must use and retain the same
   instance account profile as discovery. Local deployments require Kit
-  `0.2.8rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
+  `0.2.10rc1` or later with a native adapter and `engine-update-policy.json`. The Daemon
   validates both policies. Resolve an older pin through the signed Computer
   updater when no compatible active Kit exists. When
   `--resume` omits `LINGER_LOCALMODELS_*` on a shell upgrade because the newly

@@ -781,8 +781,8 @@ async function verifyBundledArchive(
   return true;
 }
 
-// First complete Kit after the independent 0.2.7 release. Keep in sync with the Daemon.
-export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.8rc1";
+// First complete Kit after 0.2.9, the last release without the HTTP runtime. Keep in sync with the Daemon.
+export const MINIMUM_INFERENCE_KIT_VERSION = "0.2.10rc1";
 
 export function supportsInferenceKit(version: string | undefined): boolean {
   if (!version) return false;
@@ -836,7 +836,7 @@ export async function resolveInferenceToolSource(
   const current = await resolveEffectiveToolSource(home, baseline, options);
   if (supportsInferenceKit(current.source?.version)) return current;
   const daemon = resolveDaemonExecutable(process.env, daemonExecutable);
-  const required = `LocalModels Kit ${MINIMUM_INFERENCE_KIT_VERSION} or later is required.`;
+  const required = `Linger Model Runtime ${MINIMUM_INFERENCE_KIT_VERSION} or later is required.`;
   if (!daemon) throw new Error(required);
   const state = localmodelsStateDirectory(home);
   const base = localmodelsBaseDirectory(home);
@@ -2042,7 +2042,7 @@ export async function stopLocalmodels(
     );
     const doc = reply.code === 0 ? JSON.parse(reply.stdout) : undefined;
     if (doc?.schema !== schema || doc.result?.ok !== true)
-      throw new Error("LocalModels Kit shutdown failed.");
+      throw new Error("Linger Model Runtime shutdown failed.");
     await retireLegacyBifrostProcess(
       home,
       legacyBifrost,

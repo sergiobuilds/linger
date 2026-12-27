@@ -73,6 +73,27 @@ test edit is needed.
 JSON Schema and AsyncAPI directories are introduced only when a second real
 protocol needs them.
 
+## Local connector authorization
+
+The owner sends the installed fingerprint and one connector ID in
+`authorize_connector` or `disconnect_connector`. Both are standalone
+configuration requests. Only the Computer runs the browser flow. The
+optional `authorization` describes access. A tool denial with insufficient
+evidence after sign-in is `unverified`. `authorization_attempt` reports
+`pending` or `failed` independently of an existing login. `has_saved_grant` permits local
+disconnect even when a probe fails. OAuth URLs, verifiers and credentials
+never cross the gateway. Disconnect forgets one HTTP grant
+on that Computer. It does not revoke provider access elsewhere.
+
+Deploy Node Services (Channels and Gateway), then TeamHub and Web, then Computer.
+During rollout the Gateway retries a rejected inventory frame on HTTP 400
+once with the same heartbeat and no optional inventory. Upgrade all TeamHub
+replicas before enabling new Computer features. Roll back in reverse order.
+Keep Channels available while TeamHub resolves its plugin catalog. Computers
+without a plugin inventory cannot accept configuration requests. Local plugin
+settings from development builds have no migration path. Only the current
+per-plugin credential format is supported.
+
 ## Local models flow
 
 A Computer's model library is the `localmodels` tool's, reached through the
@@ -157,6 +178,17 @@ Progress and outcomes travel back only as snapshots:
    TeamHub accepting a new
    provider before the Agent Service advertises its usage provider feature, so
    older TeamHub instances do not skip those entries.
+   With `local_plugins`, a Computer sends `plugin_inventory` alongside
+   `runtime_diagnostics` on each post-welcome diagnostics frame. The snapshot
+   contains the Computer policy and a required, possibly empty `plugins`
+   array. Omission means unknown. Never attach it to a Runtime registration
+   or send it in the hello. Deploy Node Services before TeamHub and Web, then
+   Computers that send `disabled`, `discovered`, authorization `expired` or
+   `unverified`, `authorization_attempt` or `has_saved_grant`.
+   These are plugin inventory values only. Runtime diagnostics retain their
+   original enum. Consumers must check enablement, authorization and
+   actual tool availability separately. Drain newer Computers before
+   rolling the Gateway back to a schema that rejects those values.
    Elastic admission metadata (`minimum_memory_bytes`, `degraded`,
    `requested_posture`, `effective_posture`, `degradation_reason`,
    `memory_pressure_warning`, `oom_retries`, `forced`, and `shortfall_bytes` /
@@ -334,3 +366,13 @@ or later (`FIRST_ANTIGRAVITY_HISTORY_COMPUTER_VERSION`). `runner.welcome`'s
 `service_features` advertises `antigravity_history` so a `0.67.0`+ Daemon emits
 `antigravity_transcript` history results only to an Agent Service that accepts
 that source enum value.
+
+### Self-hosted model sources
+
+Computer 0.83.0 and later negotiate `self_hosted_models`. On these connections
+the owner may discover, save or forget a server. The wire modes remain
+`local` for independent Kit and `byok` for ordinary compatible servers.
+Only Kit accepts explicit audio consent. The Computer keeps credentials out
+of status responses and uses a separate provider for each self-hosted target.
+`forget_self_hosted` is a standalone apply operation with mode `byok`. It
+does not reassign Agents or stop the server.

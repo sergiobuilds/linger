@@ -255,12 +255,7 @@ var (
 		"ttsSidecar":    1,
 	}
 
-	productionKitPublicKeys = mustBuildProductionKitPublicKeys()
-
-	// desktopUpdatePublicKeySPKIBase64 optionally overrides the built-in Desktop
-	// Schema 3 update signing public key at link time (-ldflags -X) for isolated
-	// non-stable build flavors such as Linger Canary.
-	desktopUpdatePublicKeySPKIBase64 string
+	productionKitPublicKeys          = mustBuildProductionKitPublicKeys()
 	productionDesktopUpdatePublicKey = mustBuildProductionDesktopUpdatePublicKey()
 )
 
@@ -275,11 +270,7 @@ func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
 }
 
 func mustBuildProductionDesktopUpdatePublicKey() ed25519.PublicKey {
-	encoded := strings.TrimSpace(desktopUpdatePublicKeySPKIBase64)
-	if encoded == "" {
-		encoded = DefaultDesktopUpdatePublicKeySPKIBase64
-	}
-	pub, err := ParseEd25519SPKIBase64(encoded)
+	pub, err := ParseEd25519SPKIBase64(DefaultDesktopUpdatePublicKeySPKIBase64)
 	if err != nil {
 		panic("invalid built-in Desktop update Ed25519 public key: " + err.Error())
 	}

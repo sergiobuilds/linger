@@ -10,6 +10,7 @@ const hostDefaults: Readonly<Record<string, string>> = {
   "codex-default": "Codex",
   "pi-default": "Pi",
   "antigravity-default": "Antigravity",
+  "acp-default": "ACP",
 };
 
 const DEFAULT_PREFIX_RE = /^default(?:\s*\(recommended\))?\s*[·•]\s*(.+)$/i;
@@ -20,9 +21,30 @@ const INDEPENDENT_KIT_RE =
 export function independentKitModel(selector?: string) {
   return INDEPENDENT_KIT_RE.exec(selector ?? "")?.[1];
 }
+// Linger Model Runtime gives an imported model file the id "local-<name>".
+// The source line already says where a model runs, so names leave it out.
+const IMPORTED_MODEL_PREFIX_RE = /^local-(?=.)/i;
+// The Computer gives each self-hosted server its own suffixed provider.
+const SELF_HOSTED_RE = /^localmodels-byok-[^/]+\/(.+)$/i;
+function selfHostedModel(selector: string) {
+  return (
+    independentKitModel(selector)?.replace(IMPORTED_MODEL_PREFIX_RE, "") ??
+    SELF_HOSTED_RE.exec(selector)?.[1]
+  );
+}
+const IMPORTED_LOCAL_RE = /^(?:localmodels-library\/)?localmodels-lib-local-/i;
+/** An imported file can be the same model as a downloaded one, so its source line says so. */
+export function localModelSource(selector: string, t: Translate) {
+  return t(
+    IMPORTED_LOCAL_RE.test(selector)
+      ? agentRuntimeMessages.importedModelSource
+      : agentRuntimeMessages.localModelSource,
+  );
+}
+const BYOK_RE = /^localmodels-byok\/(.+)$/i;
 const LOCAL_LIBRARY_PREFIX_RE = /^localmodels-library\//i;
 const PROVIDER_PREFIX_RE =
-  /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok)\//i;
+  /^(?:anthropic|openai|google|gemini|xai|deepseek|meta-llama|meta|mistralai|mistral|qwen|cohere|openrouter|bedrock|vertex|localmodels-byok(?:-[^/]+)?)\//i;
 const TRAILING_QUANT_RE =
   /(?:^|[-_:])((?:ud[-_])?(?:iq[1-4]|q[2-8])(?:[-_](?:k(?:[-_](?:xs|s|m|l|xl))?|xs|s|m|l|xl|0|1|[0-9]+))?|nvfp4|mxfp4|fp8|fp16|bf16|4bit|8bit)$/i;
 const CONTEXT_TAG_RE = /\[(\d+[km])\]$/i;
@@ -206,7 +228,9 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
   let withoutPrefix = trimmed;
   let servedTail: string | undefined;
   if (LOCAL_LIB_PREFIX_RE.test(withoutPrefix)) {
-    withoutPrefix = withoutPrefix.replace(LOCAL_LIB_PREFIX_RE, "");
+    withoutPrefix = withoutPrefix
+      .replace(LOCAL_LIB_PREFIX_RE, "")
+      .replace(IMPORTED_MODEL_PREFIX_RE, "");
     const slashIndex = withoutPrefix.indexOf("/");
     if (slashIndex > 0) {
       servedTail = withoutPrefix.slice(slashIndex + 1);
@@ -251,7 +275,7 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
 
   // Preserve distinguishing provider prefixes and dated/release suffixes on the
   // line-2 identifier so distinct snapshots or multi-provider routes never collide.
-  const rawIdentifier = trimmed.replace(/^localmodels-byok\//i, "");
+  const rawIdentifier = trimmed.replace(/^localmodels-byok(?:-[^/]+)?\//i, "");
 
   return {
     isLocalSlug,
@@ -265,9 +289,23 @@ function parseModelSlug(rawSlug: string, independent = false): ParsedSlug {
 /**
  * Formats a Runtime model entry into a structured display record so triggers
  * and option rows render clean human names, quiet Default/quant pills, and a
- * disambiguating monospace raw identifier without concatenated long strings.
+ * second line that names the source or a disambiguating raw identifier.
  */
 export function formatRuntimeModel(
+  model: RuntimeModelInput,
+  t: Translate,
+): FormattedRuntimeModel {
+  const formatted = formatModel(model, t);
+  const byok = BYOK_RE.exec(formatted.rawId)?.[1];
+  return byok
+    ? {
+        ...formatted,
+        subtitle: `${t(agentRuntimeMessages.byokSource)} · ${byok}`,
+      }
+    : formatted;
+}
+
+function formatModel(
   model: RuntimeModelInput,
   t: Translate,
 ): FormattedRuntimeModel {
@@ -292,13 +330,13 @@ export function formatRuntimeModel(
 
   // Case 1: "Default (recommended) · <slug>" -> clean name + Default badge + slug subtitle.
   const defaultMatch = DEFAULT_PREFIX_RE.exec(trimmedLabel);
-  // The independent provider is an opaque routing key. Display the served model.
-  const independent =
-    independentKitModel(modelId) ??
-    independentKitModel(defaultMatch?.[1]?.trim() ?? trimmedLabel);
-  if (independent) {
-    const parsed = parseModelSlug(independent, true);
-    const source = t(agentRuntimeMessages.independentKitSource);
+  // A self-hosted provider is an opaque routing key. Display the served model.
+  const selfHosted =
+    selfHostedModel(modelId) ??
+    selfHostedModel(defaultMatch?.[1]?.trim() ?? trimmedLabel);
+  if (selfHosted) {
+    const parsed = parseModelSlug(selfHosted, true);
+    const source = t(agentRuntimeMessages.selfHostedSource);
     return {
       isDefault: Boolean(defaultMatch || model.is_default),
       isHostDefault: false,
@@ -323,7 +361,7 @@ export function formatRuntimeModel(
       rawId: modelId || slug,
       subtitle:
         parsed.isLocalSlug && parsed.quant
-          ? `${t(agentRuntimeMessages.localModelSource)} · ${parsed.quant}`
+          ? `${localModelSource(modelId || slug, t)} · ${parsed.quant}`
           : parsed.rawIdentifier,
     };
   }
@@ -345,7 +383,7 @@ export function formatRuntimeModel(
       : alias;
     const subtitle =
       parsed.isLocalSlug && parsed.quant
-        ? `${t(agentRuntimeMessages.localModelSource)} · ${parsed.quant}`
+        ? `${localModelSource(modelId || slug, t)} · ${parsed.quant}`
         : modelId && modelId !== slug && modelId !== "default"
           ? `${modelId} · ${parsed.rawIdentifier}`
           : parsed.rawIdentifier;
@@ -366,7 +404,7 @@ export function formatRuntimeModel(
     const parsed = parseModelSlug(trimmedLabel);
     const rawId = modelId || trimmedLabel;
     const rawIdForSub = modelId
-      ? modelId.replace(/^localmodels-byok\//i, "")
+      ? modelId.replace(/^localmodels-byok(?:-[^/]+)?\//i, "")
       : parsed.rawIdentifier;
     return {
       isDefault: Boolean(model.is_default),
@@ -378,7 +416,7 @@ export function formatRuntimeModel(
       rawId,
       subtitle:
         parsed.isLocalSlug && parsed.quant
-          ? `${t(agentRuntimeMessages.localModelSource)} · ${parsed.quant}`
+          ? `${localModelSource(rawId, t)} · ${parsed.quant}`
           : rawIdForSub,
     };
   }

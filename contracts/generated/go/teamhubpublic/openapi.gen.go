@@ -674,6 +674,27 @@ func (e BrowserPairingStateState) Valid() bool {
 	}
 }
 
+// Defines values for BrowserTakeoverKind.
+const (
+	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
+	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
+	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
+func (e BrowserTakeoverKind) Valid() bool {
+	switch e {
+	case BrowserTakeoverCaptcha:
+		return true
+	case BrowserTakeoverLoginRequired:
+		return true
+	case BrowserTakeoverVerification:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for BrowserTakeoverStatus.
 const (
 	BrowserTakeoverCancelled  BrowserTakeoverStatus = "cancelled"
@@ -743,27 +764,6 @@ func (e BrowserTakeoverCommandAction) Valid() bool {
 	case BrowserTakeoverTap:
 		return true
 	case BrowserTakeoverText:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for BrowserTakeoverKind.
-const (
-	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
-	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
-	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
-)
-
-// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
-func (e BrowserTakeoverKind) Valid() bool {
-	switch e {
-	case BrowserTakeoverCaptcha:
-		return true
-	case BrowserTakeoverLoginRequired:
-		return true
-	case BrowserTakeoverVerification:
 		return true
 	default:
 		return false
@@ -1083,7 +1083,6 @@ func (e DecisionApprovalScope) Valid() bool {
 const (
 	DecisionKindAgentChange           DecisionKind = "agent_change"
 	DecisionKindBrowserConnection     DecisionKind = "browser_connection"
-	DecisionKindBrowserTakeover       DecisionKind = "browser_takeover"
 	DecisionKindComputerPermission    DecisionKind = "computer_permission"
 	DecisionKindConnectionAuth        DecisionKind = "connection_auth"
 	DecisionKindConnectorWrite        DecisionKind = "connector_write"
@@ -1104,8 +1103,6 @@ func (e DecisionKind) Valid() bool {
 	case DecisionKindAgentChange:
 		return true
 	case DecisionKindBrowserConnection:
-		return true
-	case DecisionKindBrowserTakeover:
 		return true
 	case DecisionKindComputerPermission:
 		return true
@@ -2060,6 +2057,78 @@ func (e GoogleCalendarAccessRole) Valid() bool {
 	}
 }
 
+// Defines values for IMChannelAuthChallengeType.
+const (
+	IMChannelAuthChallengeTypeCode IMChannelAuthChallengeType = "code"
+	IMChannelAuthChallengeTypeQr   IMChannelAuthChallengeType = "qr"
+	IMChannelAuthChallengeTypeUrl  IMChannelAuthChallengeType = "url"
+	IMChannelAuthChallengeTypeView IMChannelAuthChallengeType = "view"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelAuthChallengeType enum.
+func (e IMChannelAuthChallengeType) Valid() bool {
+	switch e {
+	case IMChannelAuthChallengeTypeCode:
+		return true
+	case IMChannelAuthChallengeTypeQr:
+		return true
+	case IMChannelAuthChallengeTypeUrl:
+		return true
+	case IMChannelAuthChallengeTypeView:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelPairingComponentTone.
+const (
+	IMChannelPairingComponentToneError IMChannelPairingComponentTone = "error"
+	IMChannelPairingComponentToneInfo  IMChannelPairingComponentTone = "info"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPairingComponentTone enum.
+func (e IMChannelPairingComponentTone) Valid() bool {
+	switch e {
+	case IMChannelPairingComponentToneError:
+		return true
+	case IMChannelPairingComponentToneInfo:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelPairingComponentType.
+const (
+	Confirm IMChannelPairingComponentType = "confirm"
+	Input   IMChannelPairingComponentType = "input"
+	Link    IMChannelPairingComponentType = "link"
+	Notice  IMChannelPairingComponentType = "notice"
+	Qr      IMChannelPairingComponentType = "qr"
+	Select  IMChannelPairingComponentType = "select"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPairingComponentType enum.
+func (e IMChannelPairingComponentType) Valid() bool {
+	switch e {
+	case Confirm:
+		return true
+	case Input:
+		return true
+	case Link:
+		return true
+	case Notice:
+		return true
+	case Qr:
+		return true
+	case Select:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for IMChannelPairingStatus.
 const (
 	IMChannelPairingStatusConfirmed         IMChannelPairingStatus = "confirmed"
@@ -2068,6 +2137,9 @@ const (
 	IMChannelPairingStatusNeedVerifyCode    IMChannelPairingStatus = "need_verify_code"
 	IMChannelPairingStatusScanned           IMChannelPairingStatus = "scanned"
 	IMChannelPairingStatusVerifyCodeBlocked IMChannelPairingStatus = "verify_code_blocked"
+	IMChannelPairingStatusWaiting           IMChannelPairingStatus = "waiting"
+	IMChannelPairingStatusWaitingAction     IMChannelPairingStatus = "waiting_action"
+	IMChannelPairingStatusWaitingBrowser    IMChannelPairingStatus = "waiting_browser"
 	IMChannelPairingStatusWaitingScan       IMChannelPairingStatus = "waiting_scan"
 )
 
@@ -2086,6 +2158,12 @@ func (e IMChannelPairingStatus) Valid() bool {
 		return true
 	case IMChannelPairingStatusVerifyCodeBlocked:
 		return true
+	case IMChannelPairingStatusWaiting:
+		return true
+	case IMChannelPairingStatusWaitingAction:
+		return true
+	case IMChannelPairingStatusWaitingBrowser:
+		return true
 	case IMChannelPairingStatusWaitingScan:
 		return true
 	default:
@@ -2093,15 +2171,39 @@ func (e IMChannelPairingStatus) Valid() bool {
 	}
 }
 
-// Defines values for IMChannelProvider.
+// Defines values for IMChannelPluginCapabilities.
 const (
-	IMChannelProviderWechat IMChannelProvider = "wechat"
+	IMChannelPluginCapabilitiesFile   IMChannelPluginCapabilities = "file"
+	IMChannelPluginCapabilitiesImage  IMChannelPluginCapabilities = "image"
+	IMChannelPluginCapabilitiesText   IMChannelPluginCapabilities = "text"
+	IMChannelPluginCapabilitiesTyping IMChannelPluginCapabilities = "typing"
 )
 
-// Valid indicates whether the value is a known member of the IMChannelProvider enum.
-func (e IMChannelProvider) Valid() bool {
+// Valid indicates whether the value is a known member of the IMChannelPluginCapabilities enum.
+func (e IMChannelPluginCapabilities) Valid() bool {
 	switch e {
-	case IMChannelProviderWechat:
+	case IMChannelPluginCapabilitiesFile:
+		return true
+	case IMChannelPluginCapabilitiesImage:
+		return true
+	case IMChannelPluginCapabilitiesText:
+		return true
+	case IMChannelPluginCapabilitiesTyping:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for IMChannelPluginPairingHint.
+const (
+	Scan IMChannelPluginPairingHint = "scan"
+)
+
+// Valid indicates whether the value is a known member of the IMChannelPluginPairingHint enum.
+func (e IMChannelPluginPairingHint) Valid() bool {
+	switch e {
+	case Scan:
 		return true
 	default:
 		return false
@@ -2153,63 +2255,6 @@ func (e LibraryDocumentSelectionView) Valid() bool {
 	case LibraryDocumentSelectionViewOwned:
 		return true
 	case LibraryDocumentSelectionViewShared:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for LiveViewportControlAction.
-const (
-	LiveViewportControlPause  LiveViewportControlAction = "pause"
-	LiveViewportControlResume LiveViewportControlAction = "resume"
-)
-
-// Valid indicates whether the value is a known member of the LiveViewportControlAction enum.
-func (e LiveViewportControlAction) Valid() bool {
-	switch e {
-	case LiveViewportControlPause:
-		return true
-	case LiveViewportControlResume:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for LiveViewportModeKind.
-const (
-	LiveViewportModeObserving LiveViewportModeKind = "observing"
-	LiveViewportModeTakeover  LiveViewportModeKind = "takeover"
-)
-
-// Valid indicates whether the value is a known member of the LiveViewportModeKind enum.
-func (e LiveViewportModeKind) Valid() bool {
-	switch e {
-	case LiveViewportModeObserving:
-		return true
-	case LiveViewportModeTakeover:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for LiveViewportSource.
-const (
-	LiveViewportSourceAgentBrowser  LiveViewportSource = "agent_browser"
-	LiveViewportSourceDesktopWindow LiveViewportSource = "desktop_window"
-	LiveViewportSourceUserChrome    LiveViewportSource = "user_chrome"
-)
-
-// Valid indicates whether the value is a known member of the LiveViewportSource enum.
-func (e LiveViewportSource) Valid() bool {
-	switch e {
-	case LiveViewportSourceAgentBrowser:
-		return true
-	case LiveViewportSourceDesktopWindow:
-		return true
-	case LiveViewportSourceUserChrome:
 		return true
 	default:
 		return false
@@ -2294,6 +2339,60 @@ func (e LocalComputerStatus) Valid() bool {
 	case LocalComputerStatusOffline:
 		return true
 	case LocalComputerStatusOnline:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalComputerPluginChannelsCapabilities.
+const (
+	LocalComputerPluginChannelsCapabilitiesFile   LocalComputerPluginChannelsCapabilities = "file"
+	LocalComputerPluginChannelsCapabilitiesImage  LocalComputerPluginChannelsCapabilities = "image"
+	LocalComputerPluginChannelsCapabilitiesText   LocalComputerPluginChannelsCapabilities = "text"
+	LocalComputerPluginChannelsCapabilitiesTyping LocalComputerPluginChannelsCapabilities = "typing"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsCapabilities enum.
+func (e LocalComputerPluginChannelsCapabilities) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsCapabilitiesFile:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesImage:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesText:
+		return true
+	case LocalComputerPluginChannelsCapabilitiesTyping:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalComputerPluginChannelsStatus.
+const (
+	LocalComputerPluginChannelsStatusAuthenticationRequired LocalComputerPluginChannelsStatus = "authentication_required"
+	LocalComputerPluginChannelsStatusBlocked                LocalComputerPluginChannelsStatus = "blocked"
+	LocalComputerPluginChannelsStatusDisabled               LocalComputerPluginChannelsStatus = "disabled"
+	LocalComputerPluginChannelsStatusError                  LocalComputerPluginChannelsStatus = "error"
+	LocalComputerPluginChannelsStatusNotInstalled           LocalComputerPluginChannelsStatus = "not_installed"
+	LocalComputerPluginChannelsStatusPairable               LocalComputerPluginChannelsStatus = "pairable"
+)
+
+// Valid indicates whether the value is a known member of the LocalComputerPluginChannelsStatus enum.
+func (e LocalComputerPluginChannelsStatus) Valid() bool {
+	switch e {
+	case LocalComputerPluginChannelsStatusAuthenticationRequired:
+		return true
+	case LocalComputerPluginChannelsStatusBlocked:
+		return true
+	case LocalComputerPluginChannelsStatusDisabled:
+		return true
+	case LocalComputerPluginChannelsStatusError:
+		return true
+	case LocalComputerPluginChannelsStatusNotInstalled:
+		return true
+	case LocalComputerPluginChannelsStatusPairable:
 		return true
 	default:
 		return false
@@ -3419,6 +3518,72 @@ func (e LocalModelsViewUnavailableReasonCode) Valid() bool {
 	}
 }
 
+// Defines values for LocalPluginDiagnosticErrorCode.
+const (
+	PluginCredentialsLocked             LocalPluginDiagnosticErrorCode = "PLUGIN_CREDENTIALS_LOCKED"
+	PluginPackageUnverified             LocalPluginDiagnosticErrorCode = "PLUGIN_PACKAGE_UNVERIFIED"
+	PluginRuntimeAuthenticationRequired LocalPluginDiagnosticErrorCode = "RUNTIME_AUTHENTICATION_REQUIRED"
+	PluginRuntimeDiagnosticFailed       LocalPluginDiagnosticErrorCode = "RUNTIME_DIAGNOSTIC_FAILED"
+	PluginRuntimeIncompatible           LocalPluginDiagnosticErrorCode = "RUNTIME_INCOMPATIBLE"
+	PluginRuntimeNotInstalled           LocalPluginDiagnosticErrorCode = "RUNTIME_NOT_INSTALLED"
+)
+
+// Valid indicates whether the value is a known member of the LocalPluginDiagnosticErrorCode enum.
+func (e LocalPluginDiagnosticErrorCode) Valid() bool {
+	switch e {
+	case PluginCredentialsLocked:
+		return true
+	case PluginPackageUnverified:
+		return true
+	case PluginRuntimeAuthenticationRequired:
+		return true
+	case PluginRuntimeDiagnosticFailed:
+		return true
+	case PluginRuntimeIncompatible:
+		return true
+	case PluginRuntimeNotInstalled:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LocalPluginStatus.
+const (
+	LocalPluginStatusAuthenticationRequired LocalPluginStatus = "authentication_required"
+	LocalPluginStatusDisabled               LocalPluginStatus = "disabled"
+	LocalPluginStatusDiscovered             LocalPluginStatus = "discovered"
+	LocalPluginStatusError                  LocalPluginStatus = "error"
+	LocalPluginStatusIncompatible           LocalPluginStatus = "incompatible"
+	LocalPluginStatusNotInstalled           LocalPluginStatus = "not_installed"
+	LocalPluginStatusReady                  LocalPluginStatus = "ready"
+	LocalPluginStatusUnknown                LocalPluginStatus = "unknown"
+)
+
+// Valid indicates whether the value is a known member of the LocalPluginStatus enum.
+func (e LocalPluginStatus) Valid() bool {
+	switch e {
+	case LocalPluginStatusAuthenticationRequired:
+		return true
+	case LocalPluginStatusDisabled:
+		return true
+	case LocalPluginStatusDiscovered:
+		return true
+	case LocalPluginStatusError:
+		return true
+	case LocalPluginStatusIncompatible:
+		return true
+	case LocalPluginStatusNotInstalled:
+		return true
+	case LocalPluginStatusReady:
+		return true
+	case LocalPluginStatusUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalRuntimeDiagnosticErrorCode.
 const (
 	LocalRuntimeDiagnosticErrorCodeLOCALCOMPUTEROFFLINE          LocalRuntimeDiagnosticErrorCode = "LOCAL_COMPUTER_OFFLINE"
@@ -3481,6 +3646,7 @@ func (e LocalRuntimeDiagnosticStatus) Valid() bool {
 
 // Defines values for LocalRuntimeType.
 const (
+	LocalRuntimeTypeAcp         LocalRuntimeType = "acp"
 	LocalRuntimeTypeAntigravity LocalRuntimeType = "antigravity"
 	LocalRuntimeTypeClaude      LocalRuntimeType = "claude"
 	LocalRuntimeTypeCodex       LocalRuntimeType = "codex"
@@ -3490,6 +3656,8 @@ const (
 // Valid indicates whether the value is a known member of the LocalRuntimeType enum.
 func (e LocalRuntimeType) Valid() bool {
 	switch e {
+	case LocalRuntimeTypeAcp:
+		return true
 	case LocalRuntimeTypeAntigravity:
 		return true
 	case LocalRuntimeTypeClaude:
@@ -4700,21 +4868,144 @@ func (e PhonePlatform) Valid() bool {
 	}
 }
 
-// Defines values for PhonePushGroupMode.
+// Defines values for PluginCapability.
 const (
-	PhonePushGroupModeAll      PhonePushGroupMode = "all"
-	PhonePushGroupModeMentions PhonePushGroupMode = "mentions"
-	PhonePushGroupModeNone     PhonePushGroupMode = "none"
+	PluginCapabilityChannel   PluginCapability = "channel"
+	PluginCapabilityConnector PluginCapability = "connector"
+	PluginCapabilityRuntime   PluginCapability = "runtime"
+	PluginCapabilitySkill     PluginCapability = "skill"
 )
 
-// Valid indicates whether the value is a known member of the PhonePushGroupMode enum.
-func (e PhonePushGroupMode) Valid() bool {
+// Valid indicates whether the value is a known member of the PluginCapability enum.
+func (e PluginCapability) Valid() bool {
 	switch e {
-	case PhonePushGroupModeAll:
+	case PluginCapabilityChannel:
 		return true
-	case PhonePushGroupModeMentions:
+	case PluginCapabilityConnector:
 		return true
-	case PhonePushGroupModeNone:
+	case PluginCapabilityRuntime:
+		return true
+	case PluginCapabilitySkill:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorAuthorization.
+const (
+	PluginConnectorAuthorizationExpired    PluginConnectorAuthorization = "expired"
+	PluginConnectorAuthorizationPartial    PluginConnectorAuthorization = "partial"
+	PluginConnectorAuthorizationReady      PluginConnectorAuthorization = "ready"
+	PluginConnectorAuthorizationRequired   PluginConnectorAuthorization = "required"
+	PluginConnectorAuthorizationUnverified PluginConnectorAuthorization = "unverified"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorAuthorization enum.
+func (e PluginConnectorAuthorization) Valid() bool {
+	switch e {
+	case PluginConnectorAuthorizationExpired:
+		return true
+	case PluginConnectorAuthorizationPartial:
+		return true
+	case PluginConnectorAuthorizationReady:
+		return true
+	case PluginConnectorAuthorizationRequired:
+		return true
+	case PluginConnectorAuthorizationUnverified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorAuthorizationAttempt.
+const (
+	PluginConnectorAttemptFailed  PluginConnectorAuthorizationAttempt = "failed"
+	PluginConnectorAttemptPending PluginConnectorAuthorizationAttempt = "pending"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorAuthorizationAttempt enum.
+func (e PluginConnectorAuthorizationAttempt) Valid() bool {
+	switch e {
+	case PluginConnectorAttemptFailed:
+		return true
+	case PluginConnectorAttemptPending:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginConnectorTransport.
+const (
+	PluginConnectorTransportHTTP  PluginConnectorTransport = "http"
+	PluginConnectorTransportStdio PluginConnectorTransport = "stdio"
+)
+
+// Valid indicates whether the value is a known member of the PluginConnectorTransport enum.
+func (e PluginConnectorTransport) Valid() bool {
+	switch e {
+	case PluginConnectorTransportHTTP:
+		return true
+	case PluginConnectorTransportStdio:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginErrorCode.
+const (
+	PluginErrorCodeAuthFailed           PluginErrorCode = "LOCAL_PLUGIN_AUTH_FAILED"
+	PluginErrorCodeForbidden            PluginErrorCode = "LOCAL_PLUGIN_FORBIDDEN"
+	PluginErrorCodeInvalidConfig        PluginErrorCode = "LOCAL_PLUGIN_INVALID_CONFIG"
+	PluginErrorCodeLocalComputerOffline PluginErrorCode = "LOCAL_COMPUTER_OFFLINE"
+	PluginErrorCodeNotFound             PluginErrorCode = "LOCAL_PLUGIN_NOT_FOUND"
+	PluginErrorCodeProbeFailed          PluginErrorCode = "LOCAL_PLUGIN_PROBE_FAILED"
+	PluginErrorCodeServiceUnavailable   PluginErrorCode = "LOCAL_PLUGIN_SERVICE_UNAVAILABLE"
+	PluginErrorCodeUnavailable          PluginErrorCode = "LOCAL_PLUGIN_UNAVAILABLE"
+	PluginErrorCodeUnconfirmed          PluginErrorCode = "LOCAL_PLUGIN_UNCONFIRMED"
+)
+
+// Valid indicates whether the value is a known member of the PluginErrorCode enum.
+func (e PluginErrorCode) Valid() bool {
+	switch e {
+	case PluginErrorCodeAuthFailed:
+		return true
+	case PluginErrorCodeForbidden:
+		return true
+	case PluginErrorCodeInvalidConfig:
+		return true
+	case PluginErrorCodeLocalComputerOffline:
+		return true
+	case PluginErrorCodeNotFound:
+		return true
+	case PluginErrorCodeProbeFailed:
+		return true
+	case PluginErrorCodeServiceUnavailable:
+		return true
+	case PluginErrorCodeUnavailable:
+		return true
+	case PluginErrorCodeUnconfirmed:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PluginSource.
+const (
+	PluginSourceBuiltin PluginSource = "builtin"
+	PluginSourceLocal   PluginSource = "local"
+)
+
+// Valid indicates whether the value is a known member of the PluginSource enum.
+func (e PluginSource) Valid() bool {
+	switch e {
+	case PluginSourceBuiltin:
+		return true
+	case PluginSourceLocal:
 		return true
 	default:
 		return false
@@ -4838,24 +5129,6 @@ func (e RoomBackgroundTaskStatus) Valid() bool {
 	case RoomBackgroundTaskStatusWaitingForApproval:
 		return true
 	case RoomBackgroundTaskStatusYielded:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomChannel.
-const (
-	RoomChannelImessage RoomChannel = "imessage"
-	RoomChannelWechat   RoomChannel = "wechat"
-)
-
-// Valid indicates whether the value is a known member of the RoomChannel enum.
-func (e RoomChannel) Valid() bool {
-	switch e {
-	case RoomChannelImessage:
-		return true
-	case RoomChannelWechat:
 		return true
 	default:
 		return false
@@ -5039,48 +5312,6 @@ func (e RoomParticipationStatus) Valid() bool {
 	case Joined:
 		return true
 	case Left:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomPushMode.
-const (
-	RoomPushModeAll      RoomPushMode = "all"
-	RoomPushModeMentions RoomPushMode = "mentions"
-	RoomPushModeMute     RoomPushMode = "mute"
-)
-
-// Valid indicates whether the value is a known member of the RoomPushMode enum.
-func (e RoomPushMode) Valid() bool {
-	switch e {
-	case RoomPushModeAll:
-		return true
-	case RoomPushModeMentions:
-		return true
-	case RoomPushModeMute:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RoomPushModeUpdateRequestPushMode.
-const (
-	All      RoomPushModeUpdateRequestPushMode = "all"
-	Mentions RoomPushModeUpdateRequestPushMode = "mentions"
-	Mute     RoomPushModeUpdateRequestPushMode = "mute"
-)
-
-// Valid indicates whether the value is a known member of the RoomPushModeUpdateRequestPushMode enum.
-func (e RoomPushModeUpdateRequestPushMode) Valid() bool {
-	switch e {
-	case All:
-		return true
-	case Mentions:
-		return true
-	case Mute:
 		return true
 	default:
 		return false
@@ -5326,16 +5557,16 @@ func (e RoutineWeekday) Valid() bool {
 
 // Defines values for RuntimePermissionDecisionViewKind.
 const (
-	RuntimePermissionDecisionViewKindCode RuntimePermissionDecisionViewKind = "code"
-	RuntimePermissionDecisionViewKindGui  RuntimePermissionDecisionViewKind = "gui"
+	Code RuntimePermissionDecisionViewKind = "code"
+	Gui  RuntimePermissionDecisionViewKind = "gui"
 )
 
 // Valid indicates whether the value is a known member of the RuntimePermissionDecisionViewKind enum.
 func (e RuntimePermissionDecisionViewKind) Valid() bool {
 	switch e {
-	case RuntimePermissionDecisionViewKindCode:
+	case Code:
 		return true
-	case RuntimePermissionDecisionViewKindGui:
+	case Gui:
 		return true
 	default:
 		return false
@@ -7383,14 +7614,8 @@ type BrowserProfile = string
 
 // BrowserTakeover defines model for BrowserTakeover.
 type BrowserTakeover struct {
-	// DecisionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	DecisionId *Id `json:"decisionId,omitempty"`
-
 	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ExpiresAt Timestamp `json:"expiresAt"`
-
-	// HasCover True when a pre-captured read-only static cover JPEG is available without claiming.
-	HasCover *bool `json:"hasCover,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id   Id                  `json:"id"`
@@ -7404,10 +7629,13 @@ type BrowserTakeover struct {
 	TaskId *Id `json:"taskId,omitempty"`
 }
 
+// BrowserTakeoverKind defines model for BrowserTakeover.Kind.
+type BrowserTakeoverKind string
+
 // BrowserTakeoverStatus defines model for BrowserTakeover.Status.
 type BrowserTakeoverStatus string
 
-// BrowserTakeoverCommand Claim before interacting. All interactive commands carry the lease on the same paired connection; return and cancel may omit lease while the takeover is still pending to settle without claiming or resizing the desktop tab. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
+// BrowserTakeoverCommand Claim before interacting. All subsequent commands carry the lease on the same paired connection. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
 type BrowserTakeoverCommand struct {
 	Action BrowserTakeoverCommandAction `json:"action"`
 	Lease  *string                      `json:"lease,omitempty"`
@@ -7423,36 +7651,6 @@ type BrowserTakeoverCommand struct {
 
 // BrowserTakeoverCommandAction defines model for BrowserTakeoverCommand.Action.
 type BrowserTakeoverCommandAction string
-
-// BrowserTakeoverDecisionView The view of a browser_takeover decision: an active computer or browser checkpoint that asks the owner to sign in, pass verification, or solve a challenge on their paired phone or desktop. Settling records done or skipped with a structured outcome_code so every client collapses the card to a single-line receipt.
-type BrowserTakeoverDecisionView struct {
-	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId Id                  `json:"agent_actor_id"`
-	AppName      string              `json:"app_name"`
-	BundleId     *string             `json:"bundle_id,omitempty"`
-	CanTakeover  bool                `json:"can_takeover"`
-	HasCover     bool                `json:"has_cover"`
-	Kind         BrowserTakeoverKind `json:"kind"`
-
-	// Origin The pinned page's HTTP(S) origin, without path or credentials.
-	Origin *string `json:"origin,omitempty"`
-
-	// RunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RunId *Id `json:"run_id,omitempty"`
-
-	// SessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	SessionId *Id                `json:"session_id,omitempty"`
-	Source    LiveViewportSource `json:"source"`
-
-	// TakeoverId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TakeoverId Id `json:"takeover_id"`
-
-	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TaskId *Id `json:"task_id,omitempty"`
-}
-
-// BrowserTakeoverKind defines model for BrowserTakeoverKind.
-type BrowserTakeoverKind string
 
 // BrowserTakeoverResult A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
 // Other successful commands return an empty object.
@@ -7486,6 +7684,9 @@ type ByokEndpointInput struct {
 	// Protocol Wire format of a BYOK upstream endpoint. The owner's client derives it from the end of the request address, else from the Runtime's own format; the Computer does not probe for it.
 	Protocol      ByokProtocol `json:"protocol"`
 	ReuseSavedKey *bool        `json:"reuse_saved_key,omitempty"`
+
+	// SelfHosted Discover a self-hosted endpoint from this Computer without saving it.
+	SelfHosted *bool `json:"self_hosted,omitempty"`
 }
 
 // ByokInput Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
@@ -7508,6 +7709,7 @@ type ByokInput struct {
 
 // ByokModel A model a BYOK endpoint lists.
 type ByokModel struct {
+	Concurrency   *int   `json:"concurrency,omitempty"`
 	ContextWindow *int   `json:"context_window,omitempty"`
 	Id            string `json:"id"`
 
@@ -7517,6 +7719,8 @@ type ByokModel struct {
 
 // ByokModelList The models a BYOK endpoint lists, sorted by id.
 type ByokModelList struct {
+	Audio  *bool       `json:"audio,omitempty"`
+	Kit    *bool       `json:"kit,omitempty"`
 	Models []ByokModel `json:"models"`
 
 	// Url The address that listed them.
@@ -7810,7 +8014,7 @@ type DecisionAnswer struct {
 	// ConnectionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ConnectionId *Id `json:"connection_id,omitempty"`
 
-	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources and browser_takeover.
+	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources.
 	Decision DecisionAnswerDecision `json:"decision"`
 
 	// Links Absolute http(s) URLs a profile_setup_sources "done" answer shares; trimmed and deduplicated by TeamHub.
@@ -7820,7 +8024,7 @@ type DecisionAnswer struct {
 	Remember *bool `json:"remember,omitempty"`
 }
 
-// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources and browser_takeover.
+// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources.
 type DecisionAnswerDecision string
 
 // DecisionAnswerValue A radio or checkbox answer names option ids. Any other value is the Human's own written answer, which every option question accepts, so a checkbox answer holds up to 20 options and one written answer.
@@ -7889,10 +8093,7 @@ type DecisionRequestedMessageCard struct {
 
 	// BrowserConnection The view of a browser_connection decision: the Local Computer whose everyday Chrome its owner is asked to connect, taken from the waiting Agent's placement. The owner's own connection answers it connected.
 	BrowserConnection *BrowserConnectionDecisionView `json:"browser_connection,omitempty"`
-
-	// BrowserTakeover The view of a browser_takeover decision: an active computer or browser checkpoint that asks the owner to sign in, pass verification, or solve a challenge on their paired phone or desktop. Settling records done or skipped with a structured outcome_code so every client collapses the card to a single-line receipt.
-	BrowserTakeover *BrowserTakeoverDecisionView `json:"browser_takeover,omitempty"`
-	CardType        string                       `json:"card_type"`
+	CardType          string                         `json:"card_type"`
 
 	// ComputerPermission The view of a computer_permission decision: the macOS permissions one app on the owner's Local Computer needs. The card reads their live state from the Computer; once all are granted TeamHub answers it granted.
 	ComputerPermission *ComputerPermissionDecisionView `json:"computer_permission,omitempty"`
@@ -7925,7 +8126,7 @@ type DecisionRequestedMessageCard struct {
 	// Outcome What the run returned or why it did not run, after it finished.
 	Outcome *string `json:"outcome,omitempty"`
 
-	// OutcomeCode Optional structured terminal reason code (for example withdrawn_by_agent, stopped_by_user, returned, cancelled, expired, or lost).
+	// OutcomeCode Optional structured terminal reason code when status is expired (for example withdrawn_by_agent or stopped_by_user).
 	OutcomeCode *string `json:"outcome_code,omitempty"`
 
 	// ProfileSetup The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
@@ -9033,8 +9234,20 @@ type HumanRoomCreateRequest struct {
 	Name        string  `json:"name"`
 }
 
+// IMChannelAuthChallenge defines model for IMChannelAuthChallenge.
+type IMChannelAuthChallenge struct {
+	Components *[]IMChannelPairingComponent `json:"components,omitempty"`
+	Type       IMChannelAuthChallengeType   `json:"type"`
+	Value      *string                      `json:"value,omitempty"`
+}
+
+// IMChannelAuthChallengeType defines model for IMChannelAuthChallenge.Type.
+type IMChannelAuthChallengeType string
+
 // IMChannelBinding defines model for IMChannelBinding.
 type IMChannelBinding struct {
+	ComputerId *string `json:"computer_id,omitempty"`
+
 	// CooldownUntil UTC timestamp in RFC 3339 format with an explicit offset.
 	CooldownUntil *Timestamp `json:"cooldown_until,omitempty"`
 
@@ -9042,6 +9255,7 @@ type IMChannelBinding struct {
 	CreatedAt    Timestamp `json:"created_at"`
 	DisplayLabel *string   `json:"display_label,omitempty"`
 	Enabled      bool      `json:"enabled"`
+	Fingerprint  *string   `json:"fingerprint,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id Id `json:"id"`
@@ -9069,14 +9283,37 @@ type IMChannelListResponse struct {
 	// Available True when secret storage and Node Services channel supervision are available.
 	Available          bool                `json:"available"`
 	Bindings           []IMChannelBinding  `json:"bindings"`
+	Plugins            *[]IMChannelPlugin  `json:"plugins,omitempty"`
 	SupportedProviders []IMChannelProvider `json:"supported_providers"`
 }
 
+// IMChannelPairingComponent defines model for IMChannelPairingComponent.
+type IMChannelPairingComponent struct {
+	Label   *string `json:"label,omitempty"`
+	Options *[]struct {
+		Label        string             `json:"label"`
+		Translations *map[string]string `json:"translations,omitempty"`
+		Value        string             `json:"value"`
+	} `json:"options,omitempty"`
+	Secret       *bool                          `json:"secret,omitempty"`
+	Tone         *IMChannelPairingComponentTone `json:"tone,omitempty"`
+	Translations *map[string]string             `json:"translations,omitempty"`
+	Type         IMChannelPairingComponentType  `json:"type"`
+	Value        *string                        `json:"value,omitempty"`
+}
+
+// IMChannelPairingComponentTone defines model for IMChannelPairingComponent.Tone.
+type IMChannelPairingComponentTone string
+
+// IMChannelPairingComponentType defines model for IMChannelPairingComponent.Type.
+type IMChannelPairingComponentType string
+
 // IMChannelPairingSession defines model for IMChannelPairingSession.
 type IMChannelPairingSession struct {
-	Binding   *IMChannelBinding `json:"binding,omitempty"`
-	ErrorCode *string           `json:"error_code,omitempty"`
-	PairingId string            `json:"pairing_id"`
+	Binding   *IMChannelBinding       `json:"binding,omitempty"`
+	Challenge *IMChannelAuthChallenge `json:"challenge,omitempty"`
+	ErrorCode *string                 `json:"error_code,omitempty"`
+	PairingId string                  `json:"pairing_id"`
 
 	// Provider Network IM channel provider identifier.
 	Provider  IMChannelProvider `json:"provider"`
@@ -9094,8 +9331,26 @@ type IMChannelPairingVerifyRequest struct {
 	VerifyCode string `json:"verify_code"`
 }
 
+// IMChannelPlugin defines model for IMChannelPlugin.
+type IMChannelPlugin struct {
+	Capabilities []IMChannelPluginCapabilities `json:"capabilities"`
+	IconSvg      *string                       `json:"icon_svg,omitempty"`
+	Id           string                        `json:"id"`
+	MaxTextChars int                           `json:"max_text_chars"`
+	Name         string                        `json:"name"`
+
+	// PairingHint Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+	PairingHint *IMChannelPluginPairingHint `json:"pairing_hint,omitempty"`
+}
+
+// IMChannelPluginCapabilities defines model for IMChannelPlugin.Capabilities.
+type IMChannelPluginCapabilities string
+
+// IMChannelPluginPairingHint Optional instructions for the pairing dialog before the first view. The active view determines which controls are shown.
+type IMChannelPluginPairingHint string
+
 // IMChannelProvider Network IM channel provider identifier.
-type IMChannelProvider string
+type IMChannelProvider = string
 
 // IMChannelRuntimeStatus Live operational state of one IM channel binding.
 type IMChannelRuntimeStatus string
@@ -9144,60 +9399,6 @@ type LibraryDocumentSelection struct {
 // LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
 type LibraryDocumentSelectionView string
 
-// LiveViewportControlAction defines model for LiveViewportControlAction.
-type LiveViewportControlAction string
-
-// LiveViewportControlRequest defines model for LiveViewportControlRequest.
-type LiveViewportControlRequest struct {
-	Action LiveViewportControlAction `json:"action"`
-}
-
-// LiveViewportControlResult defines model for LiveViewportControlResult.
-type LiveViewportControlResult struct {
-	PauseBudgetRemainingSec int  `json:"pauseBudgetRemainingSec"`
-	Paused                  bool `json:"paused"`
-}
-
-// LiveViewportModeKind defines model for LiveViewportModeKind.
-type LiveViewportModeKind string
-
-// LiveViewportResponse defines model for LiveViewportResponse.
-type LiveViewportResponse struct {
-	Viewport *LiveViewportState `json:"viewport"`
-
-	// Viewports All currently observable or takeover-blocked computer viewports in this Room, ordered with active takeover first, then most recently updated observing sessions, then active Run order. viewport always equals viewports[0] or null for backwards compatibility.
-	Viewports []LiveViewportState `json:"viewports"`
-}
-
-// LiveViewportSource defines model for LiveViewportSource.
-type LiveViewportSource string
-
-// LiveViewportState defines model for LiveViewportState.
-type LiveViewportState struct {
-	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	AgentActorId            Id                   `json:"agentActorId"`
-	AppName                 string               `json:"appName"`
-	BundleId                *string              `json:"bundleId,omitempty"`
-	CanObserveFrame         bool                 `json:"canObserveFrame"`
-	CanPause                bool                 `json:"canPause"`
-	CanTakeover             bool                 `json:"canTakeover"`
-	Mode                    LiveViewportModeKind `json:"mode"`
-	PauseBudgetRemainingSec int                  `json:"pauseBudgetRemainingSec"`
-	Paused                  bool                 `json:"paused"`
-
-	// RunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RunId Id `json:"runId"`
-
-	// SessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	SessionId Id                 `json:"sessionId"`
-	Source    LiveViewportSource `json:"source"`
-	Summary   *string            `json:"summary,omitempty"`
-	Takeover  *BrowserTakeover   `json:"takeover,omitempty"`
-
-	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	TaskId *Id `json:"taskId,omitempty"`
-}
-
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -9228,6 +9429,9 @@ type LocalComputer struct {
 	// ActiveOperations Active Operations the Computer reported at its last heartbeat; 0 while it is offline.
 	ActiveOperations int `json:"active_operations"`
 
+	// AllowUnverifiedPlugins Whether the owner enabled execution of unverified community local plugins on this Computer.
+	AllowUnverifiedPlugins *bool `json:"allow_unverified_plugins,omitempty"`
+
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ComputerId Id `json:"computer_id"`
 
@@ -9237,6 +9441,9 @@ type LocalComputer struct {
 
 	// LastSeenAt UTC timestamp in RFC 3339 format with an explicit offset.
 	LastSeenAt *Timestamp `json:"last_seen_at,omitempty"`
+
+	// LocalPlugins Redacted Computer plugin inventory. An empty list means no plugins are installed. Omitted until the Computer reports its inventory.
+	LocalPlugins *[]LocalComputerPlugin `json:"local_plugins,omitempty"`
 
 	// Platform Last native host platform reported by this Computer. Omission preserves an existing observation; unknown legacy Computers omit this field.
 	Platform *LocalComputerPlatform `json:"platform,omitempty"`
@@ -9332,6 +9539,60 @@ type LocalComputerEnrollmentExchangeRequest struct {
 type LocalComputerPage struct {
 	Items []LocalComputer `json:"items"`
 }
+
+// LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
+type LocalComputerPlugin struct {
+	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
+	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
+
+	// AuthorizationOrigins Exact HTTPS origins declared for the plugin's CLI sign-in links.
+	AuthorizationOrigins *[]string           `json:"authorization_origins,omitempty"`
+	Capabilities         *[]PluginCapability `json:"capabilities,omitempty"`
+	Channels             *[]struct {
+		Capabilities *[]LocalComputerPluginChannelsCapabilities `json:"capabilities,omitempty"`
+
+		// Id Stable identifier of a curated or locally registered plugin.
+		Id           PluginId                           `json:"id"`
+		MaxTextChars *int                               `json:"max_text_chars,omitempty"`
+		Name         string                             `json:"name"`
+		Status       *LocalComputerPluginChannelsStatus `json:"status,omitempty"`
+	} `json:"channels,omitempty"`
+	ConfiguredEnvKeys []string                        `json:"configured_env_keys"`
+	Connectors        *[]PluginConnector              `json:"connectors,omitempty"`
+	Description       *string                         `json:"description,omitempty"`
+	DocsUrl           *string                         `json:"docs_url,omitempty"`
+	Enabled           bool                            `json:"enabled"`
+	ErrorCode         *LocalPluginDiagnosticErrorCode `json:"error_code,omitempty"`
+	Fingerprint       *string                         `json:"fingerprint,omitempty"`
+	IconSvg           *string                         `json:"icon_svg,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id            PluginId       `json:"id"`
+	InstallHint   *string        `json:"install_hint,omitempty"`
+	Installed     bool           `json:"installed"`
+	Message       *string        `json:"message,omitempty"`
+	Models        []AgentModel   `json:"models"`
+	Name          string         `json:"name"`
+	PluginVersion *string        `json:"plugin_version,omitempty"`
+	Skills        *[]PluginSkill `json:"skills,omitempty"`
+
+	// Source Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+	Source PluginSource `json:"source"`
+
+	// Status A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+	Status LocalPluginStatus `json:"status"`
+
+	// SubscriptionUrl Optional public HTTPS page for subscribing to or managing a runtime plan.
+	SubscriptionUrl *string `json:"subscription_url,omitempty"`
+	Uninstalled     *bool   `json:"uninstalled,omitempty"`
+	Version         *string `json:"version,omitempty"`
+}
+
+// LocalComputerPluginChannelsCapabilities defines model for LocalComputerPlugin.Channels.Capabilities.
+type LocalComputerPluginChannelsCapabilities string
+
+// LocalComputerPluginChannelsStatus defines model for LocalComputerPlugin.Channels.Status.
+type LocalComputerPluginChannelsStatus string
 
 // LocalComputerRuntime defines model for LocalComputerRuntime.
 type LocalComputerRuntime struct {
@@ -10190,6 +10451,12 @@ type LocalModelsViewUnavailableReason struct {
 
 // LocalModelsViewUnavailableReasonCode NOT_REPORTED: the Computer never sent a snapshot. Otherwise the reason from its last snapshot.
 type LocalModelsViewUnavailableReasonCode string
+
+// LocalPluginDiagnosticErrorCode defines model for LocalPluginDiagnosticErrorCode.
+type LocalPluginDiagnosticErrorCode string
+
+// LocalPluginStatus A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+type LocalPluginStatus string
 
 // LocalRuntimeDiagnosticErrorCode defines model for LocalRuntimeDiagnosticErrorCode.
 type LocalRuntimeDiagnosticErrorCode string
@@ -11213,6 +11480,9 @@ type ModelSourceStatus struct {
 
 	// RuntimeModel After a switch, the model the Computer's Agents run: the target model when the active Runtime offers it, else that Runtime's default.
 	RuntimeModel string `json:"runtime_model"`
+
+	// SelfHosted Redacted saved connection, present only on Computers supporting self-hosted discovery.
+	SelfHosted *SelfHostedStatus `json:"self_hosted,omitempty"`
 }
 
 // ModelSourceSwitchRequest Owner request to switch a Computer between local models, native subscriptions, and BYOK. When active Runs exist on the Computer's affected Agents and force_terminate is false, TeamHub refuses with 409 AGENT_HAS_ACTIVE_RUNS; retrying with force_terminate true terminates those Runs and applies the switch.
@@ -11223,6 +11493,12 @@ type ModelSourceSwitchRequest struct {
 	// ForceTerminate True ends running work on the Computer's Agents; absent means false.
 	ForceTerminate *bool `json:"force_terminate,omitempty"`
 
+	// ForgetSelfHosted Remove the saved connection without reassigning Agents. Send alone with mode byok.
+	ForgetSelfHosted *bool `json:"forget_self_hosted,omitempty"`
+
+	// KitAudio Explicitly grant the selected Kit access to speech and synthesis requests.
+	KitAudio *bool `json:"kit_audio,omitempty"`
+
 	// LocalModelId Stable localmodels library id: catalog id and variant, such as qwen3-4b:Q4_K_M.
 	LocalModelId *LocalModelId `json:"local_model_id,omitempty"`
 
@@ -11231,6 +11507,9 @@ type ModelSourceSwitchRequest struct {
 
 	// Runtime Agent runtime harness driving turns on the Computer.
 	Runtime *ModelSourceRuntime `json:"runtime,omitempty"`
+
+	// SelfHosted Upstream endpoint configuration supplied by the Computer owner. Requests go to base_url + path + endpoint in protocol, and models are listed at base_url + path + /models. The API key is never persisted in TeamHub or Agent Service; only the Local Computer stores it in a private 0600 file.
+	SelfHosted *ByokInput `json:"self_hosted,omitempty"`
 }
 
 // ModelSourceView Current model source state of one Local Computer as viewed from Settings.
@@ -11598,33 +11877,15 @@ type PhonePushGrantRequest struct {
 	// Grant The sealed push grant the Push Service issued to this phone for this computer.
 	Grant string `json:"grant"`
 
-	// Language Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
-	Language *string `json:"language,omitempty"`
-
-	// PushPublicKey Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
-	PushPublicKey *string `json:"push_public_key,omitempty"`
-
 	// ServiceUrl The Push Service that issued the grant; TeamHub sends this phone's alerts there.
 	ServiceUrl string `json:"service_url"`
 }
-
-// PhonePushGroupMode Default notification policy for collaboration rooms on this phone.
-type PhonePushGroupMode string
 
 // PhonePushPreferences defines model for PhonePushPreferences.
 type PhonePushPreferences struct {
 	// Decisions Alert when the Human must make a decision.
 	Decisions bool `json:"decisions"`
 
-	// GroupMode Default notification policy for collaboration rooms on this phone.
-	GroupMode PhonePushGroupMode `json:"group_mode"`
-
-	// Language Interface language used when formatting encrypted push previews.
-	Language *string `json:"language,omitempty"`
-
-	// PreviewEnabled Whether the phone has registered an end-to-end encrypted push preview key.
-	PreviewEnabled bool `json:"preview_enabled"`
-
 	// Replies Alert when an Agent's turn ends with a reply for the Human.
 	Replies bool `json:"replies"`
 
@@ -11632,26 +11893,111 @@ type PhonePushPreferences struct {
 	WhenActive bool `json:"when_active"`
 }
 
-// PhonePushPreferencesUpdateRequest defines model for PhonePushPreferencesUpdateRequest.
-type PhonePushPreferencesUpdateRequest struct {
-	// Decisions Alert when the Human must make a decision.
-	Decisions bool `json:"decisions"`
+// PluginCapability Product capability aspect provided by a local plugin bundle.
+type PluginCapability string
 
-	// GroupMode Default notification policy for collaboration rooms on this phone.
-	GroupMode *PhonePushGroupMode `json:"group_mode,omitempty"`
+// PluginConfigureRequest Owner data-only configuration update for a locally trusted local plugin. Never carries executable commands, arguments, or archive payloads; secret values are persisted only on the target Computer in a private 0600 file.
+type PluginConfigureRequest struct {
+	AllowUnverified *bool `json:"allow_unverified,omitempty"`
 
-	// Language Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
-	Language *string `json:"language,omitempty"`
+	// AuthorizeConnector Stable identifier of a curated or locally registered plugin.
+	AuthorizeConnector *PluginId `json:"authorize_connector,omitempty"`
+	ClearEnvKeys       *[]string `json:"clear_env_keys,omitempty"`
 
-	// PushPublicKey Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
-	PushPublicKey *string `json:"push_public_key,omitempty"`
-
-	// Replies Alert when an Agent's turn ends with a reply for the Human.
-	Replies bool `json:"replies"`
-
-	// WhenActive Alert even while the Human looks at the Room on another device.
-	WhenActive bool `json:"when_active"`
+	// DisconnectConnector Stable identifier of a curated or locally registered plugin.
+	DisconnectConnector *PluginId          `json:"disconnect_connector,omitempty"`
+	Enabled             *bool              `json:"enabled,omitempty"`
+	Env                 *map[string]string `json:"env,omitempty"`
+	Fingerprint         *string            `json:"fingerprint,omitempty"`
+	Uninstall           *bool              `json:"uninstall,omitempty"`
 }
+
+// PluginConfigureView Updated local plugin state on one Local Computer after an owner configuration request.
+type PluginConfigureView struct {
+	AllowUnverified *bool `json:"allow_unverified,omitempty"`
+
+	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	ComputerId Id   `json:"computer_id"`
+	Online     bool `json:"online"`
+
+	// Plugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
+	Plugin        LocalComputerPlugin `json:"plugin"`
+	ViewerIsOwner bool                `json:"viewer_is_owner"`
+}
+
+// PluginConnector Redacted status and discovered tool count for one plugin MCP connector.
+type PluginConnector struct {
+	// Authorization Owner-only browser authorization state for stdio or remote HTTP MCP.
+	Authorization *PluginConnectorAuthorization `json:"authorization,omitempty"`
+
+	// AuthorizationAttempt Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+	AuthorizationAttempt *PluginConnectorAuthorizationAttempt `json:"authorization_attempt,omitempty"`
+	Description          *string                              `json:"description,omitempty"`
+
+	// HasSavedGrant A local OAuth grant can be forgotten even when the server cannot be reached.
+	HasSavedGrant *bool `json:"has_saved_grant,omitempty"`
+
+	// Id Stable identifier of a curated or locally registered plugin.
+	Id      PluginId `json:"id"`
+	Message *string  `json:"message,omitempty"`
+	Name    string   `json:"name"`
+
+	// Status A disabled package has not been probed. Discovered means an HTTP server advertised tools without authenticating an account. Ready reports a successful probe, not permission for every operation.
+	Status    LocalPluginStatus `json:"status"`
+	ToolCount int               `json:"tool_count"`
+
+	// Transport Transport used by a plugin MCP connector.
+	Transport PluginConnectorTransport `json:"transport"`
+}
+
+// PluginConnectorAuthorization Owner-only browser authorization state for stdio or remote HTTP MCP.
+type PluginConnectorAuthorization string
+
+// PluginConnectorAuthorizationAttempt Current or last unsuccessful sign-in on this Computer, independent of an existing login.
+type PluginConnectorAuthorizationAttempt string
+
+// PluginConnectorTransport Transport used by a plugin MCP connector.
+type PluginConnectorTransport string
+
+// PluginEnvKeySpec One allowlisted business environment variable declared by a trusted local local plugin.
+type PluginEnvKeySpec struct {
+	Key         string  `json:"key"`
+	Label       string  `json:"label"`
+	Placeholder *string `json:"placeholder,omitempty"`
+	Required    *bool   `json:"required,omitempty"`
+	Secret      bool    `json:"secret"`
+}
+
+// PluginError The common error body with error.code narrowed to PluginErrorCode.
+type PluginError struct {
+	// Code error.code of a refused local plugin configuration request (403, 404, 409, 502, 503, 504); 400 and 401 use the common codes.
+	Code      PluginErrorCode `json:"code"`
+	Details   *[]ErrorDetail  `json:"details,omitempty"`
+	Message   string          `json:"message"`
+	RequestId string          `json:"request_id"`
+}
+
+// PluginErrorCode error.code of a refused local plugin configuration request (403, 404, 409, 502, 503, 504); 400 and 401 use the common codes.
+type PluginErrorCode string
+
+// PluginErrorResponse defines model for PluginErrorResponse.
+type PluginErrorResponse struct {
+	// Error The common error body with error.code narrowed to PluginErrorCode.
+	Error PluginError `json:"error"`
+}
+
+// PluginId Stable identifier of a curated or locally registered plugin.
+type PluginId = string
+
+// PluginSkill Metadata of one Agent Skill bundled inside a local plugin.
+type PluginSkill struct {
+	Description string `json:"description"`
+	HasScripts  *bool  `json:"has_scripts,omitempty"`
+	Name        string `json:"name"`
+}
+
+// PluginSource Where the Computer loaded this executable plugin definition from: builtin (curated in the Daemon) or local (an owner-only manifest in ~/.linger/plugins/). Executable commands never come from the network.
+type PluginSource string
 
 // PocketNote defines model for PocketNote.
 type PocketNote struct {
@@ -11749,9 +12095,6 @@ type Room struct {
 	// Participation Personal Room participation; leaving preserves membership and its role.
 	Participation *RoomParticipationStatus `json:"participation,omitempty"`
 
-	// PushMode Per-Room push notification mode for collaboration Rooms.
-	PushMode *RoomPushMode `json:"push_mode,omitempty"`
-
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RootMessageId *Id `json:"root_message_id,omitempty"`
 
@@ -11815,7 +12158,7 @@ type RoomBackgroundTaskList struct {
 type RoomBackgroundTaskStatus string
 
 // RoomChannel External messaging channel bridged to this Room.
-type RoomChannel string
+type RoomChannel = string
 
 // RoomCreationDecisionView defines model for RoomCreationDecisionView.
 type RoomCreationDecisionView struct {
@@ -12006,11 +12349,8 @@ type RoomListItem struct {
 	Participation *RoomParticipationStatus `json:"participation,omitempty"`
 
 	// PinnedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	PinnedAt *Timestamp `json:"pinned_at,omitempty"`
-
-	// PushMode Per-Room push notification mode for collaboration Rooms.
-	PushMode           *RoomPushMode `json:"push_mode,omitempty"`
-	ReadThroughRoomSeq int64         `json:"read_through_room_seq"`
+	PinnedAt           *Timestamp `json:"pinned_at,omitempty"`
+	ReadThroughRoomSeq int64      `json:"read_through_room_seq"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RootMessageId *Id `json:"root_message_id,omitempty"`
@@ -12110,27 +12450,6 @@ type RoomPinState struct {
 type RoomPinUpdateRequest struct {
 	Pinned bool `json:"pinned"`
 }
-
-// RoomPushMode Per-Room push notification mode for collaboration Rooms.
-type RoomPushMode string
-
-// RoomPushModeState defines model for RoomPushModeState.
-type RoomPushModeState struct {
-	// PushMode Per-Room push notification mode for collaboration Rooms.
-	PushMode *RoomPushMode `json:"push_mode,omitempty"`
-
-	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
-	RoomId Id `json:"room_id"`
-}
-
-// RoomPushModeUpdateRequest defines model for RoomPushModeUpdateRequest.
-type RoomPushModeUpdateRequest struct {
-	// PushMode Override for this Room, or null to follow the phone's global group_mode default.
-	PushMode *RoomPushModeUpdateRequestPushMode `json:"push_mode"`
-}
-
-// RoomPushModeUpdateRequestPushMode Override for this Room, or null to follow the phone's global group_mode default.
-type RoomPushModeUpdateRequestPushMode string
 
 // RoomReadState defines model for RoomReadState.
 type RoomReadState struct {
@@ -12553,6 +12872,16 @@ type SearchKeyDecisionViewOrigin string
 
 // SearchKeyDecisionViewReason missing or rejected for a blocking key request; setup_tip (no key configured) or quota_tip (API quota exhausted) for a non-blocking tip card (at most once per Human every 24 hours, never wakes an Agent); free_limit is deprecated and kept for historical cards.
 type SearchKeyDecisionViewReason string
+
+// SelfHostedStatus Redacted saved connection, present only on Computers supporting self-hosted discovery.
+type SelfHostedStatus struct {
+	Active bool `json:"active"`
+	Audio  bool `json:"audio"`
+
+	// Endpoint Redacted BYOK configuration metadata reported by the Computer. path and endpoint are omitted when empty: a configured summary without them appends nothing there.
+	Endpoint ByokSummary `json:"endpoint"`
+	Kit      bool        `json:"kit"`
+}
 
 // SendMailCanvasRequest defines model for SendMailCanvasRequest.
 type SendMailCanvasRequest struct {
@@ -14175,6 +14504,9 @@ type NotFound = ErrorResponse
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = ErrorResponse
 
+// PluginRefused defines model for PluginRefused.
+type PluginRefused = PluginErrorResponse
+
 // ServiceUnavailable defines model for ServiceUnavailable.
 type ServiceUnavailable = ErrorResponse
 
@@ -14189,6 +14521,12 @@ type VoiceProviderKeyRefused = VoiceProviderKeyErrorResponse
 
 // sessionCookieContextKey is the context key for sessionCookie security scheme
 type sessionCookieContextKey string
+
+// StartIMChannelPairingParams defines parameters for StartIMChannelPairing.
+type StartIMChannelPairingParams struct {
+	ComputerId  *string `form:"computer_id,omitempty" json:"computer_id,omitempty"`
+	Fingerprint *string `form:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+}
 
 // DownloadDocumentPublicationGroupArchiveParams defines parameters for DownloadDocumentPublicationGroupArchive.
 type DownloadDocumentPublicationGroupArchiveParams struct {
@@ -14322,11 +14660,6 @@ type ControlBrowserTakeoverParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
-// GetBrowserTakeoverCoverParams defines parameters for GetBrowserTakeoverCover.
-type GetBrowserTakeoverCoverParams struct {
-	IfNoneMatch *string `json:"If-None-Match,omitempty"`
-}
-
 // ListRoomDocumentsParams defines parameters for ListRoomDocuments.
 type ListRoomDocumentsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -14344,20 +14677,6 @@ type ListRoomEventsParams struct {
 	// After Return only Room Events whose room_seq is strictly greater than this value.
 	After *AfterRoomSeq `form:"after,omitempty" json:"after,omitempty"`
 	Limit *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
-}
-
-// ControlLiveViewportParams defines parameters for ControlLiveViewport.
-type ControlLiveViewportParams struct {
-	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
-	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
-}
-
-// GetLiveViewportFrameParams defines parameters for GetLiveViewportFrame.
-type GetLiveViewportFrameParams struct {
-	MaxWidth     *int    `form:"maxWidth,omitempty" json:"maxWidth,omitempty"`
-	Quality      *int    `form:"quality,omitempty" json:"quality,omitempty"`
-	SinceVersion *int    `form:"sinceVersion,omitempty" json:"sinceVersion,omitempty"`
-	IfNoneMatch  *string `json:"If-None-Match,omitempty"`
 }
 
 // ListRoomMembersParams defines parameters for ListRoomMembers.
@@ -14798,7 +15117,7 @@ type CreateLocalSessionJSONRequestBody = LocalSessionRequest
 type PutPhonePushGrantJSONRequestBody = PhonePushGrantRequest
 
 // PutPhonePushPreferencesJSONRequestBody defines body for PutPhonePushPreferences for application/json ContentType.
-type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferencesUpdateRequest
+type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferences
 
 // UpdateMobileRelaysJSONRequestBody defines body for UpdateMobileRelays for application/json ContentType.
 type UpdateMobileRelaysJSONRequestBody = UpdateMobileRelayNodeRequest
@@ -14824,9 +15143,6 @@ type UploadRoomDocumentMultipartRequestBody = ContextDocumentUploadRequest
 // CreateRoomHistoryShareJSONRequestBody defines body for CreateRoomHistoryShare for application/json ContentType.
 type CreateRoomHistoryShareJSONRequestBody = CreateRoomHistoryShare
 
-// ControlLiveViewportJSONRequestBody defines body for ControlLiveViewport for application/json ContentType.
-type ControlLiveViewportJSONRequestBody = LiveViewportControlRequest
-
 // PutRoomMemberJSONRequestBody defines body for PutRoomMember for application/json ContentType.
 type PutRoomMemberJSONRequestBody = RoomMemberPutRequest
 
@@ -14847,9 +15163,6 @@ type UpdateRoomPinJSONRequestBody = RoomPinUpdateRequest
 
 // NotifyRoomPresenceJSONRequestBody defines body for NotifyRoomPresence for application/json ContentType.
 type NotifyRoomPresenceJSONRequestBody NotifyRoomPresenceJSONBody
-
-// UpdateRoomPushModeJSONRequestBody defines body for UpdateRoomPushMode for application/json ContentType.
-type UpdateRoomPushModeJSONRequestBody = RoomPushModeUpdateRequest
 
 // UpdateRoomReadStateJSONRequestBody defines body for UpdateRoomReadState for application/json ContentType.
 type UpdateRoomReadStateJSONRequestBody = RoomReadStateUpdateRequest
@@ -14916,6 +15229,9 @@ type ActOnLocalComputerModelsKitUpdateJSONRequestBody = LocalModelsKitUpdateActi
 
 // ActOnLocalComputerModelJSONRequestBody defines body for ActOnLocalComputerModel for application/json ContentType.
 type ActOnLocalComputerModelJSONRequestBody = LocalModelActionRequest
+
+// ConfigureLocalComputerPluginJSONRequestBody defines body for ConfigureLocalComputerPlugin for application/json ContentType.
+type ConfigureLocalComputerPluginJSONRequestBody = PluginConfigureRequest
 
 // ActOnLocalComputerSpeechJSONRequestBody defines body for ActOnLocalComputerSpeech for application/json ContentType.
 type ActOnLocalComputerSpeechJSONRequestBody = LocalSpeechActionRequest

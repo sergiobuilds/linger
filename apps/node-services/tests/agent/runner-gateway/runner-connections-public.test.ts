@@ -3,6 +3,7 @@ import { computerTargetRelease } from "../../../src/agent/runner-gateway/compute
 import { describe, expect, it, vi } from "vitest";
 import type {
   OperationStart,
+  PluginDiagnostic,
   RunnerHello,
 } from "@linger/wire-contracts/runner-gateway/types";
 import {
@@ -23,7 +24,10 @@ import {
   testRegistryOf,
 } from "../test-support/runner-gateway.js";
 import { TeamHubRuntimeStateError } from "../../../src/agent/executor/teamhub-runtime-state-client.js";
-import { renderStaticPrefixBundle } from "../../../src/agent/prompt/index.js";
+import {
+  renderStaticPrefixBundle,
+  type LiveVoicePrefix,
+} from "../../../src/agent/prompt/index.js";
 import { runtimeDiagnostics } from "./runtime-diagnostics-fixture.js";
 
 import {
@@ -1336,8 +1340,118 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     await waiting;
   });
 
+  it("forwards the redacted Computer plugin snapshot independently of runtime diagnostics", async () => {
+    const touchLocalComputer = vi.fn();
+    const registry = createTeamHubLocalComputerRegistry({
+      getLocalComputer: vi.fn(),
+      connectLocalComputer: vi.fn(),
+      touchLocalComputer,
+      removeLocalComputer: vi.fn(),
+      recordLocalModels: vi.fn(),
+    });
+    const heartbeat = {
+      status: "online" as const,
+      seenAt: "2026-07-29T00:00:00Z",
+    };
+    const update = {
+      ...heartbeat,
+      runtimeDiagnostics: hello().runtime_diagnostics,
+    };
+    const plugin: PluginDiagnostic = {
+      id: "notes",
+      name: "Notes",
+      source: "local",
+      enabled: false,
+      installed: true,
+      status: "error",
+      allowed_env: [],
+      configured_env_keys: [],
+      models: [],
+      authorization_origins: ["https://login.example.org"],
+      connectors: [
+        {
+          id: "docs",
+          name: "Docs",
+          transport: "http",
+          status: "disabled",
+          tool_count: 0,
+        },
+      ],
+      error: { code: "PLUGIN_CREDENTIALS_LOCKED", message: "Unavailable" },
+    };
+    await registry.touch("computer-local", {
+      ...update,
+      pluginInventory: { allow_unverified: false, plugins: [plugin] },
+    });
+    const recorded = touchLocalComputer.mock.calls[0]![0];
+    expect(recorded.plugin_inventory).toMatchObject({
+      allow_unverified: false,
+      plugins: [
+        {
+          id: "notes",
+          authorization_origins: ["https://login.example.org"],
+          connectors: [{ id: "docs", tool_count: 0 }],
+          error_code: "PLUGIN_CREDENTIALS_LOCKED",
+          message: "Unavailable",
+        },
+      ],
+    });
+    expect(recorded.plugin_inventory.plugins[0]).not.toHaveProperty("error");
+    expect(recorded.runtime_diagnostics).toEqual(update.runtimeDiagnostics);
+    await registry.touch("computer-local", heartbeat);
+    expect(touchLocalComputer.mock.calls[1]![0]).not.toHaveProperty(
+      "plugin_inventory",
+    );
+    await registry.touch("computer-local", {
+      ...update,
+      pluginInventory: { allow_unverified: false, plugins: [] },
+    });
+    touchLocalComputer.mockRejectedValueOnce(
+      new TeamHubRuntimeStateError(400, "unsupported inventory"),
+    );
+    vi.stubEnv("AGENT_LOG_LEVEL", "warn");
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await registry.touch("computer-local", {
+      ...update,
+      pluginInventory: { allow_unverified: false, plugins: [plugin] },
+    });
+    const logged = warnings.mock.calls.flat().join("\n");
+    warnings.mockRestore();
+    vi.unstubAllEnvs();
+    expect(logged).toContain("runner.plugin_inventory.rejected");
+    expect(logged).toContain("unsupported inventory");
+    expect(touchLocalComputer.mock.calls[4]![0]).not.toHaveProperty(
+      "plugin_inventory",
+    );
+    expect(touchLocalComputer.mock.calls[4]![0].seen_at).toBe(
+      touchLocalComputer.mock.calls[3]![0].seen_at,
+    );
+    touchLocalComputer.mockRejectedValueOnce(
+      new TeamHubRuntimeStateError(503, "unavailable"),
+    );
+    await expect(
+      registry.touch("computer-local", {
+        ...update,
+        pluginInventory: { allow_unverified: false, plugins: [plugin] },
+      }),
+    ).rejects.toThrow("unavailable");
+    expect(touchLocalComputer).toHaveBeenCalledTimes(6);
+    expect(touchLocalComputer.mock.calls[2]![0].plugin_inventory).toEqual({
+      plugins: [],
+      allow_unverified: false,
+    });
+  });
+
   it("passes an old Computer's reported limit through to a mixed-version TeamHub", async () => {
-    const connectLocalComputer = vi.fn().mockResolvedValue({ placements: [] });
+    const voicePrefix = {
+      instructions: "Rules.\n## Call Context",
+      anchor: "## Call Context",
+      tools: [],
+    };
+    const connectLocalComputer = vi
+      .fn()
+      .mockResolvedValueOnce({ placements: [], voice_prefix: voicePrefix })
+      .mockResolvedValue({ placements: [] });
     const registry = createTeamHubLocalComputerRegistry({
       getLocalComputer: vi.fn(),
       connectLocalComputer,
@@ -1351,8 +1465,12 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       credentialGeneration: 0,
       status: "offline" as const,
     };
-    await registry.connect({ ...connection, hello: hello([], 5) });
-    await registry.connect({ ...connection, hello: hello([], null) });
+    expect(
+      await registry.connect({ ...connection, hello: hello([], 5) }),
+    ).toEqual({ placements: [], voicePrefix });
+    expect(
+      await registry.connect({ ...connection, hello: hello([], null) }),
+    ).toEqual({ placements: [] });
     expect(connectLocalComputer.mock.calls[0]![0]).toHaveProperty(
       "capacity",
       5,
@@ -1495,7 +1613,11 @@ describe("RunnerGateway local Computer reconnect wait", () => {
   });
 
   it("propagates TeamHub connect prompt feature flags to served static prefixes", async () => {
-    let flags = { connectedApps: false, permissionReview: true };
+    let flags: {
+      connectedApps: boolean;
+      permissionReview: boolean;
+      voicePrefix?: LiveVoicePrefix;
+    } = { connectedApps: false, permissionReview: true };
     const inner = testRegistryOf(
       createTestRunnerGateway({ heartbeatIntervalMs: 1_000 }),
     );
@@ -1528,6 +1650,7 @@ describe("RunnerGateway local Computer reconnect wait", () => {
       );
       expect(response.status).toBe(200);
       return (await response.json()) as {
+        voice?: { instructions: string; anchor: string };
         prefixes: {
           meta: { full: string; compact: string; minimal: string };
           alter_ego: { full: string; compact: string; minimal: string };
@@ -1547,7 +1670,17 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     expect(first.prefixes.meta.full).toContain("<tool-approval-protocol>");
     conn1.disconnect();
 
-    flags = { connectedApps: true, permissionReview: false };
+    expect(first).not.toHaveProperty("voice");
+
+    flags = {
+      connectedApps: true,
+      permissionReview: false,
+      voicePrefix: {
+        instructions: "Rules.\n## Call Context",
+        anchor: "## Call Context",
+        tools: [],
+      },
+    };
     const conn2 = await acceptReadyConnection(gateway, new RecordingPeer());
     const second = await fetchPrefixes(2);
     expect(second.prefixes).toEqual(
@@ -1559,6 +1692,7 @@ describe("RunnerGateway local Computer reconnect wait", () => {
     );
     expect(second.prefixes.meta.full).not.toContain("<tool-approval-protocol>");
     expect(second.prefixes.meta.full).not.toBe(first.prefixes.meta.full);
+    expect(second.voice).toMatchObject({ anchor: "## Call Context" });
     conn2.disconnect();
 
     const winConn = await acceptReadyConnection(gateway, new RecordingPeer(), {

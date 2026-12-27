@@ -52,7 +52,6 @@ import {
   anotherMeMissing,
   changeOwnerPassword,
   checkLocation,
-  checkLocationFlavorOwnership,
   computerNotOnline,
   followHttps,
   fetchLocalOwnerEmail,
@@ -63,7 +62,6 @@ import {
   windowsQuitStopAppDir,
   InstallerApi,
   installLocation,
-  writeFlavorMarker,
   legacyMigrationResult,
   parseSetCookie,
   pollDelayMs,
@@ -4145,19 +4143,6 @@ describe("LocalServerModule", () => {
     expect(again.enroll).toHaveBeenCalled();
     expect(again.module.status().legacyBackup).toBeUndefined();
     await again.host.stop("quit");
-
-    // Non-stable flavors disable legacy Simplex backup detection completely.
-    const isolated = fixture(
-      (home) => ({ ...withCheckout(home), allowLegacyMigration: false }),
-      {},
-      prepare,
-    );
-    await isolated.host.start();
-    await isolated.module.begin();
-    expect(isolated.unenroll).not.toHaveBeenCalled();
-    expect(isolated.config().legacyBackup).toBeUndefined();
-    expect(isolated.module.status().legacyBackup).toBeUndefined();
-    await isolated.host.stop("quit");
   });
 
   it("shows no download step when nothing is downloaded", async () => {
@@ -7562,25 +7547,6 @@ describe("LocalServerModule after a restart", () => {
     await used.host.stop("quit");
   });
 
-  it("skips legacy Simplex migration when allowLegacyMigration is false", async () => {
-    const f = fixture({ allowLegacyMigration: false }, enrolled, (home) => {
-      legacyInstance(home);
-      mkdirSync(path.join(home, "desktop"), { recursive: true });
-      writeFileSync(
-        path.join(home, "desktop", "local-server.json"),
-        JSON.stringify({
-          home,
-          repo: "/source",
-          origin: "http://localhost:3000",
-        }),
-      );
-    });
-    await f.host.start();
-    await waitForInstaller(() => expect(f.module.status().phase).toBe("ready"));
-    expect(instanceProject(f.home)).toBe("simplex-desktop-1");
-    await f.host.stop("quit");
-  });
-
   it("prunes older sources in the background without blocking resume ready", async () => {
     const root = tempDirectory();
     const archive = sourceArchive(root);
@@ -7838,7 +7804,7 @@ describe("LocalServerModule after a restart", () => {
     writeFileSync(path.join(pkg, "python", "python"), "py", { mode: 0o755 });
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "__init__.py"),
-      '__version__ = "0.2.8"',
+      '__version__ = "0.2.10"',
     );
     writeFileSync(
       path.join(pkg, "modules", "localmodels", "inference.py"),
@@ -7857,7 +7823,7 @@ describe("LocalServerModule after a restart", () => {
       moduleDir: "modules",
       assets: {
         "python/python": sha256Hex("py"),
-        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.8"'),
+        "modules/localmodels/__init__.py": sha256Hex('__version__ = "0.2.10"'),
         "modules/localmodels/inference.py": sha256Hex("# adapter"),
         "modules/localmodels/engine-update-policy.json": sha256Hex("{}"),
       },
@@ -8201,7 +8167,7 @@ describe("LocalServerModule after a restart", () => {
     mkdirSync(path.join(modules, "localmodels"), { recursive: true });
     writeFileSync(
       path.join(modules, "localmodels", "__init__.py"),
-      '__version__ = "0.2.8rc1"',
+      '__version__ = "0.2.10rc1"',
     );
     writeFileSync(
       path.join(modules, "localmodels", "inference.py"),
@@ -8244,7 +8210,7 @@ describe("LocalServerModule after a restart", () => {
         const tool = buildLocalmodelsArchive(root);
         const toolSource = {
           url: "https://cdn.example/localmodels-bg.tgz",
-          version: "0.2.8",
+          version: "0.2.10",
           sha256: tool.sha256,
           bytes: tool.bytes.length,
           sourceCommit: "a".repeat(40),
@@ -8381,7 +8347,7 @@ describe("LocalServerModule after a restart", () => {
   it.each([
     ["byok", "0.2.5"],
     ["subscription", "0.2.6"],
-    ["byok", "0.2.8rc1"],
+    ["byok", "0.2.10rc1"],
   ] as const)(
     "preserves installed Kit paths across offline %s resume with %s without extra daemon restarts",
     async (source, version) => {
@@ -8394,7 +8360,7 @@ describe("LocalServerModule after a restart", () => {
           url: "https://cdn.example/localmodels-new-offline.tgz",
           sha256: newSha,
           bytes: 128,
-          version: "0.2.8",
+          version: "0.2.10",
           sourceCommit: "a".repeat(40),
           manifestSha256: "c".repeat(64),
         };
@@ -8434,7 +8400,7 @@ describe("LocalServerModule after a restart", () => {
               path.join(oldMod, "localmodels", "__init__.py"),
               `__version__ = "${version}"`,
             );
-            if (version === "0.2.8rc1") {
+            if (version === "0.2.10rc1") {
               writeFileSync(
                 path.join(oldMod, "localmodels", "inference.py"),
                 "# adapter",
@@ -8571,7 +8537,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-upgrade.tgz",
         sha256: newTool.sha256,
         bytes: newTool.bytes.length,
-        version: "0.2.8",
+        version: "0.2.10",
         sourceCommit: "a".repeat(40),
         manifestSha256: newTool.manifestSha256,
       };
@@ -8613,7 +8579,7 @@ describe("LocalServerModule after a restart", () => {
           mkdirSync(path.join(oldMod, "localmodels"), { recursive: true });
           writeFileSync(
             path.join(oldMod, "localmodels", "__init__.py"),
-            '__version__ = "0.2.8rc1"',
+            '__version__ = "0.2.10rc1"',
           );
           writeFileSync(
             path.join(oldMod, "localmodels", "inference.py"),
@@ -8731,7 +8697,7 @@ describe("LocalServerModule after a restart", () => {
           expect.objectContaining({
             sha256: toolSource.sha256.slice(0, 12),
             origin: "bundled",
-            version: "0.2.8",
+            version: "0.2.10",
             reason: "no_active_record",
             retiredStale: false,
           }),
@@ -8756,7 +8722,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-repair.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.8",
+        version: "0.2.10",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -8905,7 +8871,7 @@ describe("LocalServerModule after a restart", () => {
         url: "https://cdn.example/localmodels-valid-reuse.tgz",
         sha256: archive.sha256,
         bytes: archive.bytes.length,
-        version: "0.2.8",
+        version: "0.2.10",
         sourceCommit: "a".repeat(40),
         manifestSha256: archive.manifestSha256,
       };
@@ -9035,7 +9001,7 @@ describe("LocalServerModule after a restart", () => {
           url: `https://cdn.example/localmodels-${mode}.tgz`,
           sha256: archive.sha256,
           bytes: archive.bytes.length,
-          version: "0.2.8",
+          version: "0.2.10",
           sourceCommit: "a".repeat(40),
           manifestSha256: archive.manifestSha256,
         };
@@ -9270,7 +9236,7 @@ describe("LocalServerModule after a restart", () => {
       try {
         const toolSource = {
           url: "https://cdn.example/localmodels-offline.tgz",
-          version: "0.2.8",
+          version: "0.2.10",
           sha256: "b".repeat(64),
           bytes: 128,
           sourceCommit: "a".repeat(40),
@@ -9343,7 +9309,7 @@ describe("LocalServerModule after a restart", () => {
   it("cancels in-flight background localmodelsTool staging on stopLocalModelsOnQuit and server.changed", async () => {
     const toolSource = {
       url: "https://cdn.example/localmodels-cancel.tgz",
-      version: "0.2.8",
+      version: "0.2.10",
       sha256: "d".repeat(64),
       bytes: 128,
       sourceCommit: "a".repeat(40),
@@ -9698,14 +9664,14 @@ describe("LocalServerModule after a restart", () => {
       failToolDownload = true;
       await expect(
         f.module.prepareUpdateTool(staged, new AbortController().signal),
-      ).rejects.toThrow("A verified LocalModels Kit is required");
+      ).rejects.toThrow("A verified Linger Model Runtime is required");
       const tools = path.join(f.home, "tools", "localmodels");
       mkdirSync(tools, { recursive: true });
       writeFileSync(path.join(tools, "bundled.json"), "{}");
       saveModelSource(f.home, "subscription");
       await expect(
         f.module.prepareUpdateTool(staged, new AbortController().signal),
-      ).rejects.not.toThrow("A verified LocalModels Kit is required");
+      ).rejects.not.toThrow("A verified Linger Model Runtime is required");
       saveModelSource(f.home, "local");
 
       const preStaged = path.join(
@@ -14703,306 +14669,6 @@ describe("LocalServerModule setup sources", () => {
     }
   });
 
-  it("blocks Canary from taking over stable or sibling data directories via chooseLocation or install", async () => {
-    const root = tempDirectory();
-    const stableDefaultHome = path.join(root, ".simplexai");
-    const customStableHome = path.join(root, "custom-stable");
-    const generalDrive = path.join(root, "drive-d");
-    mkdirSync(path.join(stableDefaultHome, "instances", "desktop"), {
-      recursive: true,
-    });
-    mkdirSync(path.join(stableDefaultHome, "sources", "stable-source"), {
-      recursive: true,
-    });
-    mkdirSync(path.join(customStableHome, "instances", "desktop"), {
-      recursive: true,
-    });
-    mkdirSync(path.join(generalDrive, "other-app"), { recursive: true });
-
-    const f = fixture((home) => ({
-      ...withCheckout(home),
-      allowLegacyMigration: false,
-      flavorId: "canary",
-      flavorDisplayName: "Linger Canary",
-      forbiddenHomes: [stableDefaultHome],
-    }));
-    await f.host.start();
-    try {
-      // Picking ~/.simplexai must be rejected immediately.
-      await f.module.chooseLocation(stableDefaultHome);
-      expect(f.module.status().location).toMatchObject({
-        custom: false,
-        rejectedPath: stableDefaultHome,
-      });
-      expect(f.module.status().location?.error).toContain("Linger Canary");
-
-      // Picking an unmarked custom folder containing stable instances/ must be rejected.
-      await f.module.chooseLocation(customStableHome);
-      expect(f.module.status().location).toMatchObject({
-        custom: false,
-        rejectedPath: customStableHome,
-      });
-      expect(f.module.status().location?.error).toContain("another channel");
-
-      // Picking a non-empty drive root creates a distinct "Linger Canary" subfolder.
-      await f.module.chooseLocation(generalDrive);
-      expect(f.module.status().location?.error).toBeUndefined();
-      expect(f.module.status().location).toMatchObject({
-        custom: true,
-        path: path.join(generalDrive, "Linger Canary"),
-      });
-
-      // Even if a Canary installation already wrote its marker, Stable must reject it.
-      const canaryCustom = path.join(root, "canary-owned");
-      await writeFlavorMarker(canaryCustom, "canary");
-      expect(
-        await checkLocationFlavorOwnership(canaryCustom, {
-          flavorId: "canary",
-          displayName: "Linger Canary",
-          forbiddenHomes: [stableDefaultHome],
-        }),
-      ).toBeUndefined();
-      expect(
-        await checkLocationFlavorOwnership(canaryCustom, {
-          flavorId: "stable",
-          displayName: "Linger",
-          forbiddenHomes: [path.join(root, ".linger-canary")],
-        }),
-      ).toContain("Linger (canary)");
-      expect(await installLocation(generalDrive, "Linger Canary")).toBe(
-        path.join(generalDrive, "Linger Canary"),
-      );
-    } finally {
-      await f.host.stop("quit");
-    }
-
-    // Defense in depth: Canary pointed directly at Stable's home via home option
-    // must fail closed before pruning Stable's source directories or spawning installer.
-    const takeover = fixture((home) => ({
-      ...withCheckout(home),
-      home: stableDefaultHome,
-      allowLegacyMigration: false,
-      flavorId: "canary",
-      flavorDisplayName: "Linger Canary",
-      forbiddenHomes: [stableDefaultHome],
-    }));
-    await takeover.host.start();
-    try {
-      expect(takeover.module.status().phase).toBe("failed");
-      expect(takeover.module.status().message).toContain(
-        "another Linger channel",
-      );
-      await expect(takeover.module.begin()).rejects.toThrow(
-        /another Linger channel/,
-      );
-      expect(
-        existsSync(path.join(stableDefaultHome, "sources", "stable-source")),
-      ).toBe(true);
-    } finally {
-      await takeover.host.stop("quit");
-    }
-
-    // Interrupted Canary install in Canary's own default home (instances/
-    // created before local-server.json or .linger-flavor) must still recover.
-    const interruptedCanary = fixture(
-      (home) => ({
-        ...withCheckout(home),
-        allowLegacyMigration: false,
-        flavorId: "canary",
-        flavorDisplayName: "Linger Canary",
-        forbiddenHomes: [stableDefaultHome],
-      }),
-      {},
-      (home) => {
-        checkout(home);
-        mkdirSync(path.join(home, "instances", "desktop"), { recursive: true });
-      },
-    );
-    await interruptedCanary.host.start();
-    try {
-      expect(interruptedCanary.module.status().phase).toBe("idle");
-      await interruptedCanary.module.begin();
-      expect(interruptedCanary.module.status().phase).toBe("ready");
-      expect(
-        readFileSync(
-          path.join(interruptedCanary.home, ".linger-flavor"),
-          "utf8",
-        ).trim(),
-      ).toBe("canary");
-    } finally {
-      await interruptedCanary.host.stop("quit");
-    }
-
-    // Retry must never bypass flavor ownership when a saved record points to
-    // another channel's directory, nor may activeHome/hasLocalInstance/beforeResume/quit
-    // touch that foreign directory.
-    const beforeResume = vi.fn(async () => {});
-    const retryTakeover = fixture(
-      (home) => ({
-        ...withCheckout(home),
-        allowLegacyMigration: false,
-        flavorId: "canary",
-        flavorDisplayName: "Linger Canary",
-        forbiddenHomes: [stableDefaultHome],
-        beforeResume,
-      }),
-      { serverUrl: "http://localhost:3100", computerId: "comp-1" },
-      (home) => {
-        mkdirSync(path.join(home, "desktop"), { recursive: true });
-        writeFileSync(
-          path.join(home, "desktop", "local-server.json"),
-          JSON.stringify({
-            home: customStableHome,
-            repo: path.join(customStableHome, "src"),
-            origin: "http://localhost:3100",
-          }),
-        );
-      },
-    );
-    expect(await retryTakeover.module.hasLocalInstance()).toBe(false);
-    expect(await retryTakeover.module.activeHome()).toBe(retryTakeover.home);
-    await retryTakeover.host.start();
-    try {
-      expect(beforeResume).not.toHaveBeenCalled();
-      expect(retryTakeover.module.home).toBe(retryTakeover.home);
-      expect(retryTakeover.module.status().phase).toBe("failed");
-      expect(retryTakeover.module.status().message).toContain(
-        "another channel",
-      );
-      retryTakeover.bus.emit("local-server.retry");
-      await waitForInstaller(() =>
-        expect(retryTakeover.showStartFailed).toHaveBeenCalledTimes(2),
-      );
-      expect(retryTakeover.module.status().phase).toBe("failed");
-      expect(retryTakeover.module.status().message).toContain(
-        "another channel",
-      );
-      await retryTakeover.module.stopLocalServicesOnQuit();
-      expect(
-        existsSync(path.join(customStableHome, "installer", "args.json")),
-      ).toBe(false);
-    } finally {
-      await retryTakeover.host.stop("quit");
-    }
-
-    // Direct ownership unit checks: macOS case-insensitive APFS sibling path,
-    // marked folder containing `desktop/` (no nested `Linger Canary` bypass),
-    // unmarked folder with `desktop/`/`state/`, and truncated 0-byte marker.
-    const edgeRoot = tempDirectory();
-    expect(
-      await checkLocationFlavorOwnership(path.join(edgeRoot, ".SimplexAI"), {
-        flavorId: "canary",
-        displayName: "Linger Canary",
-        forbiddenHomes: [path.join(edgeRoot, ".simplexai")],
-        platform: "darwin",
-      }),
-    ).toContain("another Linger channel");
-
-    const markedStableWithDesktop = path.join(edgeRoot, "marked-stable");
-    mkdirSync(path.join(markedStableWithDesktop, "desktop"), {
-      recursive: true,
-    });
-    await writeFlavorMarker(markedStableWithDesktop, "stable");
-    const resolvedMarked = await installLocation(
-      markedStableWithDesktop,
-      "Linger Canary",
-    );
-    expect(resolvedMarked).toBe(markedStableWithDesktop);
-    expect(
-      await checkLocationFlavorOwnership(
-        path.join(markedStableWithDesktop, "Linger Canary"),
-        {
-          flavorId: "canary",
-          displayName: "Linger Canary",
-        },
-      ),
-    ).toContain("Linger (stable)");
-
-    const unmarkedV2Stable = path.join(edgeRoot, "unmarked-v2-stable");
-    mkdirSync(path.join(unmarkedV2Stable, "state"), { recursive: true });
-    expect(
-      await checkLocationFlavorOwnership(unmarkedV2Stable, {
-        flavorId: "canary",
-        displayName: "Linger Canary",
-        knownOwnHome: path.join(edgeRoot, ".linger-canary"),
-      }),
-    ).toContain("another channel");
-
-    const damagedMarkerDir = path.join(edgeRoot, "damaged-marker");
-    mkdirSync(damagedMarkerDir, { recursive: true });
-    writeFileSync(path.join(damagedMarkerDir, ".linger-flavor"), "   \n");
-    expect(
-      await checkLocationFlavorOwnership(damagedMarkerDir, {
-        flavorId: "stable",
-        displayName: "Linger",
-      }),
-    ).toContain("unreadable or damaged");
-
-    // Explicit custom LINGER_HOME launched twice before install (with state/,
-    // releases/, store/, desktop/ created on first launch) stays owned by Canary
-    // on the second launch and blocks Stable takeover.
-    const customCanaryHome = path.join(edgeRoot, "custom-canary-env-home");
-    const defaultCanaryHome = path.join(edgeRoot, ".linger-canary");
-    expect(
-      await checkLocationFlavorOwnership(customCanaryHome, {
-        flavorId: "canary",
-        displayName: "Linger Canary",
-        forbiddenHomes: [stableDefaultHome],
-        knownOwnHome: defaultCanaryHome,
-      }),
-    ).toBeUndefined();
-    await writeFlavorMarker(customCanaryHome, "canary");
-    const firstLaunch = fixture((home) => ({
-      ...withCheckout(home),
-      home: customCanaryHome,
-      allowLegacyMigration: false,
-      flavorId: "canary",
-      flavorDisplayName: "Linger Canary",
-      forbiddenHomes: [stableDefaultHome],
-    }));
-    await firstLaunch.host.start();
-    try {
-      for (const subdir of ["state", "releases", "store", "desktop"]) {
-        mkdirSync(path.join(customCanaryHome, subdir), { recursive: true });
-      }
-      expect(firstLaunch.module.status().phase).toBe("idle");
-    } finally {
-      await firstLaunch.host.stop("quit");
-    }
-
-    expect(
-      await checkLocationFlavorOwnership(customCanaryHome, {
-        flavorId: "canary",
-        displayName: "Linger Canary",
-        forbiddenHomes: [stableDefaultHome],
-        knownOwnHome: defaultCanaryHome,
-      }),
-    ).toBeUndefined();
-    const secondLaunch = fixture((home) => ({
-      ...withCheckout(home),
-      home: customCanaryHome,
-      allowLegacyMigration: false,
-      flavorId: "canary",
-      flavorDisplayName: "Linger Canary",
-      forbiddenHomes: [stableDefaultHome],
-    }));
-    await secondLaunch.host.start();
-    try {
-      expect(secondLaunch.module.status().phase).toBe("idle");
-    } finally {
-      await secondLaunch.host.stop("quit");
-    }
-    expect(
-      await checkLocationFlavorOwnership(customCanaryHome, {
-        flavorId: "stable",
-        displayName: "Linger",
-        forbiddenHomes: [defaultCanaryHome],
-      }),
-    ).toContain("Linger (canary)");
-  });
-});
-
-describe("LocalServerModule.hasLocalInstance", () => {
   it("reports hasLocalInstance() false when local-server.json is absent or config points to a remote server", async () => {
     const f = fixture(() => ({}));
     // 1. No desktop/local-server.json on disk -> Thin Client (remote mode).
@@ -15038,115 +14704,5 @@ describe("LocalServerModule.hasLocalInstance", () => {
         serverUrl: "https://remote.heylinger.com",
       }),
     ).toBe(false);
-  });
-});
-
-describe("LocalServerModule.approvedDocumentPreviewOrigins", () => {
-  it("returns an empty set when no local installation or document-preview.env exists", async () => {
-    const f = fixture();
-    expect(await f.module.approvedDocumentPreviewOrigins()).toEqual(new Set());
-  });
-
-  it("returns the dedicated local document-preview origin and fails closed if document-preview.env is corrupt", async () => {
-    const f = fixture();
-    const instanceRoot = path.join(f.home, "instances", "desktop");
-    await privateDirectory(instanceRoot);
-    const repoDir = path.join(instanceRoot, "repo");
-    await atomicPrivate(
-      path.join(instanceRoot, "instance.json"),
-      JSON.stringify({
-        schemaVersion: 1,
-        name: "desktop",
-        mode: "source-native",
-        root: instanceRoot,
-        port: 3000,
-        origin: "http://localhost:3000",
-        project: composeProject(instanceRoot, "desktop"),
-        computerConfig: path.join(instanceRoot, "computer", "config.json"),
-        computerExecutable: path.join(instanceRoot, "computer-bin"),
-        releaseDir: repoDir,
-        source: {
-          repo: repoDir,
-          ports: {
-            web: 3000,
-            teamhub: 7797,
-            nodeServices: 7798,
-            document: 7799,
-            postgres: 5432,
-          },
-        },
-      }),
-    );
-    await atomicPrivate(
-      path.join(instanceRoot, "document-preview.env"),
-      "TEAMHUB_DOCUMENT_PREVIEW_PORT=7801\n",
-    );
-
-    expect(await f.module.approvedDocumentPreviewOrigins()).toEqual(
-      new Set(["http://127.0.0.1:7801"]),
-    );
-
-    await atomicPrivate(
-      path.join(instanceRoot, "document-preview.env"),
-      "TEAMHUB_DOCUMENT_PREVIEW_PORT=not-a-port\n",
-    );
-    await expect(f.module.approvedDocumentPreviewOrigins()).rejects.toThrow(
-      /Document preview settings/i,
-    );
-  });
-});
-
-describe("LocalServerModule.approvedDocumentPreviewOrigins", () => {
-  it("returns an empty set when no local installation or document-preview.env exists", async () => {
-    const f = fixture();
-    expect(await f.module.approvedDocumentPreviewOrigins()).toEqual(new Set());
-  });
-
-  it("returns the dedicated local document-preview origin and fails closed if document-preview.env is corrupt", async () => {
-    const f = fixture();
-    const instanceRoot = path.join(f.home, "instances", "desktop");
-    await privateDirectory(instanceRoot);
-    const repoDir = path.join(instanceRoot, "repo");
-    await atomicPrivate(
-      path.join(instanceRoot, "instance.json"),
-      JSON.stringify({
-        schemaVersion: 1,
-        name: "desktop",
-        mode: "source-native",
-        root: instanceRoot,
-        port: 3000,
-        origin: "http://localhost:3000",
-        project: composeProject(instanceRoot, "desktop"),
-        computerConfig: path.join(instanceRoot, "computer", "config.json"),
-        computerExecutable: path.join(instanceRoot, "computer-bin"),
-        releaseDir: repoDir,
-        source: {
-          repo: repoDir,
-          ports: {
-            web: 3000,
-            teamhub: 7797,
-            nodeServices: 7798,
-            document: 7799,
-            postgres: 5432,
-          },
-        },
-      }),
-    );
-    await atomicPrivate(
-      path.join(instanceRoot, "document-preview.env"),
-      "TEAMHUB_DOCUMENT_PREVIEW_PORT=7801\n",
-    );
-
-    expect(await f.module.approvedDocumentPreviewOrigins()).toEqual(
-      new Set(["http://127.0.0.1:7801"]),
-    );
-
-    await atomicPrivate(
-      path.join(instanceRoot, "document-preview.env"),
-      "TEAMHUB_DOCUMENT_PREVIEW_PORT=not-a-port\n",
-    );
-    await expect(f.module.approvedDocumentPreviewOrigins()).rejects.toThrow(
-      /Document preview settings/i,
-    );
   });
 });

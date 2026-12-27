@@ -238,6 +238,10 @@ const api: LingerDesktopApi = {
     stop: () => ipcRenderer.invoke(IPC.skydiveStop),
     clearMemory: () => ipcRenderer.invoke(IPC.skydiveClearMemory),
   },
+  plugins: {
+    importZip: (computerId) =>
+      ipcRenderer.invoke(IPC.pluginImportZip, computerId),
+  },
   ...(process.platform === "darwin"
     ? {
         permissions: {

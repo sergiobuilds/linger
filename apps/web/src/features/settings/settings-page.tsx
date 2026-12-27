@@ -3,6 +3,7 @@ import {
   BubbleChatIcon,
   Key01Icon,
   LaptopIcon,
+  Plug01Icon,
   Mic01Icon,
   SmartPhone01Icon,
   UserIcon,
@@ -84,6 +85,11 @@ export function SettingsLayout() {
               icon={<Icon icon={AiChipIcon} size={14} />}
               label={t(settingsMessages.models)}
               to="models"
+            />
+            <SettingsLink
+              icon={<Icon icon={Plug01Icon} size={14} />}
+              label={t(settingsMessages.plugins)}
+              to="plugins"
             />
             <SettingsLink
               icon={<Icon icon={Mic01Icon} size={14} />}

@@ -123,13 +123,7 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	if overlay != nil && overlay.Mode == "subscription" && !explicitByok {
 		return nil
 	}
-	isByokMode := overlay != nil && overlay.Mode == "byok"
-	// Snapshot byokGeneration before loading credentials so a concurrent Apply
-	// cannot cause a stale pre-Apply snapshot to inherit the newer generation.
-	m.mu.Lock()
-	expectedByokGen := m.byokGeneration
-	m.mu.Unlock()
-	creds, err := LoadByokCredentials(m.stateDir)
+	creds, isByokMode, err := gatewayCredentials(m.stateDir, overlay, model)
 	if err != nil {
 		if !isByokMode && !explicitByok {
 			slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
@@ -140,11 +134,8 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	if creds == nil {
 		return nil
 	}
-	// Schedule legacy BYOK metadata backfill asynchronously so the active user
-	// message -> provider_ready path never blocks on remote probe round trips.
-	m.scheduleByokBackfill(*creds, expectedByokGen)
 	piBaseURL, piAPI, direct := DirectPiByokTarget(*creds)
-	expectedModel := byokPiProviderID + "/" + creds.ModelID
+	expectedModel := creds.selector()
 	piDir := ManagedPiDir(m.stateDir)
 	if isByokMode {
 		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
@@ -169,8 +160,7 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 	if overlay != nil && overlay.Mode == "subscription" && !explicitByok {
 		return nil
 	}
-	isByokMode = overlay != nil && overlay.Mode == "byok"
-	creds, err = LoadByokCredentials(m.stateDir)
+	creds, isByokMode, err = gatewayCredentials(m.stateDir, overlay, model)
 	if err != nil {
 		if !isByokMode && !explicitByok {
 			slog.Warn("local_models.byok_secondary_sync_failed", "error", err)
@@ -182,7 +172,7 @@ func (m *ModelSource) EnsureGatewayForModel(ctx context.Context, runtimeType, mo
 		return nil
 	}
 	piBaseURL, piAPI, direct = DirectPiByokTarget(*creds)
-	expectedModel = byokPiProviderID + "/" + creds.ModelID
+	expectedModel = creds.selector()
 	if isByokMode {
 		if !overlay.NeedsCleanup && direct && overlay.Runtime == "pi" && overlay.GatewayURL == "" &&
 			overlay.RuntimeModel == expectedModel && overlay.Environment["PI_CODING_AGENT_DIR"] == piDir &&
