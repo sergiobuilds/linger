@@ -109,15 +109,21 @@ type Tool struct {
 
 // Action is one owner-chosen library action. Model is empty only for
 // refresh; UnloadFirst and Force are only for load; DeferUntilIdle,
-// ForceTerminate, and StageOnly are only for upgrade_engine.
+// ForceTerminate, StageOnly, ApplyStaged, OnlyUnloaded, PreserveVoice, and
+// CachedFacts are only for upgrade_engine.
 type Action struct {
-	Name           string   `json:"action,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	UnloadFirst    []string `json:"unload_first,omitempty"`
-	Force          bool     `json:"force,omitempty"`
-	DeferUntilIdle bool     `json:"-"`
-	ForceTerminate bool     `json:"-"`
-	StageOnly      bool     `json:"stage_only,omitempty"`
+	Name                string   `json:"action,omitempty"`
+	Model               string   `json:"model,omitempty"`
+	UnloadFirst         []string `json:"unload_first,omitempty"`
+	Force               bool     `json:"force,omitempty"`
+	DeferUntilIdle      bool     `json:"-"`
+	ForceTerminate      bool     `json:"-"`
+	StageOnly           bool     `json:"stage_only,omitempty"`
+	ApplyStaged         bool     `json:"apply_staged,omitempty"`
+	OnlyUnloaded        bool     `json:"only_unloaded,omitempty"`
+	PreserveVoice       bool     `json:"preserve_voice,omitempty"`
+	CachedFacts         bool     `json:"cached_facts,omitempty"`
+	engineTargetVersion string
 }
 
 // Action names, as the Runner Gateway sends them.
@@ -153,6 +159,18 @@ func (t Tool) arguments(action Action) []string {
 		args = append(args, "upgrade", "--model", action.Model)
 		if action.StageOnly {
 			args = append(args, "--stage-only")
+		}
+		if action.ApplyStaged {
+			args = append(args, "--apply-staged")
+		}
+		if action.OnlyUnloaded {
+			args = append(args, "--only-unloaded")
+		}
+		if action.PreserveVoice {
+			args = append(args, "--preserve-voice")
+		}
+		if action.CachedFacts {
+			args = append(args, "--cached-facts")
 		}
 		return append(args, "--base-dir", t.BaseDirectory, "--jsonl")
 	default:

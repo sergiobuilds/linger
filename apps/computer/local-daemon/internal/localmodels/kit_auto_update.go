@@ -18,6 +18,9 @@ const (
 	// KitAutoUpdateEnvVar explicitly forces silent localmodels kit auto-updates
 	// on ("1"/"true") or off ("0"/"false"/"off"/"disabled").
 	KitAutoUpdateEnvVar = "LINGER_LOCALMODELS_KIT_AUTO_UPDATE"
+	// EngineAutoUpdateEnvVar disables automatic background engine maintenance
+	// when set to "0", "false", "no", or "off" (defaults to enabled).
+	EngineAutoUpdateEnvVar = "LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE"
 
 	// AutoUpdatePrefsSchema identifies <toolsRoot>/auto-update.json documents.
 	AutoUpdatePrefsSchema = "linger.localmodels-auto-update/v1"
@@ -653,6 +656,7 @@ func (u *KitUpdater) restoreAvailableAfterAutoOptOut(cand *verifiedKitCandidate,
 }
 
 func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
+	defer u.requestEngineStaging()
 	if u == nil {
 		return
 	}
@@ -813,4 +817,23 @@ func (u *KitUpdater) runBackgroundCycle(ctx context.Context) {
 		"version", appliedStatus.CurrentVersion,
 		"previous_version", appliedStatus.PreviousVersion,
 	)
+}
+
+func engineAutoUpdateEnabled(environment map[string]string) bool {
+	raw, ok := artifact.LookupEnv(environment, EngineAutoUpdateEnvVar)
+	if !ok {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+// EngineAutoUpdateEnabledFromEnv resolves the engine maintenance preference
+// from LINGER_LOCALMODELS_ENGINE_AUTO_UPDATE (defaulting to true).
+func EngineAutoUpdateEnabledFromEnv(environment map[string]string) bool {
+	return engineAutoUpdateEnabled(environment)
 }
