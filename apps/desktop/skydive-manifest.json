@@ -1,27 +1,27 @@
 {
   "schemaVersion": 1,
-  "version": "0.3.2",
+  "version": "0.3.3",
   "repo": "simplexai-labs/linger-skydive",
   "targets": {
     "darwin-arm64": {
-      "archive": "linger-skydive-v0.3.2-darwin-arm64.tar.gz",
-      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.2/linger-skydive-v0.3.2-darwin-arm64.tar.gz",
-      "sha256": "77de40ab17a39e5d1c837f0caea12e31155c93ec9835b3ffd63a8df295199ca0"
+      "archive": "linger-skydive-v0.3.3-darwin-arm64.tar.gz",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.3/linger-skydive-v0.3.3-darwin-arm64.tar.gz",
+      "sha256": "bf0c5c663fc3368c271203f895be08c8ee6b091492f264291173dded82a7c860"
     },
     "darwin-x64": {
-      "archive": "linger-skydive-v0.3.2-darwin-x64.tar.gz",
-      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.2/linger-skydive-v0.3.2-darwin-x64.tar.gz",
-      "sha256": "7999760f889df8458bd6d90b10632d6262d3877387c666110fbd193c833a47f8"
+      "archive": "linger-skydive-v0.3.3-darwin-x64.tar.gz",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.3/linger-skydive-v0.3.3-darwin-x64.tar.gz",
+      "sha256": "8aab79b40e1c854166f7a50887e8b4f894ca6d6cac662fb42264204dadb7b2d2"
     },
     "win32-x64": {
-      "archive": "linger-skydive-v0.3.2-win32-x64.zip",
-      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.2/linger-skydive-v0.3.2-win32-x64.zip",
-      "sha256": "ba0dc6c284aef2012809ca1f5f6cfedb819cd20073d68ea82219d3fa65895561"
+      "archive": "linger-skydive-v0.3.3-win32-x64.zip",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.3/linger-skydive-v0.3.3-win32-x64.zip",
+      "sha256": "d5b1285225d9caa8ff363fb37693d79eac07821003a32b62f1b239a286d48f12"
     },
     "linux-x64": {
-      "archive": "linger-skydive-v0.3.2-linux-x64.tar.gz",
-      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.2/linger-skydive-v0.3.2-linux-x64.tar.gz",
-      "sha256": "2f0d4d1ebcea3e46a70868149e6e58bbe40e4060d2b1f5b83ee4db5b71cec11a"
+      "archive": "linger-skydive-v0.3.3-linux-x64.tar.gz",
+      "url": "https://github.com/simplexai-labs/linger-skydive/releases/download/v0.3.3/linger-skydive-v0.3.3-linux-x64.tar.gz",
+      "sha256": "c95c768cfdd0fcab6d89be41e9c752ef872d61af897ed17ecd6165966ce189a6"
     }
   }
 }
