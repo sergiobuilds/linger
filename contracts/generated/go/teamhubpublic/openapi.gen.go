@@ -674,27 +674,6 @@ func (e BrowserPairingStateState) Valid() bool {
 	}
 }
 
-// Defines values for BrowserTakeoverKind.
-const (
-	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
-	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
-	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
-)
-
-// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
-func (e BrowserTakeoverKind) Valid() bool {
-	switch e {
-	case BrowserTakeoverCaptcha:
-		return true
-	case BrowserTakeoverLoginRequired:
-		return true
-	case BrowserTakeoverVerification:
-		return true
-	default:
-		return false
-	}
-}
-
 // Defines values for BrowserTakeoverStatus.
 const (
 	BrowserTakeoverCancelled  BrowserTakeoverStatus = "cancelled"
@@ -764,6 +743,27 @@ func (e BrowserTakeoverCommandAction) Valid() bool {
 	case BrowserTakeoverTap:
 		return true
 	case BrowserTakeoverText:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for BrowserTakeoverKind.
+const (
+	BrowserTakeoverCaptcha       BrowserTakeoverKind = "captcha"
+	BrowserTakeoverLoginRequired BrowserTakeoverKind = "login_required"
+	BrowserTakeoverVerification  BrowserTakeoverKind = "verification"
+)
+
+// Valid indicates whether the value is a known member of the BrowserTakeoverKind enum.
+func (e BrowserTakeoverKind) Valid() bool {
+	switch e {
+	case BrowserTakeoverCaptcha:
+		return true
+	case BrowserTakeoverLoginRequired:
+		return true
+	case BrowserTakeoverVerification:
 		return true
 	default:
 		return false
@@ -1083,6 +1083,7 @@ func (e DecisionApprovalScope) Valid() bool {
 const (
 	DecisionKindAgentChange           DecisionKind = "agent_change"
 	DecisionKindBrowserConnection     DecisionKind = "browser_connection"
+	DecisionKindBrowserTakeover       DecisionKind = "browser_takeover"
 	DecisionKindComputerPermission    DecisionKind = "computer_permission"
 	DecisionKindConnectionAuth        DecisionKind = "connection_auth"
 	DecisionKindConnectorWrite        DecisionKind = "connector_write"
@@ -1103,6 +1104,8 @@ func (e DecisionKind) Valid() bool {
 	case DecisionKindAgentChange:
 		return true
 	case DecisionKindBrowserConnection:
+		return true
+	case DecisionKindBrowserTakeover:
 		return true
 	case DecisionKindComputerPermission:
 		return true
@@ -2255,6 +2258,63 @@ func (e LibraryDocumentSelectionView) Valid() bool {
 	case LibraryDocumentSelectionViewOwned:
 		return true
 	case LibraryDocumentSelectionViewShared:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveViewportControlAction.
+const (
+	LiveViewportControlPause  LiveViewportControlAction = "pause"
+	LiveViewportControlResume LiveViewportControlAction = "resume"
+)
+
+// Valid indicates whether the value is a known member of the LiveViewportControlAction enum.
+func (e LiveViewportControlAction) Valid() bool {
+	switch e {
+	case LiveViewportControlPause:
+		return true
+	case LiveViewportControlResume:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveViewportModeKind.
+const (
+	LiveViewportModeObserving LiveViewportModeKind = "observing"
+	LiveViewportModeTakeover  LiveViewportModeKind = "takeover"
+)
+
+// Valid indicates whether the value is a known member of the LiveViewportModeKind enum.
+func (e LiveViewportModeKind) Valid() bool {
+	switch e {
+	case LiveViewportModeObserving:
+		return true
+	case LiveViewportModeTakeover:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for LiveViewportSource.
+const (
+	LiveViewportSourceAgentBrowser  LiveViewportSource = "agent_browser"
+	LiveViewportSourceDesktopWindow LiveViewportSource = "desktop_window"
+	LiveViewportSourceUserChrome    LiveViewportSource = "user_chrome"
+)
+
+// Valid indicates whether the value is a known member of the LiveViewportSource enum.
+func (e LiveViewportSource) Valid() bool {
+	switch e {
+	case LiveViewportSourceAgentBrowser:
+		return true
+	case LiveViewportSourceDesktopWindow:
+		return true
+	case LiveViewportSourceUserChrome:
 		return true
 	default:
 		return false
@@ -4868,6 +4928,27 @@ func (e PhonePlatform) Valid() bool {
 	}
 }
 
+// Defines values for PhonePushGroupMode.
+const (
+	PhonePushGroupModeAll      PhonePushGroupMode = "all"
+	PhonePushGroupModeMentions PhonePushGroupMode = "mentions"
+	PhonePushGroupModeNone     PhonePushGroupMode = "none"
+)
+
+// Valid indicates whether the value is a known member of the PhonePushGroupMode enum.
+func (e PhonePushGroupMode) Valid() bool {
+	switch e {
+	case PhonePushGroupModeAll:
+		return true
+	case PhonePushGroupModeMentions:
+		return true
+	case PhonePushGroupModeNone:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for PluginCapability.
 const (
 	PluginCapabilityChannel   PluginCapability = "channel"
@@ -5312,6 +5393,48 @@ func (e RoomParticipationStatus) Valid() bool {
 	case Joined:
 		return true
 	case Left:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoomPushMode.
+const (
+	RoomPushModeAll      RoomPushMode = "all"
+	RoomPushModeMentions RoomPushMode = "mentions"
+	RoomPushModeMute     RoomPushMode = "mute"
+)
+
+// Valid indicates whether the value is a known member of the RoomPushMode enum.
+func (e RoomPushMode) Valid() bool {
+	switch e {
+	case RoomPushModeAll:
+		return true
+	case RoomPushModeMentions:
+		return true
+	case RoomPushModeMute:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RoomPushModeUpdateRequestPushMode.
+const (
+	All      RoomPushModeUpdateRequestPushMode = "all"
+	Mentions RoomPushModeUpdateRequestPushMode = "mentions"
+	Mute     RoomPushModeUpdateRequestPushMode = "mute"
+)
+
+// Valid indicates whether the value is a known member of the RoomPushModeUpdateRequestPushMode enum.
+func (e RoomPushModeUpdateRequestPushMode) Valid() bool {
+	switch e {
+	case All:
+		return true
+	case Mentions:
+		return true
+	case Mute:
 		return true
 	default:
 		return false
@@ -7614,8 +7737,14 @@ type BrowserProfile = string
 
 // BrowserTakeover defines model for BrowserTakeover.
 type BrowserTakeover struct {
+	// DecisionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	DecisionId *Id `json:"decisionId,omitempty"`
+
 	// ExpiresAt UTC timestamp in RFC 3339 format with an explicit offset.
 	ExpiresAt Timestamp `json:"expiresAt"`
+
+	// HasCover True when a pre-captured read-only static cover JPEG is available without claiming.
+	HasCover *bool `json:"hasCover,omitempty"`
 
 	// Id Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	Id   Id                  `json:"id"`
@@ -7629,13 +7758,10 @@ type BrowserTakeover struct {
 	TaskId *Id `json:"taskId,omitempty"`
 }
 
-// BrowserTakeoverKind defines model for BrowserTakeover.Kind.
-type BrowserTakeoverKind string
-
 // BrowserTakeoverStatus defines model for BrowserTakeover.Status.
 type BrowserTakeoverStatus string
 
-// BrowserTakeoverCommand Claim before interacting. All subsequent commands carry the lease on the same paired connection. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
+// BrowserTakeoverCommand Claim before interacting. All interactive commands carry the lease on the same paired connection; return and cancel may omit lease while the takeover is still pending to settle without claiming or resizing the desktop tab. Input consumes a frame version. Coordinates are fractions of the viewport, with scroll following finger motion. Never queue, persist or replay a command on a missing receipt.
 type BrowserTakeoverCommand struct {
 	Action BrowserTakeoverCommandAction `json:"action"`
 	Lease  *string                      `json:"lease,omitempty"`
@@ -7651,6 +7777,36 @@ type BrowserTakeoverCommand struct {
 
 // BrowserTakeoverCommandAction defines model for BrowserTakeoverCommand.Action.
 type BrowserTakeoverCommandAction string
+
+// BrowserTakeoverDecisionView The view of a browser_takeover decision: an active computer or browser checkpoint that asks the owner to sign in, pass verification, or solve a challenge on their paired phone or desktop. Settling records done or skipped with a structured outcome_code so every client collapses the card to a single-line receipt.
+type BrowserTakeoverDecisionView struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId Id                  `json:"agent_actor_id"`
+	AppName      string              `json:"app_name"`
+	BundleId     *string             `json:"bundle_id,omitempty"`
+	CanTakeover  bool                `json:"can_takeover"`
+	HasCover     bool                `json:"has_cover"`
+	Kind         BrowserTakeoverKind `json:"kind"`
+
+	// Origin The pinned page's HTTP(S) origin, without path or credentials.
+	Origin *string `json:"origin,omitempty"`
+
+	// RunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RunId *Id `json:"run_id,omitempty"`
+
+	// SessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SessionId *Id                `json:"session_id,omitempty"`
+	Source    LiveViewportSource `json:"source"`
+
+	// TakeoverId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TakeoverId Id `json:"takeover_id"`
+
+	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TaskId *Id `json:"task_id,omitempty"`
+}
+
+// BrowserTakeoverKind defines model for BrowserTakeoverKind.
+type BrowserTakeoverKind string
 
 // BrowserTakeoverResult A claim returns a lease. A frame returns a base64 JPEG with dimensions, version and optional focus.
 // Other successful commands return an empty object.
@@ -8014,7 +8170,7 @@ type DecisionAnswer struct {
 	// ConnectionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	ConnectionId *Id `json:"connection_id,omitempty"`
 
-	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources.
+	// Decision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources and browser_takeover.
 	Decision DecisionAnswerDecision `json:"decision"`
 
 	// Links Absolute http(s) URLs a profile_setup_sources "done" answer shares; trimmed and deduplicated by TeamHub.
@@ -8024,7 +8180,7 @@ type DecisionAnswer struct {
 	Remember *bool `json:"remember,omitempty"`
 }
 
-// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources.
+// DecisionAnswerDecision approve or deny for connector_write, agent_change, runtime_permission, connection_auth and room_creation; deny, skipped, or connected (recorded by TeamHub once the owner connects Chrome) for browser_connection; deny or configured (recorded by TeamHub once a Composio key is saved) for provider_key and search_key (with the backend whose key was saved); deny or granted (recorded by TeamHub once the Computer reports every permission granted) for computer_permission; submit for question; connected or skipped for profile_setup_apps and profile_setup_web_search; done or skipped for profile_setup_sources and browser_takeover.
 type DecisionAnswerDecision string
 
 // DecisionAnswerValue A radio or checkbox answer names option ids. Any other value is the Human's own written answer, which every option question accepts, so a checkbox answer holds up to 20 options and one written answer.
@@ -8093,7 +8249,10 @@ type DecisionRequestedMessageCard struct {
 
 	// BrowserConnection The view of a browser_connection decision: the Local Computer whose everyday Chrome its owner is asked to connect, taken from the waiting Agent's placement. The owner's own connection answers it connected.
 	BrowserConnection *BrowserConnectionDecisionView `json:"browser_connection,omitempty"`
-	CardType          string                         `json:"card_type"`
+
+	// BrowserTakeover The view of a browser_takeover decision: an active computer or browser checkpoint that asks the owner to sign in, pass verification, or solve a challenge on their paired phone or desktop. Settling records done or skipped with a structured outcome_code so every client collapses the card to a single-line receipt.
+	BrowserTakeover *BrowserTakeoverDecisionView `json:"browser_takeover,omitempty"`
+	CardType        string                       `json:"card_type"`
 
 	// ComputerPermission The view of a computer_permission decision: the macOS permissions one app on the owner's Local Computer needs. The card reads their live state from the Computer; once all are granted TeamHub answers it granted.
 	ComputerPermission *ComputerPermissionDecisionView `json:"computer_permission,omitempty"`
@@ -8126,7 +8285,7 @@ type DecisionRequestedMessageCard struct {
 	// Outcome What the run returned or why it did not run, after it finished.
 	Outcome *string `json:"outcome,omitempty"`
 
-	// OutcomeCode Optional structured terminal reason code when status is expired (for example withdrawn_by_agent or stopped_by_user).
+	// OutcomeCode Optional structured terminal reason code (for example withdrawn_by_agent, stopped_by_user, returned, cancelled, expired, or lost).
 	OutcomeCode *string `json:"outcome_code,omitempty"`
 
 	// ProfileSetup The view of an AnotherMe setup decision. A profile_setup_apps card lists the Connected App keys it offers; a profile_setup_web_search card lists the recommended web search backends; a profile_setup_sources card has no fields.
@@ -9398,6 +9557,60 @@ type LibraryDocumentSelection struct {
 
 // LibraryDocumentSelectionView defines model for LibraryDocumentSelection.View.
 type LibraryDocumentSelectionView string
+
+// LiveViewportControlAction defines model for LiveViewportControlAction.
+type LiveViewportControlAction string
+
+// LiveViewportControlRequest defines model for LiveViewportControlRequest.
+type LiveViewportControlRequest struct {
+	Action LiveViewportControlAction `json:"action"`
+}
+
+// LiveViewportControlResult defines model for LiveViewportControlResult.
+type LiveViewportControlResult struct {
+	PauseBudgetRemainingSec int  `json:"pauseBudgetRemainingSec"`
+	Paused                  bool `json:"paused"`
+}
+
+// LiveViewportModeKind defines model for LiveViewportModeKind.
+type LiveViewportModeKind string
+
+// LiveViewportResponse defines model for LiveViewportResponse.
+type LiveViewportResponse struct {
+	Viewport *LiveViewportState `json:"viewport"`
+
+	// Viewports All currently observable or takeover-blocked computer viewports in this Room, ordered with active takeover first, then most recently updated observing sessions, then active Run order. viewport always equals viewports[0] or null for backwards compatibility.
+	Viewports []LiveViewportState `json:"viewports"`
+}
+
+// LiveViewportSource defines model for LiveViewportSource.
+type LiveViewportSource string
+
+// LiveViewportState defines model for LiveViewportState.
+type LiveViewportState struct {
+	// AgentActorId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	AgentActorId            Id                   `json:"agentActorId"`
+	AppName                 string               `json:"appName"`
+	BundleId                *string              `json:"bundleId,omitempty"`
+	CanObserveFrame         bool                 `json:"canObserveFrame"`
+	CanPause                bool                 `json:"canPause"`
+	CanTakeover             bool                 `json:"canTakeover"`
+	Mode                    LiveViewportModeKind `json:"mode"`
+	PauseBudgetRemainingSec int                  `json:"pauseBudgetRemainingSec"`
+	Paused                  bool                 `json:"paused"`
+
+	// RunId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RunId Id `json:"runId"`
+
+	// SessionId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	SessionId Id                 `json:"sessionId"`
+	Source    LiveViewportSource `json:"source"`
+	Summary   *string            `json:"summary,omitempty"`
+	Takeover  *BrowserTakeover   `json:"takeover,omitempty"`
+
+	// TaskId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	TaskId *Id `json:"taskId,omitempty"`
+}
 
 // LocalAgentRuntimeStatus defines model for LocalAgentRuntimeStatus.
 type LocalAgentRuntimeStatus struct {
@@ -11877,14 +12090,53 @@ type PhonePushGrantRequest struct {
 	// Grant The sealed push grant the Push Service issued to this phone for this computer.
 	Grant string `json:"grant"`
 
+	// Language Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
+	Language *string `json:"language,omitempty"`
+
+	// PushPublicKey Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
+	PushPublicKey *string `json:"push_public_key,omitempty"`
+
 	// ServiceUrl The Push Service that issued the grant; TeamHub sends this phone's alerts there.
 	ServiceUrl string `json:"service_url"`
 }
+
+// PhonePushGroupMode Default notification policy for collaboration rooms on this phone.
+type PhonePushGroupMode string
 
 // PhonePushPreferences defines model for PhonePushPreferences.
 type PhonePushPreferences struct {
 	// Decisions Alert when the Human must make a decision.
 	Decisions bool `json:"decisions"`
+
+	// GroupMode Default notification policy for collaboration rooms on this phone.
+	GroupMode PhonePushGroupMode `json:"group_mode"`
+
+	// Language Interface language used when formatting encrypted push previews.
+	Language *string `json:"language,omitempty"`
+
+	// PreviewEnabled Whether the phone has registered an end-to-end encrypted push preview key.
+	PreviewEnabled bool `json:"preview_enabled"`
+
+	// Replies Alert when an Agent's turn ends with a reply for the Human.
+	Replies bool `json:"replies"`
+
+	// WhenActive Alert even while the Human looks at the Room on another device.
+	WhenActive bool `json:"when_active"`
+}
+
+// PhonePushPreferencesUpdateRequest defines model for PhonePushPreferencesUpdateRequest.
+type PhonePushPreferencesUpdateRequest struct {
+	// Decisions Alert when the Human must make a decision.
+	Decisions bool `json:"decisions"`
+
+	// GroupMode Default notification policy for collaboration rooms on this phone.
+	GroupMode *PhonePushGroupMode `json:"group_mode,omitempty"`
+
+	// Language Optional interface language tag (for example en or zh-CN). Omit to leave unchanged.
+	Language *string `json:"language,omitempty"`
+
+	// PushPublicKey Optional 32-byte X25519 push preview public key in unpadded base64url. Omit to leave unchanged; pass null or empty string to clear.
+	PushPublicKey *string `json:"push_public_key,omitempty"`
 
 	// Replies Alert when an Agent's turn ends with a reply for the Human.
 	Replies bool `json:"replies"`
@@ -12094,6 +12346,9 @@ type Room struct {
 
 	// Participation Personal Room participation; leaving preserves membership and its role.
 	Participation *RoomParticipationStatus `json:"participation,omitempty"`
+
+	// PushMode Per-Room push notification mode for collaboration Rooms.
+	PushMode *RoomPushMode `json:"push_mode,omitempty"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RootMessageId *Id `json:"root_message_id,omitempty"`
@@ -12349,8 +12604,11 @@ type RoomListItem struct {
 	Participation *RoomParticipationStatus `json:"participation,omitempty"`
 
 	// PinnedAt UTC timestamp in RFC 3339 format with an explicit offset.
-	PinnedAt           *Timestamp `json:"pinned_at,omitempty"`
-	ReadThroughRoomSeq int64      `json:"read_through_room_seq"`
+	PinnedAt *Timestamp `json:"pinned_at,omitempty"`
+
+	// PushMode Per-Room push notification mode for collaboration Rooms.
+	PushMode           *RoomPushMode `json:"push_mode,omitempty"`
+	ReadThroughRoomSeq int64         `json:"read_through_room_seq"`
 
 	// RootMessageId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
 	RootMessageId *Id `json:"root_message_id,omitempty"`
@@ -12450,6 +12708,27 @@ type RoomPinState struct {
 type RoomPinUpdateRequest struct {
 	Pinned bool `json:"pinned"`
 }
+
+// RoomPushMode Per-Room push notification mode for collaboration Rooms.
+type RoomPushMode string
+
+// RoomPushModeState defines model for RoomPushModeState.
+type RoomPushModeState struct {
+	// PushMode Per-Room push notification mode for collaboration Rooms.
+	PushMode *RoomPushMode `json:"push_mode,omitempty"`
+
+	// RoomId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
+	RoomId Id `json:"room_id"`
+}
+
+// RoomPushModeUpdateRequest defines model for RoomPushModeUpdateRequest.
+type RoomPushModeUpdateRequest struct {
+	// PushMode Override for this Room, or null to follow the phone's global group_mode default.
+	PushMode *RoomPushModeUpdateRequestPushMode `json:"push_mode"`
+}
+
+// RoomPushModeUpdateRequestPushMode Override for this Room, or null to follow the phone's global group_mode default.
+type RoomPushModeUpdateRequestPushMode string
 
 // RoomReadState defines model for RoomReadState.
 type RoomReadState struct {
@@ -14660,6 +14939,11 @@ type ControlBrowserTakeoverParams struct {
 	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
 }
 
+// GetBrowserTakeoverCoverParams defines parameters for GetBrowserTakeoverCover.
+type GetBrowserTakeoverCoverParams struct {
+	IfNoneMatch *string `json:"If-None-Match,omitempty"`
+}
+
 // ListRoomDocumentsParams defines parameters for ListRoomDocuments.
 type ListRoomDocumentsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -14677,6 +14961,20 @@ type ListRoomEventsParams struct {
 	// After Return only Room Events whose room_seq is strictly greater than this value.
 	After *AfterRoomSeq `form:"after,omitempty" json:"after,omitempty"`
 	Limit *Limit        `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// ControlLiveViewportParams defines parameters for ControlLiveViewport.
+type ControlLiveViewportParams struct {
+	// IdempotencyKey Reusing the same key with the same canonical request returns the original result. Reusing it with different input returns 409 IDEMPOTENCY_KEY_REUSED.
+	IdempotencyKey IdempotencyKey `json:"Idempotency-Key"`
+}
+
+// GetLiveViewportFrameParams defines parameters for GetLiveViewportFrame.
+type GetLiveViewportFrameParams struct {
+	MaxWidth     *int    `form:"maxWidth,omitempty" json:"maxWidth,omitempty"`
+	Quality      *int    `form:"quality,omitempty" json:"quality,omitempty"`
+	SinceVersion *int    `form:"sinceVersion,omitempty" json:"sinceVersion,omitempty"`
+	IfNoneMatch  *string `json:"If-None-Match,omitempty"`
 }
 
 // ListRoomMembersParams defines parameters for ListRoomMembers.
@@ -15117,7 +15415,7 @@ type CreateLocalSessionJSONRequestBody = LocalSessionRequest
 type PutPhonePushGrantJSONRequestBody = PhonePushGrantRequest
 
 // PutPhonePushPreferencesJSONRequestBody defines body for PutPhonePushPreferences for application/json ContentType.
-type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferences
+type PutPhonePushPreferencesJSONRequestBody = PhonePushPreferencesUpdateRequest
 
 // UpdateMobileRelaysJSONRequestBody defines body for UpdateMobileRelays for application/json ContentType.
 type UpdateMobileRelaysJSONRequestBody = UpdateMobileRelayNodeRequest
@@ -15143,6 +15441,9 @@ type UploadRoomDocumentMultipartRequestBody = ContextDocumentUploadRequest
 // CreateRoomHistoryShareJSONRequestBody defines body for CreateRoomHistoryShare for application/json ContentType.
 type CreateRoomHistoryShareJSONRequestBody = CreateRoomHistoryShare
 
+// ControlLiveViewportJSONRequestBody defines body for ControlLiveViewport for application/json ContentType.
+type ControlLiveViewportJSONRequestBody = LiveViewportControlRequest
+
 // PutRoomMemberJSONRequestBody defines body for PutRoomMember for application/json ContentType.
 type PutRoomMemberJSONRequestBody = RoomMemberPutRequest
 
@@ -15163,6 +15464,9 @@ type UpdateRoomPinJSONRequestBody = RoomPinUpdateRequest
 
 // NotifyRoomPresenceJSONRequestBody defines body for NotifyRoomPresence for application/json ContentType.
 type NotifyRoomPresenceJSONRequestBody NotifyRoomPresenceJSONBody
+
+// UpdateRoomPushModeJSONRequestBody defines body for UpdateRoomPushMode for application/json ContentType.
+type UpdateRoomPushModeJSONRequestBody = RoomPushModeUpdateRequest
 
 // UpdateRoomReadStateJSONRequestBody defines body for UpdateRoomReadState for application/json ContentType.
 type UpdateRoomReadStateJSONRequestBody = RoomReadStateUpdateRequest
