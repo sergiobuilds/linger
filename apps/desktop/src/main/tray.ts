@@ -159,13 +159,12 @@ export class TrayModule implements Module {
     }
     this.#started = true;
     const onThemeUpdated = (): void => {
-      if (this.#computerUseActive()) this.#refresh();
+      if (this.#computerUseApps().length > 0) this.#refresh();
     };
     nativeTheme.on("updated", onThemeUpdated);
     this.#unsubscribe.push(
       ctx.bus.on("status.changed", () => this.#refresh()),
       ctx.bus.on("computer_use.changed", () => this.#refresh()),
-      ctx.bus.on("computer_use.browser_changed", () => this.#refresh()),
       ctx.bus.on("power.changed", () => this.#refresh()),
       ctx.bus.on("update.changed", () => this.#refresh()),
       ctx.bus.on("bundle.update_changed", () => this.#refresh()),
@@ -216,17 +215,6 @@ export class TrayModule implements Module {
     ).computerUseApps();
   }
 
-  #activeBrowserOps(): number {
-    const daemon = this.#ctx!.get<ComputerDaemonModule>("ComputerDaemon") as {
-      activeBrowserOps?: () => number;
-    };
-    return daemon.activeBrowserOps?.() ?? 0;
-  }
-
-  #computerUseActive(): boolean {
-    return this.#computerUseApps().length > 0 || this.#activeBrowserOps() > 0;
-  }
-
   #badge(): NativeImage {
     this.#computerUseBadge ??= computerUseBadgeIcon();
     return this.#computerUseBadge;
@@ -234,7 +222,7 @@ export class TrayModule implements Module {
 
   #refresh(): void {
     const tone = this.#status().tone;
-    const computerUseActive = this.#computerUseActive();
+    const computerUseActive = this.#computerUseApps().length > 0;
     const animate =
       tone === "busy" && !computerUseActive && process.platform !== "darwin";
     if (animate && !this.#animation) {
@@ -261,7 +249,7 @@ export class TrayModule implements Module {
 
   #icon(): NativeImage {
     const tone = this.#status().tone;
-    const computerUseActive = this.#computerUseActive();
+    const computerUseActive = this.#computerUseApps().length > 0;
     const darkMenuBar = nativeTheme.shouldUseDarkColors;
     const frame =
       tone === "busy" && !computerUseActive && process.platform !== "darwin"
@@ -343,7 +331,6 @@ export class TrayModule implements Module {
         closedLid: power.closedLid,
         enrolled: !!this.#ctx!.config.get().computerId,
         computerUseApps: this.#computerUseApps(),
-        activeBrowserOps: this.#activeBrowserOps(),
         update,
         canSendDiagnostics:
           !!this.#ctx!.get<DiagnosticsModule>("Diagnostics").uploadUrl(),

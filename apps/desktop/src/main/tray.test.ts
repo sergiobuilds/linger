@@ -62,7 +62,6 @@ vi.mock("./tray-icon.js", () => ({
   renderComputerUseBadgeIcon: () => Buffer.alloc(16),
 }));
 
-import { nativeTheme } from "electron";
 import { translator } from "../i18n/language.js";
 import type { LinuxTrayHostStatus } from "./linux-tray-probe.js";
 import { EventBus } from "./modules.js";
@@ -332,9 +331,12 @@ describe("TrayModule availability", () => {
     }
   });
 
-  it("shows stop-all-computer-use when activeBrowserOps > 0 and routes through HybridCuaCoordinator when registered", async () => {
+  it("routes existing stop-all-computer-use action through HybridCuaCoordinator without adding tray UI for activeBrowserOps", async () => {
     const bus = new EventBus();
-    let browserOps = 1;
+    let apps = [
+      { bundleId: "com.apple.Notes", appName: "Notes" },
+      { bundleId: "com.apple.Safari", appName: "Safari" },
+    ];
     const stopAllDaemon = vi.fn();
     const triggerDesktopGlobalBrake = vi.fn(async () => {});
     const tray = new TrayModule({ quit: vi.fn() });
@@ -342,8 +344,8 @@ describe("TrayModule availability", () => {
       [
         {
           ...stubModule("ComputerDaemon"),
-          computerUseApps: () => [],
-          activeBrowserOps: () => browserOps,
+          computerUseApps: () => apps,
+          activeBrowserOps: () => 2,
           stopAllComputerUse: stopAllDaemon,
         } as never,
         {
@@ -408,19 +410,10 @@ describe("TrayModule availability", () => {
       expect(triggerDesktopGlobalBrake).toHaveBeenCalledOnce();
       expect(stopAllDaemon).not.toHaveBeenCalled();
 
-      // Theme update while only activeBrowserOps > 0 must refresh tray icon artwork
-      const imageCallsBeforeTheme = mockTray.setImage.mock.calls.length;
-      (
-        nativeTheme as unknown as { shouldUseDarkColors: boolean }
-      ).shouldUseDarkColors = !nativeTheme.shouldUseDarkColors;
-      nativeTheme.emit("updated");
-      expect(mockTray.setImage.mock.calls.length).toBeGreaterThan(
-        imageCallsBeforeTheme,
-      );
-
-      // Clearing activeBrowserOps hides the submenu cleanly on computer_use.browser_changed
-      browserOps = 0;
-      bus.emit("computer_use.browser_changed", 0);
+      // With zero desktop computerUseApps, activeBrowserOps alone must not
+      // surface extra tray submenu UI.
+      apps = [];
+      bus.emit("computer_use.changed", []);
       expect(latestTemplate().some((item) => Array.isArray(item.submenu))).toBe(
         false,
       );
