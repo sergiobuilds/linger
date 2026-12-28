@@ -127,8 +127,7 @@ type desktopChannel struct {
 	pending                     map[string]chan desktopLine
 	onStopComputerUseApp        func(bundleID string, pid int)
 	onStopAllComputerUse        func()
-	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest)
-	onForegroundLeaseWithResult func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error)
+	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error)
 	onForegroundLeaseReleaseAll func()
 	onApplyUnifiedLocalmodels   func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
 	onPrepareShutdown           func(stopManagedServices bool)
@@ -219,7 +218,6 @@ func (c *desktopChannel) receive(line desktopLine) {
 		}
 	case "desktop.foreground_lease":
 		cb := c.onForegroundLease
-		cbResult := c.onForegroundLeaseWithResult
 		req := localtools.ExternalForegroundLeaseRequest{
 			Action:                  line.Action,
 			HolderID:                line.HolderID,
@@ -232,8 +230,8 @@ func (c *desktopChannel) receive(line desktopLine) {
 		c.mu.Unlock()
 		// Execute synchronously on the stdin reader goroutine so acquire/release
 		// messages and EOF auto-release preserve strict FIFO ordering.
-		if cbResult != nil {
-			snap, err := cbResult(req)
+		if cb != nil {
+			snap, err := cb(req)
 			if reqID != "" {
 				resp := desktopForegroundLeaseResponse{
 					Type: "desktop.foreground_lease_result",
@@ -248,15 +246,6 @@ func (c *desktopChannel) receive(line desktopLine) {
 					resp.Error = err.Error()
 				}
 				_ = c.encode(resp)
-			}
-		} else if cb != nil {
-			cb(req)
-			if reqID != "" {
-				_ = c.encode(desktopForegroundLeaseResponse{
-					Type: "desktop.foreground_lease_result",
-					ID:   reqID,
-					OK:   true,
-				})
 			}
 		} else if reqID != "" {
 			_ = c.encode(desktopForegroundLeaseResponse{

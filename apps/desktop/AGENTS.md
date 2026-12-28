@@ -1199,11 +1199,27 @@ Gateway and runs Agents. The daemon exits with the app.
   `fs.watch` on `local-server.changed` / `computer.runtime`), confines sidecar
   and local-vision state/key file reads to canonical `stateDir` /
   `lingerHomeDir` / `localmodelsBaseDir` roots via `isPathWithinRoot`, injects
-  read-only BYOK/localmodels/voice provision once over private stdin under
-  `ELECTRON_RUN_AS_NODE=1`, communicates over authenticated UDS / Named Pipe,
+  read-only BYOK/localmodels/voice provision once over private stdin, prefers
+  bundled standalone Node (`resolveToolsNodePath()` with `ELECTRON_RUN_AS_NODE`
+  stripped, falling back to `ELECTRON_RUN_AS_NODE=1` only when standalone Node
+  is absent), communicates over authenticated UDS / Named Pipe,
   uses `windowsTreeTermination` on Windows force-stop (and probes
   `skydive-helper.exe` non-destructively in `packaging/win/installer.nsi`), and
   excludes `<lingerHome>/skydive/*.sqlite3*` from diagnostics bundles.
+- `src/main/hybrid-cua-coordinator.ts`: `HybridCuaCoordinatorModule` (depends
+  on `ComputerDaemon` and `Skydive`). Negotiates Skydive Host IPC v2 via
+  `host.client_hello` (`oob_control_v1`, `client_hello_v1`, `global_brake_v1`,
+  `foreground_lease_barrier_v1`, `background_state_v1`), coordinates the
+  pre-HID `event.request_foreground_lease` -> `host.resolve_foreground_lease`
+  barrier (fail-closed outside `drive`, single-TTL bounded when `drive+idle`,
+  exact-holder daemon release on rollback/revocation) and active `drive`
+  lease heartbeats, handles bidirectional Global Brake (`event.global_brake`
+  and `triggerDesktopGlobalBrake()` with `origin: "desktop_brake"` echo
+  suppression), syncs combined `computerUseApps + activeBrowserOps` state via
+  `host.update_background_state`, and registers a platform-aware fallback brake
+  shortcut (`Command+Shift+Escape` on macOS, `Control+Alt+Shift+Escape` on
+  Windows/Linux) whenever background CUA/Browser operations run while Skydive
+  is idle or legacy v1.
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
@@ -1233,21 +1249,28 @@ Gateway and runs Agents. The daemon exits with the app.
   credential in `LINGER_COMPUTER_TOKEN` (`gateway.token_env`). The config's
   `desktop` section puts the daemon in Desktop mode: no self-update, it exits
   when its stdin closes, and it reports `{"type":"status",...}` lines on
-  stdout (`gateway_state`, `active_operations`, `active_model_invokes`, and
-  optional `computer_use_apps` listing active per-app Computer Use sessions).
+  stdout (`gateway_state`, `active_operations`, `active_model_invokes`,
+  `active_browser_ops`, and optional `computer_use_apps` listing active per-app
+  Computer Use sessions).
   `active_operations` drives the tray busy state, quit confirmation, idle
   restarts, updater waiting and the SPA status (`runtime.activity`);
-  `computer_use_apps` drives the tray purple Computer Use indicator and
-  per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
-  write `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
+  `computer_use_apps` and `active_browser_ops` (emitting
+  `computer_use.browser_changed`) drive the tray purple Computer Use indicator
+  and per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
+  route through `HybridCuaCoordinatorModule.triggerDesktopGlobalBrake()` (or
+  fall back to `stopAllComputerUse()`) and write
+  `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
   `{"type":"computer_use.stop_all"}` to the daemon's stdin;
-  `desktop.foreground_lease` (`action: "acquire" | "renew" | "release" | "release_all"`,
+  `desktop.foreground_lease` (`id`, `action: "acquire" | "renew" | "release" | "release_all"`,
   `holder_id`, `owner_kind`, `mode: "drive"`, `ttl_ms`, `defer_local_unified_memory`)
   coordinates an external TTL-bounded foreground physical desktop lease in FIFO
-  order (auto-released on stdin EOF), and the daemon reports active leases in
+  order (auto-released on stdin EOF, with synchronous
+  `desktop.foreground_lease_result` ACKs awaited by
+  `acquireForegroundLeaseAsync()`), and the daemon reports active leases in
   `status.foreground_lease`, surfaced by `ComputerDaemonModule.foregroundLease()`,
-  `acquireForegroundLease()`, `releaseForegroundLease()`, and the
-  `foreground_lease.changed` bus event (cleared on exit/terminate);
+  `acquireForegroundLease()`, `acquireForegroundLeaseAsync()`,
+  `releaseForegroundLease()`, and the `foreground_lease.changed` bus event
+  (cleared on exit/terminate);
   `active_model_invokes` (omitted by older daemons, treated as `0`) emits
   `runtime.model_activity` for `PowerGuard` only, so background model calls
   (Memory, Wiki) hold `prevent-app-suspension` while running and through a

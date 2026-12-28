@@ -897,7 +897,7 @@ func run(args []string) (resultErr error) {
 		defer stopDesktopCtx()
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
-		desktop.onForegroundLeaseWithResult = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
+		desktop.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 			req.Action = strings.ToLower(strings.TrimSpace(req.Action))
 			switch req.Action {
 			case "acquire", "renew":

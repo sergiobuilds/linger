@@ -62,6 +62,7 @@ vi.mock("./tray-icon.js", () => ({
   renderComputerUseBadgeIcon: () => Buffer.alloc(16),
 }));
 
+import { nativeTheme } from "electron";
 import { translator } from "../i18n/language.js";
 import type { LinuxTrayHostStatus } from "./linux-tray-probe.js";
 import { EventBus } from "./modules.js";
@@ -406,6 +407,16 @@ describe("TrayModule availability", () => {
       stopAllItem!.click?.();
       expect(triggerDesktopGlobalBrake).toHaveBeenCalledOnce();
       expect(stopAllDaemon).not.toHaveBeenCalled();
+
+      // Theme update while only activeBrowserOps > 0 must refresh tray icon artwork
+      const imageCallsBeforeTheme = mockTray.setImage.mock.calls.length;
+      (
+        nativeTheme as unknown as { shouldUseDarkColors: boolean }
+      ).shouldUseDarkColors = !nativeTheme.shouldUseDarkColors;
+      nativeTheme.emit("updated");
+      expect(mockTray.setImage.mock.calls.length).toBeGreaterThan(
+        imageCallsBeforeTheme,
+      );
 
       // Clearing activeBrowserOps hides the submenu cleanly on computer_use.browser_changed
       browserOps = 0;

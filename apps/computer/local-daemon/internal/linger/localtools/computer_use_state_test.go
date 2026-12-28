@@ -1,6 +1,8 @@
 package localtools
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -122,5 +124,33 @@ func TestManagerBrowserUseTrackingAndStopAllComputerUse(t *testing.T) {
 	m.clearBrowserUseOperation(opTask)
 	if got := m.ActiveBrowserUseCount(); got != 0 {
 		t.Fatalf("ActiveBrowserUseCount after clearBrowserUseOperation = %d, want 0", got)
+	}
+
+	// Already-canceled operations must not be re-inserted into browserUseOps.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	opCanceled := &operation{manager: m, ctx: canceledCtx}
+	if m.recordBrowserUseOperation(opCanceled) {
+		t.Fatal("recordBrowserUseOperation accepted a canceled operation")
+	}
+	if m.recordBrowserUseStart(opCanceled) {
+		t.Fatal("recordBrowserUseStart accepted a canceled operation")
+	}
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("ActiveBrowserUseCount leaked canceled op: got %d, want 0", got)
+	}
+
+	// Early-refused nativeBrowserCall (e.g. takeoverStopped) must not leak
+	// into browserUseOps.
+	opRefused := &operation{
+		manager:         m,
+		ctx:             context.Background(),
+		takeoverStopped: true,
+	}
+	if _, err := opRefused.nativeBrowserCall(context.Background(), "browser_snapshot", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("expected takeoverStopped refusal")
+	}
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("ActiveBrowserUseCount leaked early-refused browser call: got %d, want 0", got)
 	}
 }
