@@ -30,8 +30,10 @@ const (
 	// PiSkydivePriorityEnvKey forwards an opt-in request priority
 	// ("foreground" or "background") to managed Kit endpoints via
 	// X-Skydive-Priority.
-	PiSkydivePriorityEnvKey   = "LINGER_PI_SKYDIVE_PRIORITY"
+	PiSkydivePriorityEnvKey = "LINGER_PI_SKYDIVE_PRIORITY"
+	// SkydivePriorityForeground marks a managed Kit request as foreground work.
 	SkydivePriorityForeground = "foreground"
+	// SkydivePriorityBackground marks a managed Kit request as background work.
 	SkydivePriorityBackground = "background"
 )
 
