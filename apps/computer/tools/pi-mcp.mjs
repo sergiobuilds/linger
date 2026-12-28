@@ -3947,7 +3947,6 @@ export function registerCompactionGuard(
           effectivePreparation,
           contextWindow,
           customInstructions,
-          localThinkingLevel,
           localMaxTokens,
           prefixSnapshot: prefixTracker.snapshot(),
           makeWrappedStreamFn: observer.makeWrappedStreamFn,

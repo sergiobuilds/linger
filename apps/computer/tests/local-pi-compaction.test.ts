@@ -1033,7 +1033,7 @@ it("runs hot prefix-preserving Group C compaction on local threshold without cal
   expect(instructionBlock).toContain("## Critical Context");
   expect(call.options.maxTokens).toBe(2048);
   expect(call.options.cacheRetention).toBe("none");
-  expect(call.options.reasoning).toBeUndefined();
+  expect(call.options.reasoning).toBe("high");
   expect(call.transformedPayload).toEqual({
     model: "qwen3-14b",
     max_tokens: 2048,
@@ -1508,8 +1508,9 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
   expect(overridden.enable_thinking).toBeUndefined();
   expect(overridden.chat_template_kwargs).toBeUndefined();
 
-  // End-to-end Group C caps output at 2048 and steps down from "high" to "low",
-  // while Group B steps down to "low" without imposing the 2048 ceiling.
+  // End-to-end Group C preserves foreground "high" at the 2048 cap (hitting
+  // length here), then falls back to Group B which steps down to "low"
+  // without imposing the 2048 ceiling.
   const harness = createMockPi(["read"]);
   let nowMs = 5_000_000;
   let capturedGroupBThinking: unknown;
@@ -1612,7 +1613,7 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
     ctx,
   );
 
-  expect(capturedGroupCOptions?.reasoning).toBe("low");
+  expect(capturedGroupCOptions?.reasoning).toBe("high");
   expect(capturedGroupCOptions?.maxTokens).toBe(2048);
   expect(capturedGroupCPayload?.max_tokens).toBe(2048);
   expect(capturedGroupBThinking).toBe("low");
@@ -2298,7 +2299,7 @@ it("restores exact 2048 output cap over real ModelRegistry loopback HTTP even wh
           wire.max_completion_tokens ?? wire.max_tokens,
           `tokensBefore=${tokensBefore}`,
         ).toBe(2048);
-        expect(wire.reasoning_effort).toBe("none");
+        expect(wire.reasoning_effort).toBe("high");
         expect(wire.tools).toEqual(foregroundTools);
         const roles = (wire.messages ?? []).map((m) => m.role);
         expect(roles.filter((r) => r === "system")).toHaveLength(1);
@@ -7616,4 +7617,325 @@ it("suppresses repeated failing threshold compactions during a 6-tool-call run u
       }
     },
   );
+});
+
+it("preserves the warm foreground thinkingLevel in Group C and steps down only in Group B fallback", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+
+  // 1. Foreground "high" wins via prefixSnapshot.thinkingLevel even if
+  // ctx.thinkingLevel changes to "low" before session_before_compact fires.
+  {
+    const harness = createMockPi(["read"]);
+    let nowMs = 20_000_000;
+    const capturedOptions: StreamOptions[] = [];
+    registerCompactionGuard(harness.pi, {
+      retryDelayMs: 0,
+      nowFn: () => nowMs,
+      compactFn: async () => {
+        throw new Error("Group B must not run when Group C succeeds");
+      },
+    });
+    const ctx = {
+      model: {
+        provider: "localmodels-lib-qwen",
+        id: "qwen4-24k",
+        api: "openai-completions",
+        baseUrl: "http://127.0.0.1:18100/v1",
+        contextWindow: 32768,
+        maxTokens: 8192,
+        reasoning: true,
+        thinkingLevelMap: { off: "none", low: "low", high: "high" },
+      },
+      thinkingLevel: "high",
+      getSystemPrompt: () => "You are Linger local assistant.",
+      modelRegistry: {
+        streamSimple: async (
+          _model: unknown,
+          _context: StreamContext,
+          options: StreamOptions,
+        ) => {
+          capturedOptions.push(options);
+          return {
+            [Symbol.asyncIterator]: async function* () {},
+            result: async () => ({
+              role: "assistant",
+              stopReason: "stop",
+              content: [{ type: "text", text: VALID_PREFIX_SUMMARY }],
+            }),
+          };
+        },
+      },
+      ui: { setStatus: () => undefined },
+      abort: () => undefined,
+    };
+
+    await warmForegroundTurn(harness, ctx, []);
+    nowMs += 1_000;
+    // Mutate ctx.thinkingLevel after the warm foreground request completed.
+    ctx.thinkingLevel = "low";
+
+    const res = (await harness.emit(
+      "session_before_compact",
+      {
+        reason: "threshold",
+        preparation: makeSplitPreparation({ tokensBefore: 10000 }),
+        branchEntries: makeBranchEntries({ tailRole: "assistant" }),
+      },
+      ctx,
+    )) as BeforeCompactReturn;
+
+    expect(res.compaction).toBeDefined();
+    expect(capturedOptions).toHaveLength(1);
+    expect(capturedOptions[0]?.reasoning).toBe("high");
+    expect(capturedOptions[0]?.maxTokens).toBe(2048);
+  }
+
+  const makeWireAssistantEntries = (modelId: string, totalTokens: number) => [
+    {
+      type: "message",
+      id: "sys-tg",
+      parentId: null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message: {
+        role: "system",
+        content: "You are Linger local assistant.",
+        timestamp: 900,
+      },
+    },
+    {
+      type: "message",
+      id: "u-tg",
+      parentId: "sys-tg",
+      timestamp: "2026-01-01T00:00:01.000Z",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: "Inspect src/app.ts and fix port." }],
+        timestamp: 1000,
+      },
+    },
+    {
+      type: "message",
+      id: "a-tg",
+      parentId: "u-tg",
+      timestamp: "2026-01-01T00:00:02.000Z",
+      message: {
+        role: "assistant",
+        api: "openai-completions",
+        provider: "localmodels-lib-qwen4",
+        model: modelId,
+        content: [{ type: "text", text: "Checked src/app.ts." }],
+        stopReason: "stop",
+        usage: {
+          input: totalTokens - 200,
+          output: 200,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens,
+          cost: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+          },
+        },
+        timestamp: 1100,
+      },
+    },
+  ];
+
+  // 2. Foreground "off" omits options.reasoning and sends reasoning_effort: "none"
+  // over real ModelRegistry loopback HTTP when thinkingLevelMap.off === "none".
+  {
+    const recordedBodies: RecordedWireBody[] = [];
+    const seenOptions: StreamOptions[] = [];
+    await withLocalWireModel(
+      "linger-local-compact-prefix-off-",
+      ({ body, res }) => {
+        recordedBodies.push(body);
+        writeSseCompletion(res, {
+          id: "chatcmpl_prefix_off",
+          content: VALID_PREFIX_SUMMARY,
+          usage: {
+            prompt_tokens: 6000,
+            completion_tokens: 140,
+            total_tokens: 6140,
+          },
+        });
+      },
+      async ({ modelRegistry, wireModel }) => {
+        const harness = createMockPi(["read"]);
+        let nowMs = 21_000_000;
+        registerCompactionGuard(harness.pi, {
+          retryDelayMs: 0,
+          nowFn: () => nowMs,
+          compactFn: async () => {
+            throw new Error("Group B must not run when Group C succeeds");
+          },
+        });
+        const wrappedRegistry = {
+          streamSimple: async (
+            model: unknown,
+            context: StreamContext,
+            options: StreamOptions,
+          ) => {
+            seenOptions.push(options);
+            return modelRegistry.streamSimple(model, context, options);
+          },
+        };
+        const ctx = {
+          model: wireModel,
+          thinkingLevel: "off",
+          getSystemPrompt: () => "You are Linger local assistant.",
+          modelRegistry: wrappedRegistry,
+          ui: { setStatus: () => undefined },
+          abort: () => undefined,
+        };
+
+        await warmForegroundTurn(harness, ctx, []);
+        nowMs += 1_000;
+
+        const res = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: makeSplitPreparation({ tokensBefore: 6000 }),
+            branchEntries: makeWireAssistantEntries("qwen4-24k", 6000),
+          },
+          ctx,
+        )) as BeforeCompactReturn;
+
+        expect(res.compaction).toBeDefined();
+        expect(seenOptions).toHaveLength(1);
+        expect(seenOptions[0]?.reasoning).toBeUndefined();
+        expect(recordedBodies).toHaveLength(1);
+        expect(recordedBodies[0]?.reasoning_effort).toBe("none");
+        expect(
+          recordedBodies[0]?.max_completion_tokens ??
+            recordedBodies[0]?.max_tokens,
+        ).toBe(2048);
+      },
+    );
+  }
+
+  // 3. Foreground "xhigh" hitting length at 2,048 in Group C falls back to
+  // Group B, stepping down to "low" (when off: null) or "off" / "none"
+  // (when off: "none") with full modelMaxTokens over real wire.
+  for (const variant of [
+    {
+      name: "off-null-steps-down-to-low",
+      thinkingLevelMap: {
+        off: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+      },
+      expectedGroupBEffort: "low",
+    },
+    {
+      name: "off-none-steps-down-to-none",
+      thinkingLevelMap: {
+        off: "none",
+        low: "low",
+        medium: "medium",
+        high: "high",
+        xhigh: "xhigh",
+      },
+      expectedGroupBEffort: "none",
+    },
+  ] as const) {
+    const recordedBodies: RecordedWireBody[] = [];
+    await withLocalWireModel(
+      `linger-local-compact-xhigh-${variant.name}-`,
+      ({ body, res }) => {
+        recordedBodies.push(body);
+        if (recordedBodies.length === 1) {
+          // Group C hits length truncation at the 2,048 cap.
+          writeSseCompletion(res, {
+            id: `chatcmpl_xhigh_gc_${variant.name}`,
+            model: "qwen4-xhigh",
+            content: "## Goal\nTruncated Group C attempt...",
+            finishReason: "length",
+            usage: {
+              prompt_tokens: 8000,
+              completion_tokens: 2048,
+              total_tokens: 10048,
+            },
+          });
+          return;
+        }
+        writeSseCompletion(res, {
+          id: `chatcmpl_xhigh_gb_${variant.name}`,
+          model: "qwen4-xhigh",
+          content: VALID_PREFIX_SUMMARY,
+          usage: {
+            prompt_tokens: 4000,
+            completion_tokens: 2400,
+            total_tokens: 6400,
+          },
+        });
+      },
+      async ({ modelRegistry, wireModel }) => {
+        const harness = createMockPi(["read"]);
+        let nowMs = 22_000_000;
+        registerCompactionGuard(harness.pi, {
+          retryDelayMs: 0,
+          nowFn: () => nowMs,
+        });
+        const ctx = {
+          model: wireModel,
+          thinkingLevel: "xhigh",
+          getSystemPrompt: () => "You are Linger local assistant.",
+          modelRegistry,
+          ui: { setStatus: () => undefined },
+          abort: () => undefined,
+        };
+
+        await warmForegroundTurn(harness, ctx, []);
+        nowMs += 1_000;
+
+        const res = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: makeSplitPreparation({
+              isSplitTurn: false,
+              turnPrefixMessages: [],
+              tokensBefore: 8000,
+            }),
+            branchEntries: makeWireAssistantEntries("qwen4-xhigh", 8000),
+          },
+          ctx,
+        )) as BeforeCompactReturn;
+
+        expect(res.cancel, variant.name).toBeUndefined();
+        expect(res.compaction, variant.name).toBeDefined();
+        expect(recordedBodies, variant.name).toHaveLength(2);
+
+        const groupCBody = recordedBodies[0]!;
+        const groupBBody = recordedBodies[1]!;
+        expect(groupCBody.reasoning_effort, variant.name).toBe("xhigh");
+        expect(
+          groupCBody.max_completion_tokens ?? groupCBody.max_tokens,
+          variant.name,
+        ).toBe(2048);
+
+        expect(groupBBody.reasoning_effort, variant.name).toBe(
+          variant.expectedGroupBEffort,
+        );
+        expect(
+          groupBBody.max_completion_tokens ?? groupBBody.max_tokens,
+          variant.name,
+        ).toBeGreaterThan(2048);
+      },
+      {
+        id: "qwen4-xhigh",
+        contextWindow: 32768,
+        maxTokens: 8192,
+        reasoning: true,
+        thinkingLevelMap: variant.thinkingLevelMap,
+      },
+    );
+  }
 });

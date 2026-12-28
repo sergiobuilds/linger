@@ -212,10 +212,11 @@ function resolveActiveToolDefinitions(pi) {
 }
 
 /**
- * Tracks the most recent foreground turn's tools, system prompt, model key,
- * and completion timestamp so hot threshold compactions can reuse the live KV
- * prefix. Does not reset on `agent_end` or `agent_settled` because automatic
- * compaction runs right after turn completion while the KV cache is warm.
+ * Tracks the most recent foreground turn's tools, system prompt, thinking
+ * level, model key, and completion timestamp so hot threshold compactions can
+ * reuse the live KV prefix. Does not reset on `agent_end` or `agent_settled`
+ * because automatic compaction runs right after turn completion while the KV
+ * cache is warm.
  */
 export function createLocalCompactionPrefixTracker(
   pi,
@@ -224,12 +225,14 @@ export function createLocalCompactionPrefixTracker(
 ) {
   let tools;
   let systemPrompt;
+  let thinkingLevel;
   let modelKey = "";
   let completedAt = 0;
 
   const reset = () => {
     tools = undefined;
     systemPrompt = undefined;
+    thinkingLevel = undefined;
     modelKey = "";
     completedAt = 0;
     onReset?.();
@@ -244,6 +247,10 @@ export function createLocalCompactionPrefixTracker(
         ? ctx.getSystemPrompt()
         : undefined;
     systemPrompt = typeof prompt === "string" && prompt ? prompt : undefined;
+    thinkingLevel =
+      typeof ctx?.thinkingLevel === "string" && ctx.thinkingLevel.trim()
+        ? ctx.thinkingLevel.trim()
+        : undefined;
     modelKey = modelIdentityKey(ctx?.model);
   });
 
@@ -282,6 +289,7 @@ export function createLocalCompactionPrefixTracker(
     snapshot: () => ({
       tools,
       systemPrompt,
+      thinkingLevel,
       modelKey,
       completedAt,
     }),
@@ -300,7 +308,6 @@ export async function tryLocalPrefixCompaction(
     effectivePreparation,
     contextWindow,
     customInstructions,
-    localThinkingLevel,
     localMaxTokens,
     prefixSnapshot,
     makeWrappedStreamFn,
@@ -387,14 +394,21 @@ export async function tryLocalPrefixCompaction(
     ],
     ...(activeTools ? { tools: activeTools } : {}),
   };
+  // Preserve the foreground turn's thinking level so models that inject effort
+  // or thinking mode headers at Turn 0 retain their warm KV prefix.
+  const prefixThinkingLevel =
+    prefixSnapshot.thinkingLevel ??
+    (typeof ctx.thinkingLevel === "string" && ctx.thinkingLevel.trim()
+      ? ctx.thinkingLevel.trim()
+      : undefined);
   const groupCOptions = {
     signal: event.signal,
     maxTokens: localMaxTokens,
     cacheRetention: "none",
     ...(ctx.model.reasoning &&
-    localThinkingLevel &&
-    localThinkingLevel !== "off"
-      ? { reasoning: localThinkingLevel }
+    prefixThinkingLevel &&
+    prefixThinkingLevel !== "off"
+      ? { reasoning: prefixThinkingLevel }
       : {}),
   };
   const groupCStreamFn = makeWrappedStreamFn({

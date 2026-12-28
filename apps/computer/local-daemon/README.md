@@ -1595,14 +1595,17 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   parts separately. If user text alone exceeds a separate budget, retain the
   opening request and the newest requests that fit. Unexecutable non-split
   inputs (both Tier-1 and Tier-2) also run level-1 user-preserving clipping
-  before failing admission. Managed local models rely on Pi's native thinking
-  controls (`"off"` unless `thinkingLevelMap.off === null`, which steps down to
-  the lowest non-null level). On eligible hot `threshold` turns within the
+  before failing admission. On eligible hot `threshold` turns within the
   180 s KV TTL, Group C first attempts prefix-preserving in-context compaction
-  capped at `max_tokens <= 2048` (accepting any language with at least 4
-  nonempty headed Markdown sections and distinct normalized content). Group B
-  guarded summarization uses the model's own `maxTokens` limit rather than the
-  2,048 cap so large-window and thinking-only models avoid truncation loops.
+  capped at `max_tokens <= 2048`, preserving the foreground turn's
+  `thinkingLevel` (captured alongside `tools[]` and `systemPrompt`) so
+  `effort_position: "start"` models and chat-template thinking headers retain
+  their warm KV prefix (accepting any language with at least 4 nonempty headed
+  Markdown sections and distinct normalized content). Group B guarded
+  summarization falls back to Pi's native thinking controls (`"off"` unless
+  `thinkingLevelMap.off === null`, which steps down to the lowest non-null
+  level) and uses the model's own `maxTokens` limit rather than the 2,048 cap
+  so large-window and thinking-only models avoid truncation loops.
   During guarded summarization, both `threshold` and `overflow` cancel on the
   first empty or placeholder-only response in any language, including either
   part of a split retry, retaining the original context without writing an

@@ -799,17 +799,18 @@
   for turns without a user; otherwise clip the original split with separate
   budgets. If user text alone exceeds a separate budget, keep the opening
   request and the most recent requests that fit.
-  Thinking follows Pi's native model controls: disabled (`"off"`) unless
-  `thinkingLevelMap.off === null`, in which case it steps down to the lowest
-  non-null level. For hot `threshold` compactions within the 180 s KV TTL with
+  For hot `threshold` compactions within the 180 s KV TTL with
   sufficient context headroom, no post-assistant `context_edit`, and a clean
   `assistant`/`toolResult` tail, Group C first attempts prefix-preserving
   in-context compaction capped at `max_tokens <= 2048` (reusing the live system
   prompt without duplicating projected `role: "system"` messages, preserving
-  the foreground `tools[]` payload, and requiring at least 4 nonempty headed
-  Markdown sections with distinct normalized content across any language)
-  before falling back to Group B guarded summarization, which uses the model's
-  own `maxTokens` ceiling. Both `threshold` and `overflow` require substantive
+  the foreground `tools[]` payload and the foreground turn's `thinkingLevel` so
+  `effort_position: "start"` models and chat-template thinking headers retain
+  their warm KV prefix, and requiring at least 4 nonempty headed Markdown
+  sections with distinct normalized content across any language) before falling
+  back to Group B guarded summarization, which disables thinking (`"off"`) or
+  steps down to the lowest non-null level when `thinkingLevelMap.off === null`
+  and uses the model's own `maxTokens` ceiling. Both `threshold` and `overflow` require substantive
   language-agnostic text from each summary pass before Pi joins the parts or
   appends file metadata; empty, heading-only, single-token placeholder, or
   repeated identical placeholder responses cancel compaction without writing a
