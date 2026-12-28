@@ -184,7 +184,7 @@ export const commandExamples: Record<string, string[]> = {
   list_tracking_items: [],
   add_tracking_item: [
     "--item",
-    '{"kind":"todo","content":"Send pricing","due_at":null,"due_window":{"start_date":"2026-10-26","end_date":"2026-11-01","period":"day"},"due_text":"next week","source_ref":"message_one","source_date":"2026-10-23","source_timezone":"Asia/Shanghai","idempotency_key":"pricing"}',
+    '{"kind":"todo","content":"Send pricing","due_at":null,"due_text":"next week","source_ref":"message_one","source_date":"2026-10-23","source_timezone":"Asia/Shanghai","idempotency_key":"pricing"}',
   ],
   update_tracking_item: [
     "--item",

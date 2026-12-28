@@ -740,10 +740,6 @@ subject's lane is free, so a subject still busy with its own earlier work does n
   The model marks `deadline_changed` only when evidence changes the commitment.
   Memory consumes this flag during reconciliation. Progress updates cite the latest
   evidence while retaining the deadline and the date and timezone of a vague promise.
-  For a bounded date or period without an explicit clock time the model returns
-  the inclusive local dates and period in `due_window`, plus the original `due_text`.
-  Only an explicit precise time produces `due_at`. Unbounded timing keeps the
-  wording alone. Idle review skips windows through the last included date.
   An exact deadline is compared by instant. Repeated evidence
   leaves the schedule alone. Explicit cancellation closes the obligation.
   Memory uses retained completions to avoid duplicates. TeamHub commits up to

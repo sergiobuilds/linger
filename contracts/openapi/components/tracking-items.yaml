@@ -15,20 +15,7 @@ components:
       properties:
         kind: { type: string, enum: [todo, question, meeting] }
         content: { type: string, minLength: 1, maxLength: 200 }
-        due_at:
-          type: string
-          format: date-time
-          nullable: true
-          description: Only a stated deadline or meeting instant. Null for a date, period or unresolved timing.
-        due_window:
-          type: object
-          additionalProperties: false
-          description: Inclusive dates in source_timezone. Requires due_text and a null due_at. Parts of a day use the same start and end date.
-          required: [start_date, end_date, period]
-          properties:
-            start_date: { type: string, format: date }
-            end_date: { type: string, format: date }
-            period: { type: string, enum: [day, morning, afternoon, evening] }
+        due_at: { type: string, format: date-time, nullable: true }
         due_text: { type: string, nullable: true, minLength: 1, maxLength: 500 }
         source_ref: { type: string, minLength: 1, maxLength: 2048 }
         source_date: { type: string, format: date }

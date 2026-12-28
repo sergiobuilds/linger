@@ -19,28 +19,7 @@ const fields = {
       z.null().describe("No explicit time."),
     ])
     .describe(
-      "Only an explicitly stated precise time. Send null for a calendar window or unresolved timing.",
-    ),
-  due_window: z
-    .object({
-      start_date: z.iso
-        .date()
-        .describe("First included date in the source timezone."),
-      end_date: z.iso
-        .date()
-        .describe(
-          "Last included date in the source timezone. Weeks end on Sunday unless specified otherwise.",
-        ),
-      period: z
-        .enum(["day", "morning", "afternoon", "evening"])
-        .describe(
-          "Use day for whole dates or spans. A part of a day requires identical dates.",
-        ),
-    })
-    .strict()
-    .optional()
-    .describe(
-      "Only for a bounded period without an explicit time. Keep due_text and send null for due_at.",
+      "Only an explicit deadline or meeting time; never invent a time for a vague period.",
     ),
   due_text: z
     .union([
@@ -48,7 +27,7 @@ const fields = {
       z.null().describe("No vague period."),
     ])
     .describe(
-      "Original wording of a planned or unresolved period, interpreted using source_date and source_timezone.",
+      "Original vague period, interpreted using source_date and source_timezone.",
     ),
   source_ref: z
     .string()

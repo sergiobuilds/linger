@@ -12,13 +12,6 @@ teamhub docs update --schema
 
 ## Common operations
 
-For `tracking-items add` and `update`, only an explicitly stated precise time
-belongs in `due_at`. For a bounded period, send null for `due_at`, keep the
-original `due_text` and provide `due_window` with inclusive local `start_date`
-and `end_date`. Use `day` for a whole date or a span. Use `morning`, `afternoon`
-or `evening` only for a part of one day. Preserve the window and its source
-date and timezone on progress edits. Unresolved timing keeps the wording alone.
-
 `teamhub personal-profile show --json` returns the owner's `output_language` even when `current` is null. Write all prose in that language on creation or a substantive update. A language change alone requires no revision. `current.language` records the published revision language. When `current.translate_on_update` is true, translate the entire Profile on the next substantive write. When false, preserve unaffected prose. If absent, infer the baseline language from the existing prose. Pass the chosen `output_language` as `--language` to `personal-profile write`, outside the document JSON.
 
 Pass a body directly with `--content`, or read UTF-8 with `--file <path>`; `--file -` reads stdin, such as a quoted heredoc (`<<'EOF'`), which keeps `$` and backticks as typed. A byte-order mark at the start of a file or stdin names the encoding rather than the text, so `--file` and `--file -` read it correctly, including JSON inputs. `docs update --command str_replace` and `docs comment replace` drop the line break that ends a file or heredoc, since their text replaces a run of text in place. `--json` returns business JSON.

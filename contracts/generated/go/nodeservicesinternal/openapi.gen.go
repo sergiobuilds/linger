@@ -4547,7 +4547,6 @@ type ProactiveEventJudgeRequest struct {
 		Content    string     `json:"content"`
 		DueAt      *time.Time `json:"dueAt,omitempty"`
 		DueText    *string    `json:"dueText,omitempty"`
-		PlannedFor *string    `json:"plannedFor,omitempty"`
 		SourceDate *string    `json:"sourceDate,omitempty"`
 	} `json:"openItems"`
 

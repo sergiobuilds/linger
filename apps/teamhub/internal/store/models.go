@@ -1103,7 +1103,6 @@ type MemoryIndexTrackingItem struct {
 	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
 	Revision           int64              `json:"revision"`
 	NotifiedMessageIds []string           `json:"notified_message_ids"`
-	DueWindow          []byte             `json:"due_window"`
 }
 
 type MemorySourceAnotherMeSubject struct {

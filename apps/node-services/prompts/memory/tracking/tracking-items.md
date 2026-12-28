@@ -11,7 +11,7 @@ Two phases use the same evidence. In `extract`, return `create` candidates that 
 
 - `matched`: candidate IDs already represented by an existing item, including done items. These must not be created again.
 - `update`: only changed existing items, keeping their ID. Include complete fields and status open/done. Finished, cancelled or no-longer-wanted items become done. Never reopen done items.
-- For each update, set `deadline_changed` to true only when the evidence establishes a new, changed or withdrawn precise time or calendar window. A confirmed postponement can reuse the same relative words. For progress, a repeated mention or uncertainty, set it to false. Keep the existing timing even when citing a more recent Session.
+- For each update, set `deadline_changed` to true only when the evidence establishes a new, changed or withdrawn deadline. A confirmed postponement can reuse the same relative words. For progress, a repeated mention or uncertainty, set it to false. Keep the existing timing even when citing a more recent Session.
 
 During the day, after the Human edits today's Pocket Note, a `retract` phase
 comes first. It gives only the Pocket Note as it is now (`S1`) and the open
@@ -90,9 +90,8 @@ of a current item.
   language. Say what to follow up and, when needed, what it waits on. Preserve the requested endpoint, current material progress and remaining uncertainty when updating the same ID. Retain whether the Human asked for one reminder, one check-in or a verified outcome. Never write a relative time such as
   "today", "tomorrow" or "next week" (in any language) in `content`: the item is read on later
   days, so retain temporal wording in `due_text` or an exact `due_at`.
-- `due_at`: only for an explicitly stated precise time, in ISO 8601 with offset. Resolve a relative date with a stated time against the supplied date and timezone. Never assign a default hour or the end of a period. Otherwise return null.
-- `due_window`: for a bounded date or period without a precise time, resolve the inclusive local `start_date` and `end_date` (YYYY-MM-DD) against the supplied date and timezone. Weeks end on Sunday and start on Monday unless the evidence specifies another boundary. Use the same date twice for a single day. Use `period` of `morning`, `afternoon` or `evening` for a stated part of a single day and `day` for a whole day or a longer span. A window alone establishes no exact deadline or urgency. Return null for precise times, open-ended or conditional timing, ambiguous alternatives, recurring schedules, and dates that only describe past work.
-- `due_text`: keep the Human's original timing words for windows and unresolved timing. Return null for a precise time or no timing. Preserve the original window and source context for progress alone.
+- `due_at`: an ISO 8601 time with offset only when the source explicitly states a deadline or meeting time. Resolve exact relative times against the supplied source date and timezone. Use null for vague dates/periods; never manufacture an end-of-day or end-of-week deadline. Dates describing past work are not deadlines.
+- `due_text`: retain the original vague period (such as "next week", "by month end" or "during the trip", in the Human's words) or null. The source date and timezone of the promise give the period its meaning.
 - `source_ref`: the Session reference supporting the candidate or update.
 
 Retained done items are evidence for matching only. A passed due time or age

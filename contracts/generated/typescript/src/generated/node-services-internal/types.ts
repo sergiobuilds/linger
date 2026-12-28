@@ -1180,7 +1180,6 @@ export interface components {
         content: string;
         /** Format: date-time */
         dueAt?: string;
-        plannedFor?: string;
         dueText?: string;
         sourceDate?: string;
       }[];

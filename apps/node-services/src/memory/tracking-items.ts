@@ -1,9 +1,4 @@
-import {
-  assertDateString,
-  localDate,
-  localDateWindow,
-  localTimeZone,
-} from "./date.js";
+import { localDateWindow, localTimeZone } from "./date.js";
 // Memory reconciles authorized raw Sessions; TeamHub owns item mutations.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -46,36 +41,23 @@ export interface TrackingItemStore {
   /** Asks the Human's AnotherMe to plan Routines for these open items. */
   plan(owner: TrackingOwner, itemIds: readonly string[]): Promise<void>;
 }
+type Evidence = Pick<
+  TrackingItem,
+  "kind" | "content" | "due_at" | "due_text" | "source_ref"
+>;
+const fields = {
+  kind: { type: "string", enum: ["todo", "question", "meeting"] },
+  content: { type: "string", minLength: 1, maxLength: 200 },
+  due_at: { type: ["string", "null"] },
+  due_text: { type: ["string", "null"] },
+  source_ref: { type: "string" },
+};
 const objectSchema = (properties: Record<string, object>) => ({
   type: "object",
   additionalProperties: false,
   required: Object.keys(properties),
   properties,
 });
-interface Evidence extends Pick<
-  TrackingItem,
-  "kind" | "content" | "due_at" | "due_text" | "source_ref"
-> {
-  due_window?: TrackingItem["due_window"] | null;
-}
-const periods = ["day", "morning", "afternoon", "evening"];
-const fields = {
-  kind: { type: "string", enum: ["todo", "question", "meeting"] },
-  content: { type: "string", minLength: 1, maxLength: 200 },
-  due_at: { type: ["string", "null"] },
-  due_window: {
-    anyOf: [
-      { type: "null" },
-      objectSchema({
-        start_date: { type: "string" },
-        end_date: { type: "string" },
-        period: { type: "string", enum: periods },
-      }),
-    ],
-  },
-  due_text: { type: ["string", "null"] },
-  source_ref: { type: "string" },
-};
 const arrayOf = (items: object) => ({ type: "array", maxItems: 200, items });
 const TRACKING_EXTRACT_SCHEMA = objectSchema({
   create: arrayOf(objectSchema(fields)),
@@ -120,19 +102,6 @@ function evidence(
       [...value.due_text].length > 500)
   )
     throw new Error("Invalid due_text");
-  const window = value.due_window;
-  if (window != null) {
-    assertDateString(window.start_date);
-    assertDateString(window.end_date);
-    if (
-      value.due_at !== null ||
-      !value.due_text ||
-      !periods.includes(window.period) ||
-      window.start_date > window.end_date ||
-      (window.period !== "day" && window.start_date !== window.end_date)
-    )
-      throw new Error("Invalid due_window");
-  }
   let due = value.due_at;
   if (due !== null) {
     if (
@@ -150,7 +119,6 @@ function evidence(
     kind: value.kind,
     content: value.content.trim(),
     due_at: due,
-    due_window: window ?? undefined,
     due_text: value.due_text,
     source_ref: source,
     source_date: date,
@@ -168,7 +136,6 @@ function dueForReview(item: TrackingItem, day: Date): boolean {
   if (
     item.status !== "open" ||
     item.routines.length ||
-    (item.due_window && item.due_window.end_date >= localDate(day)) ||
     (item.due_at && Date.parse(item.due_at) > day.getTime())
   )
     return false;
@@ -361,7 +328,6 @@ export async function updateTrackingItems(
         if (!update.deadline_changed) {
           next.due_at = due;
           next.due_text = original.due_text;
-          next.due_window = original.due_window;
           if (original.due_text && !original.due_at) {
             next.source_date = original.source_date;
             next.source_timezone = original.source_timezone;
@@ -378,9 +344,6 @@ export async function updateTrackingItems(
           original.kind === next.kind &&
           original.due_text === next.due_text &&
           samePeriod &&
-          original.due_window?.start_date === next.due_window?.start_date &&
-          original.due_window?.period === next.due_window?.period &&
-          original.due_window?.end_date === next.due_window?.end_date &&
           due === next.due_at
         )
           continue;

@@ -1894,20 +1894,8 @@ export interface components {
       /** @enum {string} */
       kind: "todo" | "question" | "meeting";
       content: string;
-      /**
-       * Format: date-time
-       * @description Only a stated deadline or meeting instant. Null for a date, period or unresolved timing.
-       */
+      /** Format: date-time */
       due_at: string | null;
-      /** @description Inclusive dates in source_timezone. Requires due_text and a null due_at. Parts of a day use the same start and end date. */
-      due_window?: {
-        /** Format: date */
-        start_date: string;
-        /** Format: date */
-        end_date: string;
-        /** @enum {string} */
-        period: "day" | "morning" | "afternoon" | "evening";
-      };
       due_text: string | null;
       source_ref: string;
       /** Format: date */
@@ -4054,7 +4042,6 @@ export interface components {
       content: string;
       /** Format: date-time */
       due_at?: string;
-      planned_for?: string;
       due_text?: string;
       source_date?: string;
     };

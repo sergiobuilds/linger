@@ -1013,22 +1013,14 @@ const isProactiveEventJudgeRequest = (
     openItems.every(
       (item) =>
         isRecord(item) &&
-        hasOnly(item, [
-          "content",
-          "dueAt",
-          "plannedFor",
-          "dueText",
-          "sourceDate",
-        ]) &&
+        hasOnly(item, ["content", "dueAt", "dueText", "sourceDate"]) &&
         isText(item.content, 200) &&
         (item.dueAt === undefined || isTime(item.dueAt)) &&
-        (item.plannedFor === undefined ||
-          (item.dueAt === undefined && isText(item.plannedFor, 32))) &&
-        (item.dueText === undefined ||
+        ((item.dueText === undefined && item.sourceDate === undefined) ||
           (typeof item.dueText === "string" &&
-            [...item.dueText].length <= 500)) &&
-        (item.sourceDate === undefined ||
-          (typeof item.sourceDate === "string" &&
+            item.dueText.length > 0 &&
+            [...item.dueText].length <= 500 &&
+            typeof item.sourceDate === "string" &&
             /^\d{4}-\d{2}-\d{2}$/u.test(item.sourceDate))),
     )
   );

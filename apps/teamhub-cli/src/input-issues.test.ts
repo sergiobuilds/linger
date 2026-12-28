@@ -86,7 +86,7 @@ describe("zod input issues", () => {
         path: "bogus",
         code: "unknown_field",
         message:
-          "not allowed. Allowed: kind, content, due_at, due_window, due_text, source_ref, source_date, source_timezone, idempotency_key.",
+          "not allowed. Allowed: kind, content, due_at, due_text, source_ref, source_date, source_timezone, idempotency_key.",
       },
     ]);
   });

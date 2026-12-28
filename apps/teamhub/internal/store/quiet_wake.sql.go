@@ -239,8 +239,8 @@ func (q *Queries) InsertPendingWake(ctx context.Context, arg InsertPendingWakePa
 }
 
 const listOpenTrackingItemsByID = `-- name: ListOpenTrackingItemsByID :many
-SELECT id, kind, content, due_at, due_window, due_text, source_date FROM (
-  SELECT id, kind, content, due_at, due_window, due_text, source_date::text AS source_date
+SELECT id, kind, content, due_at, due_text, source_date FROM (
+  SELECT id, kind, content, due_at, due_text, source_date::text AS source_date
   FROM memory_index.tracking_items
   WHERE tenant_id=$1::text AND owner_actor_id=$2::text
     AND id = ANY($3::text[]) AND status='open'
@@ -260,7 +260,6 @@ type ListOpenTrackingItemsByIDRow struct {
 	Kind       string             `json:"kind"`
 	Content    string             `json:"content"`
 	DueAt      pgtype.Timestamptz `json:"due_at"`
-	DueWindow  []byte             `json:"due_window"`
 	DueText    pgtype.Text        `json:"due_text"`
 	SourceDate string             `json:"source_date"`
 }
@@ -280,7 +279,6 @@ func (q *Queries) ListOpenTrackingItemsByID(ctx context.Context, arg ListOpenTra
 			&i.Kind,
 			&i.Content,
 			&i.DueAt,
-			&i.DueWindow,
 			&i.DueText,
 			&i.SourceDate,
 		); err != nil {

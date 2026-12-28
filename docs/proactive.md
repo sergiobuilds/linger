@@ -36,16 +36,11 @@ budget cuts the list short, Another Me is prompted to check further pages
 before ruling out a match. Nightly planning splits long batches between
 items and checks each ID again when the Room is quiet.
 
-An explicitly stated precise time goes in `due_at` and gets a countdown.
-For a bounded period without an hour, Another Me resolves the inclusive
-local dates from the source date and timezone and keeps the original words
-in `due_text`. The `due_window` holds both dates and any stated part of a
-single day. Weeks run Monday through Sunday unless specified otherwise.
-The preview shows the date, part of the day or range as planned. It leaves
-`due_at` empty. A window alone never establishes urgency, lateness or a
-meeting conflict. For unresolved timing the preview includes the original
-words and their source date if known. Windows do not affect preview ordering.
-Existing records are not reinterpreted during upgrade.
+For each open item, conversation reviews, event reviews and nightly planning
+use the exact time in `due_at` when available. Otherwise they show the original
+timing words in `due_text` alongside `source_date`, the day those words were
+recorded. Only exact times get a countdown in the preview. Items without
+timing words or an exact time show no date.
 
 The Human's request determines when to stop. A one-time reminder ends on
 successful delivery. A requested debrief already covered by the Human needs
@@ -93,9 +88,8 @@ psql -X -v rollback=false -f apps/teamhub/scripts/check-quiet-wake-cutover.sql
 
 After the gate passes, apply the tracking migrations and start only current
 TeamHub workers. They recheck both legacy and current pending plans.
-Upgrade the Agent event reader before sending previews with timing metadata,
-and upgrade TeamHub before enabling Memory and CLI writers that send
-`due_window`. Older strict request parsers reject these extra fields.
+Upgrade the Agent event reader before TeamHub starts sending `dueText` and
+`sourceDate`. Older event readers reject unknown request fields.
 Resume producers and cleanup. New Memory sends `prune: false` with a
 closed-only header. Legacy servers ignore the header. New TeamHub limits
 both cleanup formats to old completions.
