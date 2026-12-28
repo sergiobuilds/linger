@@ -498,6 +498,10 @@ export interface SkydivePreferencesPatch {
   readonly customInstructions?: string;
 }
 
+export interface SkydiveModelRequiredEvent {
+  readonly localVisionInstalled: boolean;
+}
+
 export interface SkydiveStatus {
   readonly available: boolean;
   readonly enabled: boolean;
@@ -787,9 +791,22 @@ export interface LingerDesktopApi {
     set(patch: IMessagePatch): Promise<IMessageSetResult>;
     act(action: IMessageAction): Promise<IMessageStatus>;
   };
+  // Native local plugin `.zip` importer: opens a file picker in the main
+  // process, validates the manifest, and writes owner-only (`0600`) metadata
+  // under `~/.linger/plugins/<id>/manifest.json`.
+  readonly plugins?: {
+    marketplace?(
+      computerId: string,
+      request: MarketplaceRequest,
+    ): Promise<MarketplaceResult>;
+    importZip(computerId: string): Promise<DesktopPluginImportResult>;
+  };
   readonly skydive?: {
     getStatus(): Promise<SkydiveStatus>;
     onStatus(callback: (status: SkydiveStatus) => void): () => void;
+    onModelRequired?(
+      callback: (event: SkydiveModelRequiredEvent) => void,
+    ): () => void;
     setEnabled(enabled: boolean): Promise<SkydiveStatus>;
     updatePreferences(patch: SkydivePreferencesPatch): Promise<SkydiveStatus>;
     requestPermission(
@@ -800,16 +817,6 @@ export interface LingerDesktopApi {
     hide(): Promise<SkydiveStatus>;
     stop(): Promise<SkydiveStatus>;
     clearMemory(): Promise<SkydiveStatus>;
-  };
-  // Native local plugin `.zip` importer: opens a file picker in the main
-  // process, validates the manifest, and writes owner-only (`0600`) metadata
-  // under `~/.linger/plugins/<id>/manifest.json`.
-  readonly plugins?: {
-    marketplace?(
-      computerId: string,
-      request: MarketplaceRequest,
-    ): Promise<MarketplaceResult>;
-    importZip(computerId: string): Promise<DesktopPluginImportResult>;
   };
 }
 
@@ -908,6 +915,8 @@ export const IPC = {
   setupTelemetryRespond: "setup-telemetry.respond",
   skydiveStatus: "skydive.status",
   skydiveStatusEvent: "skydive.status.event",
+  skydiveModelRequired: "skydive.model-required",
+  skydiveModelRequiredSubscribe: "skydive.model-required.subscribe",
   skydiveSetEnabled: "skydive.set-enabled",
   skydiveUpdatePreferences: "skydive.update-preferences",
   skydiveRequestPermission: "skydive.request-permission",

@@ -102,7 +102,13 @@
     drive mode only, 15s default / 60s max TTL) are coordinated over owner-only
     `control.Server` (`GET/POST /desktop/foreground-lease`, `POST /desktop/stop-all`)
     and FIFO Desktop stdio (`desktop.foreground_lease`, auto-released on stdin
-    EOF). While a lease is active, focused physical CUA inputs fail closed
+    EOF; when a request carries a non-empty `id`, the daemon replies
+    synchronously on stdout with `desktop.foreground_lease_result` carrying
+    `ok`, `error`, and the active lease snapshot). `status` also reports
+    `active_browser_ops` (tracking active Browser-Use Operations across
+    inter-step LLM gaps after early refusal guards pass), and
+    `computer_use.stop_all` / `StopAllComputerUse()` cancels both desktop CUA
+    and active Browser-Use Operations together. While a lease is active, focused physical CUA inputs fail closed
     (`COMPUTER_FOREGROUND_LEASE_HELD`, `errNotSent`, clamped `retry_after_ms`,
     and structured `escalation_hint` preserved across `toolServer` and QuickJS
     `fatalAutoContextCodes`) while headless browsers and eligible non-focus
@@ -594,9 +600,14 @@
   accept an opt-in `X-Skydive-Priority` HTTP header (`foreground` or `background`)
   forwarded via `LINGER_PI_SKYDIVE_PRIORITY` (consumed once on extension load)
   without mutating JSON request bodies: interactive managed-Kit Runs (`run.start`
-  and `provider.prepare` via `applyPiBinding`), streaming (`stream_deltas`), and
-  pinned-session (`expected_session_instance_id`) `model_invoke` calls send
-  `foreground`, prefix warm-ups (`WarmupPiPrefixWithResult`) and non-streaming
+  and `provider.prepare` via `applyPiBindingWithLease` / `applyLocalModelPiProfile`)
+  and stateless streaming (`stream_deltas` without `session_key`) `model_invoke`
+  calls send `foreground` normally and yield to `background` while an external
+  foreground lease is active; resident interactive sessions
+  (`expected_session_instance_id != ""` or `stream_deltas && session_key != ""`,
+  such as Voice Mode) preserve a stable `foreground` priority across foreground
+  lease toggles so `piModelSessionSignature` never rotates and invalidates live
+  pinned Pi sessions; prefix warm-ups (`WarmupPiPrefixWithResult`) and non-streaming
   stateless or background `session_key` `model_invoke` calls (such as
   `memory-agent`) send `background`, `pi-mcp.mjs` demotes non-foreground
   `CacheWarmer` and idle compaction requests within `foreground` Runs to

@@ -152,6 +152,10 @@ type computerUseController interface {
 	StopAllComputerUse()
 }
 
+type browserUseController interface {
+	ActiveBrowserUseCount() int
+}
+
 type Daemon struct {
 	controlPlane      transport.ControlPlane
 	identityStore     transport.IdentityStore
@@ -707,6 +711,16 @@ func (d *Daemon) ActiveComputerUseApps() []localtools.ComputerUseApp {
 		return nil
 	}
 	return controller.ActiveComputerUseApps()
+}
+
+// ActiveBrowserUseCount returns the count of active Operations executing
+// Browser-Use tool calls.
+func (d *Daemon) ActiveBrowserUseCount() int {
+	controller, ok := d.localTools.(browserUseController)
+	if !ok {
+		return 0
+	}
+	return controller.ActiveBrowserUseCount()
 }
 
 // StopComputerUseApp stops the ScreenCaptureKit overlay for the given

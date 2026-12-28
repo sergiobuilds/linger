@@ -1182,6 +1182,92 @@ Gateway and runs Agents. The daemon exits with the app.
   preload; and optional `piRuntime.prewarm(reason)` (main-frame, same-origin
   guarded `pi-runtime.prewarm`) lets Settings › Models trigger intent-based Pi
   prewarming on the local Desktop computer.
+- `src/main/skydive-host-supervisor.ts`, `src/main/skydive-model-provisioner.ts`,
+  `src/main/skydive/*`: `SkydiveHostSupervisorModule` (depends on `Config` and
+  `ComputerDaemon`). Manages the prebuilt Skydive companion runtime staged
+  under `Resources/skydive/` (`runtime/linger-skydive.mjs`, macOS
+  `native/LingerSkydive.app` signed with
+  `packaging/mac/skydive-entitlements.plist`, Windows
+  `native/skydive-helper.exe`) pinned by `skydive-manifest.json` and fetched by
+  `scripts/fetch-skydive-prebuilt.mjs` (local dev override via
+  `LINGER_SKYDIVE_PREBUILT_DIR` / `LINGER_SKYDIVE_BUNDLE_DIR`). Defaults to
+  `enabled: false` in `<userData>/skydive-host-prefs.json` so PR 1 ships safely
+  inert until enabled over `window.lingerDesktop.skydive` (`DesktopIpcModule`,
+  main-frame + Zod guarded), with 15s idle capture/AX hibernation when enabled
+  and hidden. Resolves `lingerHomeDir` dynamically via `() => localServer.home`
+  (re-syncing `<lingerHome>/skydive` storage, Silero VAD discovery, and
+  `fs.watch` on `local-server.changed` / `computer.runtime`), confines sidecar
+  and local-vision state/key file reads to canonical `stateDir` /
+  `lingerHomeDir` / `localmodelsBaseDir` roots via `isPathWithinRoot`, injects
+  read-only BYOK/localmodels/voice provision once over private stdin, prefers
+  bundled standalone Node (`resolveToolsNodePath()` with `ELECTRON_RUN_AS_NODE`
+  stripped, falling back to `ELECTRON_RUN_AS_NODE=1` only when standalone Node
+  is absent), communicates over authenticated UDS / Named Pipe,
+  uses `windowsTreeTermination` on Windows force-stop (and probes
+  `skydive-helper.exe` non-destructively in `packaging/win/installer.nsi`), and
+  excludes `<lingerHome>/skydive/*.sqlite3*` from diagnostics bundles.
+- `src/main/hybrid-cua-coordinator.ts`: `HybridCuaCoordinatorModule` (depends
+  on `ComputerDaemon` and `Skydive`). Negotiates Skydive Host IPC v2 via
+  `host.client_hello` (`oob_control_v1`, `client_hello_v1`, `global_brake_v1`,
+  `foreground_lease_barrier_v1`, `background_state_v1`, plus dynamic
+  `delegate_background_v1` whenever a delegation handler is registered),
+  coordinates the pre-HID `event.request_foreground_lease` ->
+  `host.resolve_foreground_lease` barrier (fail-closed outside `drive`,
+  single-TTL bounded when `drive+idle`, exact-holder daemon release on
+  rollback/revocation, and immediate `delegated_cua_handoff` lease release when
+  a valid Skydive `event.delegate_background_task` (`parseDelegationRequest` +
+  `handoffDepth <= MAX_HANDOFF_DEPTH`) arrives for `tier: "cua"` or
+  `handoffReason: "stuck_fallback"` while Skydive is no longer in active
+  `drive+working`) and active `drive` lease heartbeats, handles
+  bidirectional Global Brake (`event.global_brake`, `triggerDesktopGlobalBrake()`
+  with `origin: "desktop_brake"` echo suppression, and external brake handlers),
+  syncs merged `computerUseApps + activeBrowserOps` and contributed background
+  task state via `host.update_background_state`, and registers a platform-aware
+  fallback brake shortcut (`Command+Shift+Escape` on macOS,
+  `Control+Alt+Shift+Escape` on Windows/Linux) whenever background tasks run
+  while Skydive is idle or legacy v1.
+- `src/main/hybrid-teamhub-bridge.ts`, `src/main/hybrid-room-session.ts`,
+  `src/main/hybrid-teamhub-sse.ts`, `src/main/hybrid-delegation-protocol.ts`,
+  `src/main/hybrid-decision-approval.ts`: `HybridTeamHubBridgeModule`
+  (depends on `ComputerDaemon`, `Skydive`, and `HybridCuaCoordinator`). Bridges
+  Skydive forward background delegation (`event.delegate_background_task` ->
+  `host.resolve_delegation`) to TeamHub's hidden internal `"skydive"` Channel
+  Room using the shared authenticated `IMessageTeamHubClient`
+  (`src/main/imessage-teamhub.ts`, extended with `getMessage`,
+  `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`, `cancelRoomRun`,
+  and `decide`).
+  `hybrid-delegation-protocol.ts` validates `handoffId` tokens
+  directly against `HANDOFF_ID_RE` (rejecting >128-char, BiDi, zero-width, BOM,
+  and lone-surrogate values without silent truncation/rewriting),
+  single-line-sanitizes `goal` and metadata (stripping control/BiDi/unpaired-surrogate
+  chars without splitting UTF-16 surrogate pairs), gates optional
+  `stuckSignal`, `completedReceipts` (capped at 32 while preserving irreversible
+  entries, single-line `<= 200` chars), and `sideEffectWarning` strictly on
+  `handoffReason === "stuck_fallback"`, keeps strict silent/isolated framing for
+  `explicit_background` (`[Skydive Background Handoff ...]`), and formats
+  foreground-yielded takeover framing (`[Skydive Stuck-Fallback Handoff ...]`,
+  attaching to already-open live application/browser windows via `ui.app(...)`
+  using `Target`, allowing `ui.humanPage(homeURL)` with an explicit URL only
+  when opening a fresh signed-in zero-CDP window with no live form state, and
+  rendering `Completed Steps (DO NOT REPLAY ALREADY COMPLETED ACTIONS)` +
+  `Side-Effect Warning`) for `stuck_fallback`.
+  `HybridRoomSession` (`src/main/hybrid-room-session.ts`) owns `(tenantId,
+  actorId)` room binding via live `me()` verification, single-flight idle cursor
+  refresh with 404 recovery, and serialized 3-way Global Brake run cancellation;
+  `HybridTeamHubSseWatcher` (`src/main/hybrid-teamhub-sse.ts`) watches
+  full-replay room SSE events (`events(roomId, roomSeq)`, exact terminal
+  run↔handoff ownership via `listRoomRuntimePresentationRuns`, ignoring
+  non-blocking `search_key` tip / `profile_setup_*` cards, settling non-waking
+  `room_creation` denials cleanly, and emitting completion notes even for
+  card-only runs) to push `session.inject_background_note`; and
+  `HybridDecisionPromptQueue` + `presentNativeDecisionDialog`
+  (`src/main/hybrid-decision-approval.ts`) surface structured action payload
+  summaries (`connector_write` recipients/subject/body/fields/input,
+  `runtime_permission` tool/command/URL/script/app, `agent_change` diffs,
+  `web_site_auth` URL, `room_creation` description, `question` radio options or
+  skip-submit, and non-dead-end setup declines) and submit `POST
+  /v0/decisions/:decisionId` (resetting the session only on `401`, never on
+  `403 CARD_FORBIDDEN`).
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
@@ -1211,21 +1297,28 @@ Gateway and runs Agents. The daemon exits with the app.
   credential in `LINGER_COMPUTER_TOKEN` (`gateway.token_env`). The config's
   `desktop` section puts the daemon in Desktop mode: no self-update, it exits
   when its stdin closes, and it reports `{"type":"status",...}` lines on
-  stdout (`gateway_state`, `active_operations`, `active_model_invokes`, and
-  optional `computer_use_apps` listing active per-app Computer Use sessions).
+  stdout (`gateway_state`, `active_operations`, `active_model_invokes`,
+  `active_browser_ops`, and optional `computer_use_apps` listing active per-app
+  Computer Use sessions).
   `active_operations` drives the tray busy state, quit confirmation, idle
   restarts, updater waiting and the SPA status (`runtime.activity`);
-  `computer_use_apps` drives the tray purple Computer Use indicator and
-  per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
-  write `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
+  `computer_use_apps` and `active_browser_ops` (emitting
+  `computer_use.browser_changed`) drive the tray purple Computer Use indicator
+  and per-app "Stop Using <App>" / "Stop All Computer Use" menu actions, which
+  route through `HybridCuaCoordinatorModule.triggerDesktopGlobalBrake()` (or
+  fall back to `stopAllComputerUse()`) and write
+  `{"type":"computer_use.stop_app","bundle_id":"...","pid":...}` and
   `{"type":"computer_use.stop_all"}` to the daemon's stdin;
-  `desktop.foreground_lease` (`action: "acquire" | "renew" | "release" | "release_all"`,
+  `desktop.foreground_lease` (`id`, `action: "acquire" | "renew" | "release" | "release_all"`,
   `holder_id`, `owner_kind`, `mode: "drive"`, `ttl_ms`, `defer_local_unified_memory`)
   coordinates an external TTL-bounded foreground physical desktop lease in FIFO
-  order (auto-released on stdin EOF), and the daemon reports active leases in
+  order (auto-released on stdin EOF, with synchronous
+  `desktop.foreground_lease_result` ACKs awaited by
+  `acquireForegroundLeaseAsync()`), and the daemon reports active leases in
   `status.foreground_lease`, surfaced by `ComputerDaemonModule.foregroundLease()`,
-  `acquireForegroundLease()`, `releaseForegroundLease()`, and the
-  `foreground_lease.changed` bus event (cleared on exit/terminate);
+  `acquireForegroundLease()`, `acquireForegroundLeaseAsync()`,
+  `releaseForegroundLease()`, and the `foreground_lease.changed` bus event
+  (cleared on exit/terminate);
   `active_model_invokes` (omitted by older daemons, treated as `0`) emits
   `runtime.model_activity` for `PowerGuard` only, so background model calls
   (Memory, Wiki) hold `prevent-app-suspension` while running and through a

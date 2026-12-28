@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,8 +34,21 @@ type desktopStatus struct {
 	GatewayState       string                                      `json:"gateway_state"`
 	ActiveOperations   int                                         `json:"active_operations"`
 	ActiveModelInvokes int                                         `json:"active_model_invokes"`
+	ActiveBrowserOps   int                                         `json:"active_browser_ops,omitempty"`
 	ComputerUseApps    []localtools.ComputerUseApp                 `json:"computer_use_apps,omitempty"`
 	ForegroundLease    *localtools.ExternalForegroundLeaseSnapshot `json:"foreground_lease,omitempty"`
+}
+
+type desktopBrowserUseSource interface {
+	ActiveBrowserUseCount() int
+}
+
+type desktopForegroundLeaseResponse struct {
+	Type            string                                      `json:"type"`
+	ID              string                                      `json:"id"`
+	OK              bool                                        `json:"ok"`
+	ForegroundLease *localtools.ExternalForegroundLeaseSnapshot `json:"foreground_lease,omitempty"`
+	Error           string                                      `json:"error,omitempty"`
 }
 
 type desktopStatusSource interface {
@@ -113,7 +127,7 @@ type desktopChannel struct {
 	pending                     map[string]chan desktopLine
 	onStopComputerUseApp        func(bundleID string, pid int)
 	onStopAllComputerUse        func()
-	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest)
+	onForegroundLease           func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error)
 	onForegroundLeaseReleaseAll func()
 	onApplyUnifiedLocalmodels   func(ctx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult
 	onPrepareShutdown           func(stopManagedServices bool)
@@ -212,11 +226,34 @@ func (c *desktopChannel) receive(line desktopLine) {
 			TTLMS:                   line.TTLMS,
 			DeferLocalUnifiedMemory: line.DeferLocalUnifiedMemory,
 		}
+		reqID := strings.TrimSpace(line.ID)
 		c.mu.Unlock()
 		// Execute synchronously on the stdin reader goroutine so acquire/release
 		// messages and EOF auto-release preserve strict FIFO ordering.
 		if cb != nil {
-			cb(req)
+			snap, err := cb(req)
+			if reqID != "" {
+				resp := desktopForegroundLeaseResponse{
+					Type: "desktop.foreground_lease_result",
+					ID:   reqID,
+					OK:   err == nil,
+				}
+				if snap.Active {
+					copySnap := snap
+					resp.ForegroundLease = &copySnap
+				}
+				if err != nil {
+					resp.Error = err.Error()
+				}
+				_ = c.encode(resp)
+			}
+		} else if reqID != "" {
+			_ = c.encode(desktopForegroundLeaseResponse{
+				Type:  "desktop.foreground_lease_result",
+				ID:    reqID,
+				OK:    false,
+				Error: "foreground lease handler unavailable",
+			})
 		}
 	case "localmodels.apply_unified":
 		cb := c.onApplyUnifiedLocalmodels
@@ -343,6 +380,9 @@ func reportDesktopStatus(ctx context.Context, encode func(any) error, source des
 			ActiveModelInvokes: source.ActiveModelInvokeCount(),
 			ComputerUseApps:    source.ActiveComputerUseApps(),
 		}
+		if browserSource, ok := source.(desktopBrowserUseSource); ok {
+			current.ActiveBrowserOps = browserSource.ActiveBrowserUseCount()
+		}
 		if leaseSource, ok := source.(desktopForegroundLeaseSource); ok {
 			if lease := leaseSource.ExternalForegroundLeaseStatus(); lease.Active {
 				copyLease := lease
@@ -386,7 +426,7 @@ func cloneComputerUseApps(apps []localtools.ComputerUseApp) []localtools.Compute
 }
 
 func desktopStatusEqual(a, b desktopStatus) bool {
-	if a.Type != b.Type || a.GatewayState != b.GatewayState || a.ActiveOperations != b.ActiveOperations || a.ActiveModelInvokes != b.ActiveModelInvokes {
+	if a.Type != b.Type || a.GatewayState != b.GatewayState || a.ActiveOperations != b.ActiveOperations || a.ActiveModelInvokes != b.ActiveModelInvokes || a.ActiveBrowserOps != b.ActiveBrowserOps {
 		return false
 	}
 	if len(a.ComputerUseApps) != len(b.ComputerUseApps) {

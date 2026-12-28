@@ -318,7 +318,8 @@ LEFT JOIN LATERAL (
     ORDER BY att.ord
     LIMIT 1
 ) first_att ON true
-WHERE e.event_id = $1 AND e.event_type = 'message.created' AND r.deleted_at IS NULL;
+WHERE e.event_id = $1 AND e.event_type = 'message.created' AND r.deleted_at IS NULL
+  AND coalesce(r.channel_kind,'')<>'skydive';
 
 -- name: EnqueueMobileMilestonePush :exec
 -- Enqueues a mobile.milestone_push River job in the caller's transaction only

@@ -24,6 +24,7 @@ import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
 import { EnrollmentError, type EnrollmentModule } from "./enrollment.js";
 import { DESKTOP_FLAVOR } from "./flavor.js";
+import type { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
@@ -392,17 +393,25 @@ export class TrayModule implements Module {
             .stopComputerUseApp(app);
         break;
       case "stop-all-computer-use": {
-        ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
-        const skydive = this.#optional<SkydiveHostSupervisorModule>("Skydive");
-        if (skydive) {
-          void skydive
-            .stopSession()
-            .then(() => skydive.hide())
-            .catch((error: unknown) =>
-              ctx.log.warn("tray.skydive_stop_failed", {
-                error: String(error),
-              }),
-            );
+        const coordinator = this.#optional<HybridCuaCoordinatorModule>(
+          "HybridCuaCoordinator",
+        );
+        if (coordinator) {
+          void coordinator.triggerDesktopGlobalBrake();
+        } else {
+          ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
+          const skydive =
+            this.#optional<SkydiveHostSupervisorModule>("Skydive");
+          if (skydive) {
+            void skydive
+              .stopSession()
+              .then(() => skydive.hide())
+              .catch((error: unknown) =>
+                ctx.log.warn("tray.skydive_stop_failed", {
+                  error: String(error),
+                }),
+              );
+          }
         }
         break;
       }

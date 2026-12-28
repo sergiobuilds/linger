@@ -15,6 +15,7 @@ func TestChannelRoomDisplayName(t *testing.T) {
 		want    string
 	}{
 		{"imessage", "iMessage"},
+		{"skydive", "Skydive Background"},
 		{"plugin.sample.chat", "sample / chat"},
 	}
 	for _, tc := range cases {

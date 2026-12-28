@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import type { Language } from "../i18n/language.js";
 import type {
   IMessageStatus,
+  SkydiveModelRequiredEvent,
   SkydiveStatus,
   UpdateChannel,
 } from "../shared/api.js";
@@ -34,6 +35,7 @@ export interface BusEvents {
   // The local server's installer reported new runtime or localmodels paths.
   "computer.runtime": [];
   "computer_use.changed": [apps: readonly ComputerUseApp[]];
+  "computer_use.browser_changed": [activeCount: number];
   "foreground_lease.changed": [
     lease: ExternalForegroundLeaseStatus | undefined,
   ];
@@ -47,6 +49,7 @@ export interface BusEvents {
 
   "imessage.changed": [status: IMessageStatus];
   "skydive.changed": [status: SkydiveStatus];
+  "skydive.model_required": [event: SkydiveModelRequiredEvent];
   "local-server.changed": [];
   // Forget the installation the window used and set this computer up again.
   "local-server.reset": [];

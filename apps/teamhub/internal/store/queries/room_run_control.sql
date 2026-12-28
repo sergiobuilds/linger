@@ -48,9 +48,11 @@ WHERE context.context_kind='meta'
   AND NOT agent_local_run_replied(run.run_id)
   AND status_room.deleted_at IS NULL
   AND status_room.deletion_started_at IS NULL
+  AND coalesce(status_room.channel_kind,'')<>'skydive'
   AND room_actor_participating(status_room.id,caller.id)
   AND room.deleted_at IS NULL
   AND room.deletion_started_at IS NULL
+  AND coalesce(room.channel_kind,'')<>'skydive'
   AND room_actor_participating(room.id,caller.id)
 UNION
 SELECT room.id
@@ -113,9 +115,11 @@ WHERE item.tenant_id=sqlc.arg(tenant_id)::text
   )
   AND task_room.deleted_at IS NULL
   AND task_room.deletion_started_at IS NULL
+  AND coalesce(task_room.channel_kind,'')<>'skydive'
   AND room_actor_participating(task_room.id,caller.id)
   AND room.deleted_at IS NULL
   AND room.deletion_started_at IS NULL
+  AND coalesce(room.channel_kind,'')<>'skydive'
   AND room_actor_participating(room.id,caller.id)
 ORDER BY id;
 
@@ -134,8 +138,10 @@ FROM (
     WHERE run.created_at > clock_timestamp() - interval '7 days'
       AND run.tenant_id=sqlc.arg(tenant_id)::text
       AND status_room.deleted_at IS NULL AND status_room.deletion_started_at IS NULL
+      AND coalesce(status_room.channel_kind,'')<>'skydive'
       AND room_actor_participating(status_room.id,caller.id)
       AND room.deleted_at IS NULL AND room.deletion_started_at IS NULL
+      AND coalesce(room.channel_kind,'')<>'skydive'
       AND room_actor_participating(room.id,caller.id)
     ORDER BY room.id, run.created_at DESC, run.run_id DESC
 ) latest

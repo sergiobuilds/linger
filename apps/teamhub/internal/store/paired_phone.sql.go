@@ -442,6 +442,7 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) first_att ON true
 WHERE e.event_id = $1 AND e.event_type = 'message.created' AND r.deleted_at IS NULL
+  AND coalesce(r.channel_kind,'')<>'skydive'
 `
 
 type GetMobilePushMessageRow struct {

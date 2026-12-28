@@ -11,6 +11,8 @@ export type TeamHubDecisionRequest = Schemas["DecisionRequest"];
 export type TeamHubMessageCreated = Schemas["MessageSnapshotPayload"];
 export type TeamHubCardChanged = Schemas["CardChangedPayload"];
 export type TeamHubRoomChannel = Schemas["RoomChannel"];
+export type TeamHubRoomRunStatuses = Schemas["RoomRunStatusList"];
+export type TeamHubRoomRunCancelResult = Schemas["RoomRunCancelResult"];
 
 // `status` 0: no response (network, timeout).
 export type TeamHubResult<T> =
@@ -36,6 +38,7 @@ export interface AttachmentUploadInput {
 export interface PostMessageOptions {
   readonly attachmentUploadIds?: readonly string[];
   readonly contextMessageIds?: readonly string[];
+  readonly signal?: AbortSignal;
 }
 
 export interface SseEvent {
@@ -85,6 +88,50 @@ export interface IMessageTeamHub {
   ): Promise<TeamHubResult<void>>;
   // Yields until the stream ends; throws TeamHubStreamError when it cannot
   // open.
+  events(
+    roomId: string,
+    roomSeq: number,
+    signal: AbortSignal,
+  ): AsyncIterable<SseEvent>;
+}
+
+// TeamHub operations required by the Skydive/TeamHub background delegation bridge.
+export interface HybridTeamHub {
+  me(): Promise<TeamHubResult<{ actorId: string; tenantId: string }>>;
+  openChannelRoom(
+    channel: TeamHubRoomChannel,
+    tenantId?: string,
+  ): Promise<TeamHubResult<{ roomId: string }>>;
+  latestRoomSeq(roomId: string): Promise<TeamHubResult<number>>;
+  postMessage(
+    roomId: string,
+    idempotencyKey: string,
+    text: string,
+    options?: PostMessageOptions,
+  ): Promise<TeamHubResult<void | { readonly messageId?: string }>>;
+  getMessage(
+    roomId: string,
+    messageId: string,
+  ): Promise<TeamHubResult<TeamHubMessage>>;
+  listRoomRunStatuses(
+    roomId: string,
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>>;
+  listRoomRuntimePresentationRuns(
+    roomId: string,
+    options?: {
+      readonly messageIds?: readonly string[];
+      readonly runId?: string;
+    },
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>>;
+  cancelRoomRun(
+    roomId: string,
+    runId: string,
+    requestId: string,
+  ): Promise<TeamHubResult<TeamHubRoomRunCancelResult>>;
+  decide(
+    decisionId: string,
+    body: TeamHubDecisionRequest,
+  ): Promise<TeamHubResult<void>>;
   events(
     roomId: string,
     roomSeq: number,
@@ -184,7 +231,7 @@ export function filenameFromDisposition(
   return raw || undefined;
 }
 
-export class IMessageTeamHubClient implements IMessageTeamHub {
+export class IMessageTeamHubClient implements IMessageTeamHub, HybridTeamHub {
   readonly #options: IMessageTeamHubOptions;
 
   constructor(options: IMessageTeamHubOptions) {
@@ -287,6 +334,7 @@ export class IMessageTeamHubClient implements IMessageTeamHub {
           "content-type": "application/json",
           "idempotency-key": idempotencyKey,
         },
+        ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
     if (!response.ok) return response;
@@ -310,6 +358,71 @@ export class IMessageTeamHubClient implements IMessageTeamHub {
       `/v0/rooms/${encodeURIComponent(roomId)}/messages?limit=${encodeURIComponent(String(limit))}`,
     );
     return result.ok ? { ok: true, value: result.value.items } : result;
+  }
+
+  async getMessage(
+    roomId: string,
+    messageId: string,
+  ): Promise<TeamHubResult<TeamHubMessage>> {
+    return await this.#json<TeamHubMessage>(
+      `/v0/rooms/${encodeURIComponent(roomId)}/messages/${encodeURIComponent(messageId)}`,
+    );
+  }
+
+  async listRoomRunStatuses(
+    roomId: string,
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
+    return await this.#json<TeamHubRoomRunStatuses>(
+      `/v0/rooms/${encodeURIComponent(roomId)}/run-statuses`,
+    );
+  }
+
+  async listRoomRuntimePresentationRuns(
+    roomId: string,
+    options?: {
+      readonly messageIds?: readonly string[];
+      readonly runId?: string;
+    },
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
+    const params = new URLSearchParams();
+    if (options?.runId) {
+      params.set("run_id", options.runId);
+    }
+    if (options?.messageIds) {
+      for (const messageId of options.messageIds) {
+        if (messageId) params.append("message_id", messageId);
+      }
+    }
+    const qs = params.toString();
+    return await this.#json<TeamHubRoomRunStatuses>(
+      `/v0/rooms/${encodeURIComponent(roomId)}/runtime-presentation-runs${qs ? `?${qs}` : ""}`,
+    );
+  }
+
+  async cancelRoomRun(
+    roomId: string,
+    runId: string,
+    requestId: string,
+  ): Promise<TeamHubResult<TeamHubRoomRunCancelResult>> {
+    const body: Schemas["RoomRunCancelRequest"] = {
+      request_id: requestId,
+    };
+    const response = await this.#call(
+      `/v0/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}/cancel`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json" },
+      },
+    );
+    if (!response.ok) return response;
+    try {
+      const result =
+        (await response.value.json()) as TeamHubRoomRunCancelResult;
+      return { ok: true, value: result };
+    } catch {
+      return { ok: false, status: 0 };
+    }
   }
 
   async uploadAttachment(
@@ -500,6 +613,7 @@ export class IMessageTeamHubClient implements IMessageTeamHub {
       body?: string | FormData;
       headers?: Record<string, string>;
       accept?: string;
+      signal?: AbortSignal;
     },
   ): Promise<TeamHubResult<Response>> {
     const serverUrl = this.#options.serverUrl();
@@ -507,6 +621,12 @@ export class IMessageTeamHubClient implements IMessageTeamHub {
       ? await this.#options.cookie(serverUrl)
       : undefined;
     if (!serverUrl || !cookie) return { ok: false, status: 401 };
+    const timeoutSignal = AbortSignal.timeout(
+      this.#options.requestTimeoutMs ?? 30_000,
+    );
+    const requestSignal = init.signal
+      ? AbortSignal.any([timeoutSignal, init.signal])
+      : timeoutSignal;
     let response: Response;
     try {
       response = await (this.#options.fetch ?? fetch)(
@@ -519,7 +639,7 @@ export class IMessageTeamHubClient implements IMessageTeamHub {
             ...init.headers,
           },
           redirect: "error",
-          signal: AbortSignal.timeout(this.#options.requestTimeoutMs ?? 30_000),
+          signal: requestSignal,
           ...(init.body === undefined ? {} : { body: init.body }),
         },
       );

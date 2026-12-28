@@ -343,6 +343,12 @@ const authority = (agentType: AgentType, roomKind: MetaRoomKind): string => {
 
 export function channelGuidance(channel: MetaRoomChannel) {
   if (channel === "imessage") return { label: "iMessage" };
+  if (channel === "skydive") {
+    return {
+      label: "Skydive Background",
+      note: "Tasks delegated from the Skydive foreground assistant. For messages starting with `[Skydive Background Handoff ...]`, work silently in the background without stealing foreground mouse/keyboard focus; use the isolated headless/Agent browser (`ui.page(...)`) for web tasks and never hijack the user's everyday Chrome window. For messages starting with `[Skydive Stuck-Fallback Handoff ...]`, Skydive has already exited to idle and yielded the foreground after hitting a snag: follow the packet's Execution Constraints — attach to the already-open target application or browser window via `ui.app(...)` using `Target` (locating the live window via `list_windows` without launching a new window or reloading the tab) to preserve existing login sessions and unsaved form state, or use `ui.humanPage(homeURL)` with an explicit URL only when opening a fresh signed-in zero-CDP window is needed with no live form state; observe live state first and never replay completed or irreversible steps listed in the handoff receipts. Never bypass CAPTCHAs or human verification (stop and ask the user if one appears), do not re-delegate back to Skydive, and reply concisely in plain text when finished.",
+    };
+  }
   const plugin =
     typeof channel === "string"
       ? serverPlugins.find((p) => p.manifest.id === channel)?.manifest

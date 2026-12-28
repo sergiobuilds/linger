@@ -127,6 +127,18 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if op.manager != nil {
+		if op.live {
+			if op.manager.recordBrowserUseStart(op) {
+				defer op.manager.recordBrowserUseEnd(op)
+			}
+		} else {
+			op.manager.recordBrowserUseOperation(op)
+		}
+	}
 	if chrome != nil && op.browser != nil && (op.browser.closed() || op.browser.isRelayClosed()) {
 		if err := op.dropBrowserSession(); err != nil {
 			return nil, err

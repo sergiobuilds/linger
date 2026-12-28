@@ -20,6 +20,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -120,10 +121,11 @@ export async function fetchSkydivePrebuilt(options = {}) {
   const target = options.target ?? `${process.platform}-${process.arch}`;
   const destDir =
     options.destDir ?? path.join(DESKTOP, "dist", "skydive", target);
-  const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
+  const manifestPath = options.manifestPath ?? MANIFEST_PATH;
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const targetEntry = manifest.targets?.[target];
   if (!targetEntry) {
-    throw new Error(`Target "${target}" not listed in ${MANIFEST_PATH}`);
+    throw new Error(`Target "${target}" not listed in ${manifestPath}`);
   }
 
   const localDir =
@@ -195,11 +197,12 @@ export async function fetchSkydivePrebuilt(options = {}) {
   }
   const allowedPrefix = "/simplexai-labs/linger-skydive/releases/download/";
   if (
-    parsedUrl.origin !== "https://github.com" ||
+    parsedUrl.protocol !== "https:" ||
     parsedUrl.username !== "" ||
     parsedUrl.password !== "" ||
     parsedUrl.search !== "" ||
     parsedUrl.hash !== "" ||
+    parsedUrl.hostname !== "github.com" ||
     !parsedUrl.pathname.startsWith(allowedPrefix)
   ) {
     throw new Error(
@@ -227,14 +230,16 @@ export async function fetchSkydivePrebuilt(options = {}) {
       );
     }
     const bytes = new Uint8Array(await res.arrayBuffer());
-    writeFileSync(archivePath, bytes);
-    const actualSha = sha256File(archivePath);
+    const partPath = `${archivePath}.${process.pid}.part`;
+    writeFileSync(partPath, bytes);
+    const actualSha = sha256File(partPath);
     if (actualSha !== targetEntry.sha256) {
-      rmSync(archivePath, { force: true });
+      rmSync(partPath, { force: true });
       throw new Error(
         `Downloaded archive SHA-256 mismatch for ${target}: expected ${targetEntry.sha256}, got ${actualSha}`,
       );
     }
+    renameSync(partPath, archivePath);
   }
 
   extractArchive(archivePath, destDir, target);

@@ -22,6 +22,8 @@ func ChannelRoomDisplayName(channel httpapi.RoomChannel) (string, bool) {
 	switch channel {
 	case "imessage":
 		return "iMessage", true
+	case "skydive":
+		return "Skydive Background", true
 	default:
 		if IsPluginChannel(channel) {
 			parts := strings.Split(channel, ".")
@@ -35,7 +37,7 @@ func ChannelRoomDisplayName(channel httpapi.RoomChannel) (string, bool) {
 // active Another Me for the given external channel, creating it on first use.
 func (s *Service) OpenAnotherMeChannel(ctx context.Context, accountID, tenantID string, channel httpapi.RoomChannel, label string) (DirectRoom, error) {
 	displayName, ok := ChannelRoomDisplayName(channel)
-	if label = strings.TrimSpace(label); channel != "imessage" && label != "" && len(label) <= 120 {
+	if label = strings.TrimSpace(label); channel != "imessage" && channel != "skydive" && label != "" && len(label) <= 120 {
 		displayName, ok = label, true
 	}
 	if !ok {

@@ -65,6 +65,9 @@ import {
   forbiddenFlavorHomeDirNames,
 } from "./flavor.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
+import { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
+import { presentNativeDecisionDialog } from "./hybrid-decision-approval.js";
+import { HybridTeamHubBridgeModule } from "./hybrid-teamhub-bridge.js";
 import { IMessageModule } from "./imessage.js";
 import { IMessageChannel } from "./imessage-channel.js";
 import { IMessageStateStore } from "./imessage-state.js";
@@ -402,6 +405,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const bundleStoreRef: { current?: BundleStoreModule } = {};
   const bundleUpdaterRef: { current?: BundleUpdaterModule } = {};
   const releaseOrchestratorRef: { current?: ReleaseOrchestratorModule } = {};
+  const desktopIpcRef: { current?: DesktopIpcModule } = {};
   const shellVersion =
     (!app.isPackaged && process.env.LINGER_SHELL_VERSION) || VERSION;
   const isLocalServerMode = async (): Promise<boolean> =>
@@ -833,14 +837,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     !app.isPackaged && process.env.LINGER_HEALTH_GATE_INTERVAL_MS
       ? Number(process.env.LINGER_HEALTH_GATE_INTERVAL_MS)
       : undefined;
+  let skydiveModelDialogOpen = false;
   const skydiveSupervisor = new SkydiveHostSupervisorModule({
     userData,
-    lingerHomeDir: activeLocalHome,
+    lingerHomeDir: () => localServer.home,
     localmodelsStateDir: () =>
       computerDaemon.localmodelsStateDirectory() ??
       path.join(localServer.home, "runtime", "localmodels", "state"),
     localmodelsBaseDir: () => computerDaemon.localmodelsBaseDirectory(),
-    resolveStoreBundleDir: () => bundleStore.activeSkydiveBundleDir(),
     isPackaged: app.isPackaged,
     resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
     mainDir: here,
@@ -848,6 +852,70 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     relaunchHost: () => {
       lifecycle.requestRestart();
     },
+    onModelNotConfigured: async (info) => {
+      const focusMacApp = (): void => {
+        if (
+          process.platform === "darwin" &&
+          process.env.LINGER_NO_FOCUS !== "1"
+        ) {
+          app.focus({ steal: true });
+        }
+      };
+      if (desktopIpcRef.current?.hasSkydiveModelRequiredListener()) {
+        windows.show();
+        focusMacApp();
+        return;
+      }
+      if (skydiveModelDialogOpen) {
+        focusMacApp();
+        return;
+      }
+      skydiveModelDialogOpen = true;
+      try {
+        focusMacApp();
+        const { response } = await dialog.showMessageBox({
+          type: "info",
+          title: DESKTOP_FLAVOR.displayName,
+          message: language.t(
+            info.localVisionInstalled
+              ? dialogMessages.skydiveModelRequiredLocalTitle
+              : dialogMessages.skydiveModelRequiredTitle,
+          ),
+          detail: language.t(
+            info.localVisionInstalled
+              ? dialogMessages.skydiveModelRequiredLocalDetail
+              : dialogMessages.skydiveModelRequiredDetail,
+          ),
+          buttons: [
+            language.t(dialogMessages.skydiveOpenLinger),
+            language.t(dialogMessages.cancel),
+          ],
+          defaultId: 0,
+          cancelId: 1,
+          noLink: true,
+        });
+        if (response === 0) {
+          setup.showApp();
+          focusMacApp();
+        }
+      } finally {
+        skydiveModelDialogOpen = false;
+      }
+    },
+  });
+
+  const hybridCuaCoordinator = new HybridCuaCoordinatorModule();
+  const hybridTeamHubBridge = new HybridTeamHubBridgeModule({
+    teamhub: new IMessageTeamHubClient({
+      serverUrl: () => config.get().serverUrl,
+      tenantId: () => config.get().tenantId,
+      cookie: webSessionCookie,
+      fetch: outboundFetch,
+    }),
+    promptDecision: (prompt) =>
+      presentNativeDecisionDialog(prompt, language.t, (options) =>
+        dialog.showMessageBox(options),
+      ),
   });
 
   const releaseOrchestrator = new ReleaseOrchestratorModule({
@@ -1262,6 +1330,70 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     .recover()
     .catch(() => log.warn("local_plugin.recovery_failed", {}));
 
+  const desktopIpc = new DesktopIpcModule({
+    defaultDisplayName,
+    shellVersion,
+    isLocalMode: isLocalServerMode,
+    ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
+    driverUpdater,
+    piPrewarmer,
+    localModelsStorage: new LocalModelsStorage({
+      resolveBaseDir: () => computerDaemon.localmodelsBaseDirectory(),
+      openPath: (directoryPath) => shell.openPath(directoryPath),
+      openWithXdg,
+      showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+    }),
+    artifactFiles: new ArtifactFiles({
+      cacheRoot: path.join(userData, "artifact-files"),
+      downloadsDir: app.getPath("downloads"),
+      resolveServerUrl: () => config.get().serverUrl,
+      fetchFile: (url, signal, init) =>
+        (windows.webContents()?.session ?? session.defaultSession).fetch(url, {
+          credentials: "include",
+          ...(init?.method ? { method: init.method } : {}),
+          signal,
+        }),
+      openPath: (filePath) => shell.openPath(filePath),
+      openExternal,
+      openWithXdg,
+      showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
+    }),
+    artifactFolders: new ArtifactFolders({
+      cacheRoot: path.join(userData, "artifact-folders"),
+      downloadsDir: app.getPath("downloads"),
+      resolveServerUrl: () => config.get().serverUrl,
+      fetchArchive: (url, signal) =>
+        (windows.webContents()?.session ?? session.defaultSession).fetch(url, {
+          credentials: "include",
+          signal,
+        }),
+      openPath: (directoryPath) => shell.openPath(directoryPath),
+      openWithXdg,
+      showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
+    }),
+    localPluginImporter,
+    marketplace,
+    changelog: new ChangelogClient({
+      cacheFile: path.join(userData, "changelog-cache.json"),
+      bundled:
+        typeof __BUNDLED_CHANGELOG__ !== "undefined"
+          ? __BUNDLED_CHANGELOG__
+          : null,
+      fetch: outboundFetch,
+      log,
+    }),
+    setupTelemetry: new SetupTelemetryController({
+      config,
+      currentVersion: activeAppVersion,
+      currentChannel: activeReleaseChannel,
+      fetch: outboundFetch,
+      log,
+    }),
+    imessage: imessage !== undefined,
+    skydive: true,
+  });
+  desktopIpcRef.current = desktopIpc;
+
   const modules: Module[] = [
     {
       name: "Config",
@@ -1322,73 +1454,11 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     setup,
     updater,
     skydiveSupervisor,
+    hybridCuaCoordinator,
+    hybridTeamHubBridge,
     tray,
     ...(imessage ? [imessage] : []),
-    new DesktopIpcModule({
-      defaultDisplayName,
-      shellVersion,
-      isLocalMode: isLocalServerMode,
-      ...(desktopPermissions ? { permissions: desktopPermissions } : {}),
-      driverUpdater,
-      piPrewarmer,
-      localModelsStorage: new LocalModelsStorage({
-        resolveBaseDir: () => computerDaemon.localmodelsBaseDirectory(),
-        openPath: (directoryPath) => shell.openPath(directoryPath),
-        openWithXdg,
-        showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
-      }),
-      artifactFiles: new ArtifactFiles({
-        cacheRoot: path.join(userData, "artifact-files"),
-        downloadsDir: app.getPath("downloads"),
-        resolveServerUrl: () => config.get().serverUrl,
-        fetchFile: (url, signal, init) =>
-          (windows.webContents()?.session ?? session.defaultSession).fetch(
-            url,
-            {
-              credentials: "include",
-              ...(init?.method ? { method: init.method } : {}),
-              signal,
-            },
-          ),
-        openPath: (filePath) => shell.openPath(filePath),
-        openExternal,
-        openWithXdg,
-        showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
-      }),
-      artifactFolders: new ArtifactFolders({
-        cacheRoot: path.join(userData, "artifact-folders"),
-        downloadsDir: app.getPath("downloads"),
-        resolveServerUrl: () => config.get().serverUrl,
-        fetchArchive: (url, signal) =>
-          (windows.webContents()?.session ?? session.defaultSession).fetch(
-            url,
-            { credentials: "include", signal },
-          ),
-        openPath: (directoryPath) => shell.openPath(directoryPath),
-        openWithXdg,
-        showItemInFolder: (targetPath) => shell.showItemInFolder(targetPath),
-      }),
-      localPluginImporter,
-      marketplace,
-      changelog: new ChangelogClient({
-        cacheFile: path.join(userData, "changelog-cache.json"),
-        bundled:
-          typeof __BUNDLED_CHANGELOG__ !== "undefined"
-            ? __BUNDLED_CHANGELOG__
-            : null,
-        fetch: outboundFetch,
-        log,
-      }),
-      setupTelemetry: new SetupTelemetryController({
-        config,
-        currentVersion: activeAppVersion,
-        currentChannel: activeReleaseChannel,
-        fetch: outboundFetch,
-        log,
-      }),
-      imessage: imessage !== undefined,
-      skydive: true,
-    }),
+    desktopIpc,
   ];
   const host = new ModuleHost(modules, { config, log, bus });
 

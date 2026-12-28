@@ -144,6 +144,7 @@ type Manager struct {
 	// readLoop to exit.
 	computerUseMu      sync.Mutex
 	computerUseWindows map[*operation]map[uint32]activeComputerUseWindow
+	browserUseOps      map[*operation]int
 	// windowShareMu guards windowShare, the shared macOS ScreenCaptureKit +
 	// floating PiP helper across all active Operations so concurrent CUA tasks
 	// stack in one preview deck. Never hold windowShareMu while calling close().
@@ -1052,6 +1053,9 @@ func (op *operation) close() error {
 			_ = server.server.Close()
 		}
 		op.active.Wait()
+		// Clear browserUseOps only after op.cancel() and op.active.Wait() so a
+		// concurrent nativeBrowserCall cannot re-insert op before cancellation.
+		op.manager.clearBrowserUseOperation(op)
 		op.preview.close()
 		browser := op.browser
 		proxyOwnedByPool := false

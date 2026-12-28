@@ -136,6 +136,7 @@ WHERE r.tenant_id=sqlc.arg(tenant_id)::text
       AND work_room.room_id=r.id
       AND work_room.link_type='work'
   )
+  AND coalesce(r.channel_kind,'')<>'skydive'
   AND (sqlc.arg(cursor)::text = '' OR (r.created_at, r.id) > (
       SELECT created_at, id FROM rooms WHERE id=sqlc.arg(cursor)::text AND tenant_id=sqlc.arg(tenant_id)::text
   ))
