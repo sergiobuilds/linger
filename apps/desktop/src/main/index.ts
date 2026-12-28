@@ -59,6 +59,7 @@ import {
 import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
+import { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
 import { IMessageModule } from "./imessage.js";
 import { IMessageChannel } from "./imessage-channel.js";
 import { IMessageStateStore } from "./imessage-state.js";
@@ -789,6 +790,8 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     },
   });
 
+  const hybridCuaCoordinator = new HybridCuaCoordinatorModule();
+
   const releaseOrchestrator = new ReleaseOrchestratorModule({
     deferStartupRecovery: true,
     isLocalMode: isLocalServerMode,
@@ -1305,6 +1308,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     setup,
     updater,
     skydiveSupervisor,
+    hybridCuaCoordinator,
     tray,
     ...(imessage ? [imessage] : []),
     desktopIpc,

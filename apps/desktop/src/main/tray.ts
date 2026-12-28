@@ -23,6 +23,7 @@ import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
 import { EnrollmentError, type EnrollmentModule } from "./enrollment.js";
+import type { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
@@ -164,6 +165,7 @@ export class TrayModule implements Module {
     this.#unsubscribe.push(
       ctx.bus.on("status.changed", () => this.#refresh()),
       ctx.bus.on("computer_use.changed", () => this.#refresh()),
+      ctx.bus.on("computer_use.browser_changed", () => this.#refresh()),
       ctx.bus.on("power.changed", () => this.#refresh()),
       ctx.bus.on("update.changed", () => this.#refresh()),
       ctx.bus.on("bundle.update_changed", () => this.#refresh()),
@@ -214,6 +216,13 @@ export class TrayModule implements Module {
     ).computerUseApps();
   }
 
+  #activeBrowserOps(): number {
+    const daemon = this.#ctx!.get<ComputerDaemonModule>("ComputerDaemon") as {
+      activeBrowserOps?: () => number;
+    };
+    return daemon.activeBrowserOps?.() ?? 0;
+  }
+
   #badge(): NativeImage {
     this.#computerUseBadge ??= computerUseBadgeIcon();
     return this.#computerUseBadge;
@@ -221,7 +230,8 @@ export class TrayModule implements Module {
 
   #refresh(): void {
     const tone = this.#status().tone;
-    const computerUseActive = this.#computerUseApps().length > 0;
+    const computerUseActive =
+      this.#computerUseApps().length > 0 || this.#activeBrowserOps() > 0;
     const animate =
       tone === "busy" && !computerUseActive && process.platform !== "darwin";
     if (animate && !this.#animation) {
@@ -248,7 +258,8 @@ export class TrayModule implements Module {
 
   #icon(): NativeImage {
     const tone = this.#status().tone;
-    const computerUseActive = this.#computerUseApps().length > 0;
+    const computerUseActive =
+      this.#computerUseApps().length > 0 || this.#activeBrowserOps() > 0;
     const darkMenuBar = nativeTheme.shouldUseDarkColors;
     const frame =
       tone === "busy" && !computerUseActive && process.platform !== "darwin"
@@ -330,6 +341,7 @@ export class TrayModule implements Module {
         closedLid: power.closedLid,
         enrolled: !!this.#ctx!.config.get().computerId,
         computerUseApps: this.#computerUseApps(),
+        activeBrowserOps: this.#activeBrowserOps(),
         update,
         canSendDiagnostics:
           !!this.#ctx!.get<DiagnosticsModule>("Diagnostics").uploadUrl(),
@@ -380,9 +392,17 @@ export class TrayModule implements Module {
             .get<ComputerDaemonModule>("ComputerDaemon")
             .stopComputerUseApp(app);
         break;
-      case "stop-all-computer-use":
-        ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
+      case "stop-all-computer-use": {
+        const coordinator = this.#optional<HybridCuaCoordinatorModule>(
+          "HybridCuaCoordinator",
+        );
+        if (coordinator) {
+          void coordinator.triggerDesktopGlobalBrake();
+        } else {
+          ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
+        }
         break;
+      }
       case "install-update": {
         const updater = ctx.get<UpdaterModule>("Updater");
         const orchestrator = this.#optional<ReleaseOrchestratorModule>(

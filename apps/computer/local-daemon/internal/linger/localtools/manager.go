@@ -144,6 +144,7 @@ type Manager struct {
 	// readLoop to exit.
 	computerUseMu      sync.Mutex
 	computerUseWindows map[*operation]map[uint32]activeComputerUseWindow
+	browserUseOps      map[*operation]int
 	// windowShareMu guards windowShare, the shared macOS ScreenCaptureKit +
 	// floating PiP helper across all active Operations so concurrent CUA tasks
 	// stack in one preview deck. Never hold windowShareMu while calling close().
@@ -907,6 +908,7 @@ func (op *operation) close() error {
 		}
 		op.manager.mu.Unlock()
 		op.manager.clearComputerUseOperation(op)
+		op.manager.clearBrowserUseOperation(op)
 		if op.pauseGate != nil {
 			op.pauseGate.Close()
 		}

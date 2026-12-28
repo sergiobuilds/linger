@@ -330,4 +330,91 @@ describe("TrayModule availability", () => {
       await host.stop("quit");
     }
   });
+
+  it("shows stop-all-computer-use when activeBrowserOps > 0 and routes through HybridCuaCoordinator when registered", async () => {
+    const bus = new EventBus();
+    let browserOps = 1;
+    const stopAllDaemon = vi.fn();
+    const triggerDesktopGlobalBrake = vi.fn(async () => {});
+    const tray = new TrayModule({ quit: vi.fn() });
+    const host = testHost(
+      [
+        {
+          ...stubModule("ComputerDaemon"),
+          computerUseApps: () => [],
+          activeBrowserOps: () => browserOps,
+          stopAllComputerUse: stopAllDaemon,
+        } as never,
+        {
+          ...stubModule("HybridCuaCoordinator"),
+          triggerDesktopGlobalBrake,
+        } as never,
+        {
+          ...stubModule("Status"),
+          current: () => ({ tone: "ready", label: "Ready" }),
+        } as never,
+        {
+          ...stubModule("PowerGuard"),
+          alwaysOn: () => false,
+          closedLid: undefined,
+        } as never,
+        stubModule("WindowManager"),
+        stubModule("Enrollment"),
+        {
+          ...stubModule("SetupWindow"),
+          show: vi.fn(),
+          showApp: vi.fn(),
+        } as never,
+        {
+          ...stubModule("Updater"),
+          state: () => ({ kind: "idle" }),
+        } as never,
+        {
+          ...stubModule("Diagnostics"),
+          uploadUrl: () => undefined,
+        } as never,
+        {
+          ...stubModule("Language"),
+          t: translator("en"),
+        } as never,
+        tray,
+      ],
+      {},
+      bus,
+    );
+    await host.start();
+    try {
+      const mockTray = state.trays.at(-1)!;
+      const latestTemplate = () =>
+        (
+          mockTray.setContextMenu.mock.calls.at(-1)?.[0] as {
+            template: Array<{
+              label?: string;
+              submenu?: Array<{ label?: string; click?: () => void }>;
+            }>;
+          }
+        )?.template ?? [];
+
+      const computerUseSubmenu = latestTemplate().find((item) =>
+        Array.isArray(item.submenu),
+      );
+      expect(computerUseSubmenu).toBeDefined();
+      const stopAllItem = computerUseSubmenu!.submenu!.find((item) =>
+        item.label?.toLowerCase().includes("stop all"),
+      );
+      expect(stopAllItem).toBeDefined();
+      stopAllItem!.click?.();
+      expect(triggerDesktopGlobalBrake).toHaveBeenCalledOnce();
+      expect(stopAllDaemon).not.toHaveBeenCalled();
+
+      // Clearing activeBrowserOps hides the submenu cleanly on computer_use.browser_changed
+      browserOps = 0;
+      bus.emit("computer_use.browser_changed", 0);
+      expect(latestTemplate().some((item) => Array.isArray(item.submenu))).toBe(
+        false,
+      );
+    } finally {
+      await host.stop("quit");
+    }
+  });
 });

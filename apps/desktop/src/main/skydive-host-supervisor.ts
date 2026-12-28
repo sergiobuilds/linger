@@ -57,6 +57,7 @@ import {
   resolveSkydiveProvision,
   type SkydiveHostProvisionPayload,
 } from "./skydive-model-provisioner.js";
+import { resolveToolsNodePath } from "./v2-runtime-helpers.js";
 
 class SkydiveStartupCancelledError extends Error {
   constructor() {
@@ -97,6 +98,16 @@ export class SkydiveHostSupervisorModule implements Module {
   #lifecycleChain: Promise<void> = Promise.resolve();
   #watchersAttached = false;
   readonly #unsubscribe: Array<() => void> = [];
+  readonly #rawStatusListeners = new Set<
+    (snapshot: {
+      readonly running: boolean;
+      readonly childPid: number | undefined;
+      readonly status: HostIpcStatusFromChild | undefined;
+    }) => void
+  >();
+  readonly #hybridEventListeners = new Set<
+    (event: string, data: unknown) => void
+  >();
 
   constructor(options: SkydiveHostSupervisorOptions) {
     this.#options = options;
@@ -396,16 +407,94 @@ export class SkydiveHostSupervisorModule implements Module {
     return this.getStatus();
   }
 
-  async stopSession(): Promise<SkydiveStatus> {
-    if (this.#running) await this.#callStatusRpc("session.stop");
+  async stopSession(options?: {
+    readonly origin?: "skydive" | "desktop_brake";
+    readonly reason?: string;
+  }): Promise<SkydiveStatus> {
+    if (this.#running && this.#ipc.connected) {
+      const params: Record<string, unknown> = {};
+      if (options?.origin) params.origin = options.origin;
+      if (options?.reason) params.reason = options.reason;
+      const res = (await this.#ipc.callRpc("session.stop", params)) as
+        | HostIpcStatusFromChild
+        | undefined;
+      if (res) {
+        this.#lastChildStatus = res;
+        this.#notifyRawStatus();
+      }
+      this.#emitStatusChanged();
+    }
     return this.getStatus();
+  }
+
+  rawChildStatus(): HostIpcStatusFromChild | undefined {
+    return this.#lastChildStatus;
+  }
+
+  childPid(): number | undefined {
+    return this.#child?.pid;
+  }
+
+  isRunning(): boolean {
+    return this.#running && this.#ipc.connected;
+  }
+
+  onRawStatus(
+    listener: (snapshot: {
+      readonly running: boolean;
+      readonly childPid: number | undefined;
+      readonly status: HostIpcStatusFromChild | undefined;
+    }) => void,
+  ): () => void {
+    this.#rawStatusListeners.add(listener);
+    return () => {
+      this.#rawStatusListeners.delete(listener);
+    };
+  }
+
+  onHybridEvent(listener: (event: string, data: unknown) => void): () => void {
+    this.#hybridEventListeners.add(listener);
+    return () => {
+      this.#hybridEventListeners.delete(listener);
+    };
+  }
+
+  async callHybridRpc(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<unknown> {
+    if (!this.#running || !this.#ipc.connected) {
+      throw new Error("Skydive Host IPC is not connected");
+    }
+    return await this.#ipc.callRpc(method, params, timeoutMs);
+  }
+
+  #notifyRawStatus(): void {
+    const payload = {
+      running: this.#running && this.#ipc.connected,
+      childPid: this.#child?.pid,
+      status: this.#lastChildStatus,
+    };
+    for (const listener of this.#rawStatusListeners) {
+      try {
+        listener(payload);
+      } catch (error) {
+        this.#ctx?.log.warn("skydive.thin_host.raw_status_listener_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   async #callStatusRpc(method: string): Promise<void> {
     const res = (await this.#ipc.callRpc(method, {})) as
       | HostIpcStatusFromChild
       | undefined;
-    if (res) this.#lastChildStatus = res;
+    if (res) {
+      this.#lastChildStatus = res;
+      this.#notifyRawStatus();
+    }
     this.#emitStatusChanged();
   }
 
@@ -414,7 +503,10 @@ export class SkydiveHostSupervisorModule implements Module {
       const res = (await this.#ipc.callRpc("session.clear_memory", {})) as
         | HostIpcStatusFromChild
         | undefined;
-      if (res) this.#lastChildStatus = res;
+      if (res) {
+        this.#lastChildStatus = res;
+        this.#notifyRawStatus();
+      }
     } else {
       clearOfflineSkydiveMemory(this.#resolvedStorageDir());
     }
@@ -489,6 +581,7 @@ export class SkydiveHostSupervisorModule implements Module {
         if (res) {
           this.#lastChildStatus = res;
           if (this.#running) {
+            this.#notifyRawStatus();
             this.#emitStatusChanged();
           }
         }
@@ -575,8 +668,17 @@ export class SkydiveHostSupervisorModule implements Module {
       throw new Error(`Missing Skydive runtime bundle: ${paths.runtimeEntry}`);
     }
     const { payload } = this.#resolveProvision();
+    const standaloneNodePath = this.#options.electronExecPath
+      ? undefined
+      : resolveToolsNodePath({
+          home: this.#resolvedLingerHomeDir(),
+          resourcesPath: this.#options.resourcesPath,
+          isPackaged: this.#options.isPackaged,
+          platform: this.#resolvedPlatform(),
+        });
     const child = spawnSkydiveChild({
       paths,
+      ...(standaloneNodePath ? { nodeExecPath: standaloneNodePath } : {}),
       ...(this.#options.electronExecPath
         ? { electronExecPath: this.#options.electronExecPath }
         : {}),
@@ -604,6 +706,7 @@ export class SkydiveHostSupervisorModule implements Module {
           if (wasRunning) {
             this.#restarts.noteHealthyUptime(startedAt);
           }
+          this.#notifyRawStatus();
           this.#emitStatusChanged();
           // Only schedule an automatic restart from onExit if the child had
           // already reached ready; startup crashes are handled by the caller
@@ -656,6 +759,7 @@ export class SkydiveHostSupervisorModule implements Module {
       if (this.#lastChildStatus?.state === "visible") {
         this.#guardVisibleWithoutModel();
       }
+      this.#notifyRawStatus();
       this.#emitStatusChanged();
     } catch (error) {
       if (this.#child === child) {
@@ -716,7 +820,23 @@ export class SkydiveHostSupervisorModule implements Module {
         if (status.state === "visible") {
           this.#guardVisibleWithoutModel();
         }
+        this.#notifyRawStatus();
         this.#emitStatusChanged();
+      },
+      onHybridEvent: (evt, payload) => {
+        for (const listener of this.#hybridEventListeners) {
+          try {
+            listener(evt, payload);
+          } catch (error) {
+            this.#ctx?.log.warn(
+              "skydive.thin_host.hybrid_event_listener_failed",
+              {
+                event: evt,
+                error: error instanceof Error ? error.message : String(error),
+              },
+            );
+          }
+        }
       },
       onRelaunchRequested: () => {
         const relaunchGen = this.#startGeneration;
@@ -796,6 +916,7 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#running = false;
     this.#childStartedAt = 0;
     this.#provisionSync.resetLastPushed();
+    this.#notifyRawStatus();
     await stopSkydiveChild(child, this.#ipc);
   }
 
