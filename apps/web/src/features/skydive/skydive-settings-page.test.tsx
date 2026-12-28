@@ -17,6 +17,7 @@ import { setLanguage } from "@/i18n/language";
 import { defineGlobalProperty } from "@/test/global-properties";
 import { createTestTeamHubRuntime } from "@/test/teamhub-test-runtime";
 
+import { SkydiveLauncherEntry } from "./skydive-launcher-entry";
 import {
   SkydiveSettingsPage,
   type SkydiveDesktopBridge,
@@ -114,14 +115,27 @@ function installDesktopMock(
 ) {
   let current = initialStatus;
   const listeners = new Set<(next: SkydiveStatus) => void>();
+  const modelRequiredListeners = new Set<
+    (event: { readonly localVisionInstalled: boolean }) => void
+  >();
   const relaunchAct = vi.fn(async () => {});
 
-  const bridge: SkydiveDesktopBridge = {
+  const bridge: SkydiveDesktopBridge & {
+    onModelRequired: (
+      cb: (event: { readonly localVisionInstalled: boolean }) => void,
+    ) => () => void;
+  } = {
     getStatus: vi.fn(async () => current),
     onStatus: (cb) => {
       listeners.add(cb);
       return () => {
         listeners.delete(cb);
+      };
+    },
+    onModelRequired: (cb) => {
+      modelRequiredListeners.add(cb);
+      return () => {
+        modelRequiredListeners.delete(cb);
       };
     },
     setEnabled: vi.fn(async (enabled) => {
@@ -189,6 +203,9 @@ function installDesktopMock(
     emitStatus: (next: SkydiveStatus) => {
       current = next;
       for (const listener of listeners) listener(next);
+    },
+    emitModelRequired: (event: { readonly localVisionInstalled: boolean }) => {
+      for (const listener of modelRequiredListeners) listener(event);
     },
     relaunchAct,
   };
@@ -323,7 +340,7 @@ describe("SkydiveSettingsPage", () => {
     });
   });
 
-  it("selects common Hotkey presets and None via dropdown, saves custom instructions, and clears task memory", async () => {
+  it("selects common Hotkey presets and None via dropdown and hides removed Custom Instructions and Clear Task Memory rows", async () => {
     const { bridge } = installDesktopMock(
       makeStatus({ platform: "win32" }),
       "win32",
@@ -373,25 +390,167 @@ describe("SkydiveSettingsPage", () => {
       }),
     );
 
-    // Custom instructions modal saves via updatePreferences
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    const textarea = await screen.findByLabelText("Custom Instructions", {
-      selector: "textarea",
-    });
-    fireEvent.change(textarea, {
-      target: { value: "Prefer keyboard shortcuts." },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() =>
-      expect(bridge.updatePreferences).toHaveBeenCalledWith({
-        customInstructions: "Prefer keyboard shortcuts.",
+    // Custom Instructions and Clear Task Memory rows are removed from Settings UI.
+    expect(screen.queryByText("Custom Instructions")).toBeNull();
+    expect(screen.queryByText("Clear Task Memory")).toBeNull();
+  });
+
+  it("shows a proactive missing-model setup callout in Settings when neither BYOK nor local vision is active, and tailors copy for installed-but-unloaded local vision", async () => {
+    const { emitStatus } = installDesktopMock(
+      makeStatus({
+        modelStatus: "MODEL_NOT_CONFIGURED",
+        configuredByok: undefined,
+        configuredLocalVision: undefined,
+        configuredLocalVisionModels: [],
+        activeModel: undefined,
+        byokAvailable: false,
+        localVisionAvailable: false,
       }),
+      "darwin",
     );
 
-    // Clear task memory calls bridge.clearMemory()
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
-    await waitFor(() => expect(bridge.clearMemory).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText("Cleared")).toBeVisible();
+    render(
+      <RouterProvider
+        router={createMemoryRouter(
+          [
+            {
+              element: <SkydiveSettingsPage />,
+              path: "/t/:tenantId/settings/skydive",
+            },
+          ],
+          { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+        )}
+      />,
+    );
+
+    expect(
+      await screen.findByText("Configure a vision model to use Skydive"),
+    ).toBeVisible();
+    const callout = document.querySelector("[data-skydive-model-callout]");
+    expect(callout).not.toBeNull();
+    expect(
+      within(callout as HTMLElement).getByRole("link", {
+        name: "Open Model Settings",
+      }),
+    ).toHaveAttribute("href", "/t/tenant-northstar/settings/models");
+
+    // Installed-but-unloaded local vision model switches to load-local guidance.
+    emitStatus(
+      makeStatus({
+        modelStatus: "MODEL_NOT_CONFIGURED",
+        configuredByok: undefined,
+        configuredLocalVision: {
+          source: "local-downloaded",
+          provider: "openai-compatible",
+          baseUrl: "http://127.0.0.1:11435/v1",
+          model: "qwen4-35b-a3b",
+          loaded: false,
+        },
+        configuredLocalVisionModels: [
+          {
+            source: "local-downloaded",
+            provider: "openai-compatible",
+            baseUrl: "http://127.0.0.1:11435/v1",
+            model: "qwen4-35b-a3b",
+            loaded: false,
+          },
+        ],
+        activeModel: undefined,
+        byokAvailable: false,
+        localVisionAvailable: true,
+      }),
+    );
+    expect(
+      await screen.findByText("Load a local vision model or add an API key"),
+    ).toBeVisible();
+
+    // Once a model becomes ready, the setup callout disappears cleanly.
+    emitStatus(makeStatus({ modelStatus: "ready" }));
+    await waitFor(() =>
+      expect(document.querySelector("[data-skydive-model-callout]")).toBeNull(),
+    );
+  });
+
+  it("prompts to configure a vision model from SkydiveLauncherEntry on click or main-process model-required event and navigates to Model Settings", async () => {
+    const { bridge, emitStatus, emitModelRequired } = installDesktopMock(
+      makeStatus({
+        modelStatus: "MODEL_NOT_CONFIGURED",
+        configuredByok: undefined,
+        configuredLocalVision: undefined,
+        configuredLocalVisionModels: [],
+        activeModel: undefined,
+        byokAvailable: false,
+        localVisionAvailable: false,
+      }),
+      "darwin",
+    );
+
+    const router = createMemoryRouter(
+      [
+        {
+          element: <SkydiveLauncherEntry />,
+          path: "/t/:tenantId/rooms/:roomId",
+        },
+        {
+          element: <h1>Models Page</h1>,
+          path: "/t/:tenantId/settings/models",
+        },
+      ],
+      { initialEntries: ["/t/tenant-northstar/rooms/room-1"] },
+    );
+
+    render(<RouterProvider router={router} />);
+
+    const launcher = await screen.findByRole("button", {
+      name: "Open Skydive — Configure a vision model first",
+    });
+    expect(launcher.querySelector(".bg-app-warning")).not.toBeNull();
+
+    // Clicking launcher when unconfigured opens modal portaled to document.body without calling openTrigger().
+    fireEvent.click(launcher);
+    const dialog = await screen.findByRole("dialog", {
+      name: "Configure a vision model to use Skydive",
+    });
+    expect(dialog).toBeVisible();
+    expect(dialog.parentElement).toBe(document.body);
+    expect(bridge.openTrigger).not.toHaveBeenCalled();
+
+    // Dismissing then receiving main-process hotkey model-required event opens tailored local modal.
+    fireEvent.click(screen.getByRole("button", { name: "Later" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    emitModelRequired({ localVisionInstalled: true });
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Load a local vision model or add an API key",
+      }),
+    ).toBeVisible();
+
+    // Clicking Open Model Settings closes modal and navigates straight to /t/:tenantId/settings/models.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Model Settings" }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: "Models Page" }),
+    ).toBeVisible();
+
+    // Re-entering workspace and receiving modelStatus=ready auto-closes any open modal.
+    await router.navigate("/t/tenant-northstar/rooms/room-1");
+    await screen.findByRole("button", {
+      name: "Open Skydive — Configure a vision model first",
+    });
+    emitModelRequired({ localVisionInstalled: false });
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Configure a vision model to use Skydive",
+      }),
+    ).toBeVisible();
+    emitStatus(makeStatus({ modelStatus: "ready" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    // Clicking launcher after model becomes ready calls openTrigger().
+    fireEvent.click(screen.getByRole("button", { name: "Open Skydive" }));
+    await waitFor(() => expect(bridge.openTrigger).toHaveBeenCalledTimes(1));
   });
 
   it("places Skydive at the very bottom of the Settings left navigation on macOS/Windows and hides it on Linux", async () => {

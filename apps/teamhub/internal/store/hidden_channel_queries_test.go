@@ -18,6 +18,8 @@ func TestUserFacingQueriesExcludeInternalSkydiveChannel(t *testing.T) {
 		{"ListVoiceLiveTodayMessages", listVoiceLiveTodayMessages},
 		{"SearchVoiceLiveMessagesForAccount", searchVoiceLiveMessagesForAccount},
 		{"GetMobilePushMessage", getMobilePushMessage},
+		{"GetMobilePushFailedRun", getMobilePushFailedRun},
+		{"GetBrowserTakeoverAlertRoom", getBrowserTakeoverAlertRoom},
 	}
 	for _, q := range queries {
 		if !strings.Contains(q.sql, "<>'skydive'") {

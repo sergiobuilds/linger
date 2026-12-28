@@ -22,7 +22,7 @@ export interface PersistedHostPrefs {
 }
 
 export const DEFAULT_PREFS: Omit<PersistedHostPrefs, "launcherShortcut"> = {
-  enabled: false,
+  enabled: true,
   mode: "drive",
   modelSource: "byok",
   speechEnabled: true,

@@ -1,15 +1,14 @@
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
-  Cancel01Icon,
 } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useId, useState } from "react";
 import { Link, useParams } from "react-router";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonClassName } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Icon } from "@/components/ui/icon";
-import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Select, SelectItem } from "@/components/ui/select";
 import {
   describeVoiceMediaError,
@@ -1212,9 +1211,6 @@ export function SkydiveSettingsPage() {
   const [status, setStatus] = useState<SkydiveStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [instructionsOpen, setInstructionsOpen] = useState(false);
-  const [instructionsDraft, setInstructionsDraft] = useState("");
-  const [memoryCleared, setMemoryCleared] = useState(false);
 
   useEffect(() => {
     if (!bridge) return;
@@ -1361,7 +1357,12 @@ export function SkydiveSettingsPage() {
 
   const pointerSpeedMode: SkydivePointerSpeedMode =
     status?.pointerSpeedMode ?? "balanced";
-  const customInstructions = (status?.customInstructions ?? "").trim();
+  const modelNotConfigured = Boolean(
+    status?.available && status.modelStatus === "MODEL_NOT_CONFIGURED",
+  );
+  const localVisionInstalled = Boolean(
+    status?.localVisionAvailable || configuredLocalModels.length > 0,
+  );
 
   const missingMacPermissions =
     platform === "darwin" && status
@@ -1424,6 +1425,49 @@ export function SkydiveSettingsPage() {
             }
             title={t(m.modelSectionTitle)}
           >
+            {modelNotConfigured ? (
+              <div
+                className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[var(--app-status-warning-border)] bg-[var(--app-status-warning-surface)] px-4 py-3"
+                data-skydive-model-callout=""
+                role="status"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <Icon
+                    className="mt-0.5 shrink-0 text-app-warning"
+                    icon={Alert02Icon}
+                    size={16}
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">
+                      {t(
+                        localVisionInstalled
+                          ? m.modelRequiredLocalTitle
+                          : m.modelRequiredTitle,
+                      )}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-5 text-muted-foreground">
+                      {t(
+                        localVisionInstalled
+                          ? m.modelRequiredLocalDescription
+                          : m.modelRequiredDescription,
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  className={buttonClassName({
+                    className: "shrink-0 self-center",
+                    size: "compact",
+                    tone: "primary",
+                  })}
+                  to={modelsHref}
+                >
+                  <span>{t(m.modelRequiredOpenModels)}</span>
+                  <Icon icon={ArrowRight01Icon} size={13} />
+                </Link>
+              </div>
+            ) : null}
+
             <SettingsCard>
               <SkydiveByokRow
                 active={activeSource === "byok"}
@@ -1505,29 +1549,6 @@ export function SkydiveSettingsPage() {
                 </div>
               </SettingRow>
 
-              <SettingRow label={t(m.customInstructionsLabel)}>
-                {customInstructions ? (
-                  <span className="max-w-56 truncate text-xs text-muted-foreground">
-                    {customInstructions}
-                  </span>
-                ) : (
-                  <SettingsStatusBadge tone="neutral">
-                    {t(m.customInstructionsNotSet)}
-                  </SettingsStatusBadge>
-                )}
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                    setInstructionsDraft(status.customInstructions ?? "");
-                    setInstructionsOpen(true);
-                  }}
-                  size="compact"
-                  tone="secondary"
-                >
-                  {t(m.customInstructionsEdit)}
-                </Button>
-              </SettingRow>
-
               <SkydiveMicrophoneRow tenantId={tenantId} />
 
               <SkydiveVoiceRow
@@ -1535,30 +1556,6 @@ export function SkydiveSettingsPage() {
                 tenantId={tenantId}
                 voiceHref={voiceHref}
               />
-
-              {bridge.clearMemory ? (
-                <SettingRow label={t(m.clearTaskMemoryLabel)}>
-                  {memoryCleared ? (
-                    <SettingsStatusBadge tone="neutral">
-                      {t(m.clearTaskMemoryDone)}
-                    </SettingsStatusBadge>
-                  ) : null}
-                  <Button
-                    disabled={busy}
-                    onClick={() => {
-                      setMemoryCleared(false);
-                      void runAction(() => bridge.clearMemory!()).then((ok) => {
-                        if (ok) setMemoryCleared(true);
-                      });
-                    }}
-                    size="compact"
-                    tone="secondary"
-                  >
-                    <Icon icon={Cancel01Icon} size={13} />
-                    <span>{t(m.clearTaskMemoryAction)}</span>
-                  </Button>
-                </SettingRow>
-              ) : null}
             </SettingsCard>
           </SettingsSection>
 
@@ -1625,55 +1622,6 @@ export function SkydiveSettingsPage() {
             <FormFeedback tone="warning">
               {t(m.runtimeStatusError, { error: status.lastError })}
             </FormFeedback>
-          ) : null}
-
-          {instructionsOpen ? (
-            <ModalDialog
-              closeOnBackdrop
-              footer={
-                <>
-                  <Button
-                    disabled={busy}
-                    onClick={() => setInstructionsOpen(false)}
-                    size="compact"
-                    tone="ghost"
-                  >
-                    {t(m.customInstructionsCancel)}
-                  </Button>
-                  <Button
-                    disabled={busy}
-                    onClick={() => {
-                      void runAction(() =>
-                        bridge.updatePreferences({
-                          customInstructions: instructionsDraft.trim(),
-                        }),
-                      ).then((ok) => {
-                        if (ok) setInstructionsOpen(false);
-                      });
-                    }}
-                    size="compact"
-                    tone="primary"
-                  >
-                    {t(m.customInstructionsSave)}
-                  </Button>
-                </>
-              }
-              onClose={() => setInstructionsOpen(false)}
-              size="md"
-              title={t(m.customInstructionsDialogTitle)}
-            >
-              <textarea
-                aria-label={t(m.customInstructionsLabel)}
-                className="ui-field-control min-h-32 w-full resize-y px-3 py-2 text-sm"
-                data-autofocus
-                disabled={busy}
-                maxLength={8000}
-                onChange={(event) => setInstructionsDraft(event.target.value)}
-                placeholder={t(m.customInstructionsPlaceholder)}
-                rows={5}
-                value={instructionsDraft}
-              />
-            </ModalDialog>
           ) : null}
         </>
       ) : null}

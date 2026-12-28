@@ -1177,20 +1177,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
         ...(pythonArchivePath ? { pythonArchivePath } : {}),
       });
     },
-    applySkydive: async (release) => {
-      const skydiveEntry = release.modules.skydive;
-      if (!skydiveEntry || skydiveEntry.source !== "store") {
-        return { ok: true, noOp: true };
-      }
-      const bundleDir = bundleStore.moduleDir(
-        "skydive",
-        skydiveEntry.artifactId,
-      );
-      return await skydiveSupervisor.reloadBundle(
-        bundleDir,
-        skydiveEntry.version,
-      );
-    },
     suspendAutoRecovery: (reason) => localServer.suspendRecovery(reason),
   });
   releaseOrchestratorRef.current = releaseOrchestrator;

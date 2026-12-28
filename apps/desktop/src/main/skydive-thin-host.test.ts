@@ -56,6 +56,16 @@ function makeEnabledUserData(prefix: string): string {
   return dir;
 }
 
+function makeDisabledUserData(prefix: string): string {
+  const dir = makeTempDir(prefix);
+  writeFileSync(
+    path.join(dir, "skydive-host-prefs.json"),
+    JSON.stringify({ enabled: false }),
+    "utf8",
+  );
+  return dir;
+}
+
 function makeConfiguredHomeDir(prefix: string): string {
   const home = makeTempDir(prefix);
   const stateDir = path.join(home, "runtime", "localmodels", "state");
@@ -283,7 +293,7 @@ describe("skydive thin-host model provisioner", () => {
     expect(supervisor.getStatus().running).toBe(false);
   });
 
-  it("defaults to enabled=false on fresh userData without spawning child or registering shortcuts until openTrigger()", async () => {
+  it("honors enabled=false userData without spawning child or registering shortcuts until openTrigger()", async () => {
     const bundleDir = makeTempDir("linger-skydive-default-off-");
     mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
     const sockPath = path.join(
@@ -342,7 +352,7 @@ process.stdin.on("end", () => {
 
     const registerShortcut = vi.fn(() => true);
     const supervisor = new SkydiveHostSupervisorModule({
-      userData: makeTempDir("linger-skydive-defoff-ud-"),
+      userData: makeDisabledUserData("linger-skydive-defoff-ud-"),
       lingerHomeDir: makeConfiguredHomeDir("linger-skydive-defoff-home-"),
       isPackaged: false,
       mainDir: import.meta.dirname,
@@ -2705,7 +2715,7 @@ process.stdin.on("end", () => {
     bus1.on("skydive.model_required", (ev) => busEvents1.push(ev));
     const onModelNotConfigured1 = vi.fn();
     const supervisor1 = new SkydiveHostSupervisorModule({
-      userData: makeTempDir("linger-skydive-nomodel-ud1-"),
+      userData: makeDisabledUserData("linger-skydive-nomodel-ud1-"),
       lingerHomeDir: makeTempDir("linger-skydive-nomodel-home1-"),
       isPackaged: false,
       mainDir: import.meta.dirname,
@@ -2761,7 +2771,7 @@ process.stdin.on("end", () => {
     bus2.on("skydive.model_required", (ev) => busEvents2.push(ev));
     const onModelNotConfigured2 = vi.fn();
     const supervisor2 = new SkydiveHostSupervisorModule({
-      userData: makeTempDir("linger-skydive-nomodel-ud2-"),
+      userData: makeDisabledUserData("linger-skydive-nomodel-ud2-"),
       lingerHomeDir: home2,
       isPackaged: false,
       mainDir: import.meta.dirname,

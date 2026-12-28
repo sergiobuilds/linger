@@ -399,5 +399,6 @@ WHERE run.run_id = sqlc.arg(run_id)::text
   AND run.status = 'failed'
   AND NOT run.cancellation_requested
   AND run.status_room_id IS NOT NULL
+  AND coalesce(target_room.channel_kind,'')<>'skydive'
   AND NOT agent_local_run_replied(run.run_id)
   AND NOT agent_local_run_is_background_only(run.run_id);

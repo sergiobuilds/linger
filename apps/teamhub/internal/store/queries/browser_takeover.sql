@@ -81,7 +81,8 @@ LEFT JOIN rooms target_room
 LEFT JOIN rooms parent_room
   ON parent_room.id=target_room.parent_room_id AND parent_room.deleted_at IS NULL
 WHERE run.run_id=$1 AND run.status='running' AND NOT run.cancellation_requested
-  AND run.status_room_id IS NOT NULL AND ctx.terminal_reason IS NULL;
+  AND run.status_room_id IS NOT NULL AND ctx.terminal_reason IS NULL
+  AND coalesce(target_room.channel_kind,'')<>'skydive';
 
 -- name: GetBrowserTakeoverCardTarget :one
 -- Resolves the destination Room, Human owner, requesting Agent, and optional

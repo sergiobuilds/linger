@@ -10,6 +10,18 @@ export const skydiveSettingsMessages = defineMessages("skydiveSettings", {
   launcherOpen: "Open Skydive",
   launcherHide: "Hide Skydive",
   launcherStop: "Stop Skydive",
+  launcherSetupRequired: "Open Skydive — Configure a vision model first",
+
+  modelRequiredTitle: "Configure a vision model to use Skydive",
+  modelRequiredDescription:
+    "Skydive needs a vision model to see and operate your screen. Add a BYOK vision API key or download and load a local vision model in Model Settings to get started.",
+  modelRequiredLocalTitle: "Load a local vision model or add an API key",
+  modelRequiredLocalDescription:
+    "Skydive needs a running vision model before it can see and operate your screen. A local vision model is installed on this computer — load it in Model Settings, or add a BYOK vision API key.",
+  modelRequiredHint:
+    "Once a vision model is active, press your Skydive hotkey or click the launcher again.",
+  modelRequiredOpenModels: "Open Model Settings",
+  modelRequiredLater: "Later",
 
   modelSectionTitle: "Model",
   sourceByok: "BYOK",
@@ -37,14 +49,6 @@ export const skydiveSettingsMessages = defineMessages("skydiveSettings", {
   mouseSpeedDeliberate: "Slow",
   mouseSpeedBalanced: "Balanced",
   mouseSpeedFast: "Fast",
-  customInstructionsLabel: "Custom Instructions",
-  customInstructionsNotSet: "Not set",
-  customInstructionsEdit: "Edit",
-  customInstructionsDialogTitle: "Custom Instructions",
-  customInstructionsPlaceholder:
-    "e.g. Prefer keyboard shortcuts, always ask before sending messages…",
-  customInstructionsSave: "Save",
-  customInstructionsCancel: "Cancel",
   microphoneLabel: "Microphone",
   microphoneSystemDefault: "System default",
   microphoneGrantAccess: "Allow microphone",
@@ -57,9 +61,6 @@ export const skydiveSettingsMessages = defineMessages("skydiveSettings", {
   voiceSttSummary: "STT: {model}",
   voiceTtsSummary: "TTS: {model}",
   voiceTtsWithVoiceSummary: "TTS: {model} ({voice})",
-  clearTaskMemoryLabel: "Clear Task Memory",
-  clearTaskMemoryAction: "Clear",
-  clearTaskMemoryDone: "Cleared",
 
   macPermissionsTitle: "System Permissions",
   relaunchLinger: "Relaunch Linger",
