@@ -3,6 +3,9 @@ import { renderProactiveEventDecideInstructions } from "./prompt.js";
 interface OpenItem {
   readonly content: string;
   readonly dueAt?: string;
+  readonly dueInferred?: boolean;
+  readonly dueText?: string;
+  readonly sourceDate?: string;
 }
 
 /** Open items with their due time on the Human's clock, as AnotherMe reads them. */
@@ -10,16 +13,28 @@ export function promptOpenItems(
   openItems: readonly {
     readonly content: string;
     readonly due_at?: string | null;
+    readonly due_inferred?: boolean;
+    readonly due_text?: string;
+    readonly source_date?: string;
   }[],
   now: Date,
 ): { content: string; due?: string }[] {
-  return openItems.map(({ content, due_at }) =>
-    due_at
-      ? {
+  return openItems.map(
+    ({ content, due_at, due_inferred, due_text, source_date }) => {
+      if (due_at) {
+        const time = new Date(due_at);
+        const due = due_inferred
+          ? `estimated end ${localTime(time)}`
+          : `due ${localTime(time)}, ${timeUntil(time, now)}`;
+        return { content, due };
+      }
+      if (due_text && source_date)
+        return {
           content,
-          due: `${localTime(new Date(due_at))}, ${timeUntil(new Date(due_at), now)}`,
-        }
-      : { content },
+          due: `as of ${source_date}: ${JSON.stringify(due_text)}`,
+        };
+      return { content };
+    },
   );
 }
 
@@ -34,9 +49,12 @@ export function eventDecideInstructions(
   return renderProactiveEventDecideInstructions(
     input.specific,
     promptOpenItems(
-      input.openItems.map(({ content, dueAt }) => ({
-        content,
-        ...(dueAt ? { due_at: dueAt } : {}),
+      input.openItems.map((item) => ({
+        content: item.content,
+        due_at: item.dueAt,
+        due_inferred: item.dueInferred,
+        due_text: item.dueText,
+        source_date: item.sourceDate,
       })),
       now,
     ),

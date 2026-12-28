@@ -83,10 +83,13 @@ skills:
         version: 1.0.0
         package_path: builtin/taste/1.0.0
   - skill_id: simplexai_proactive_response
-    bootstrap_manifest_id: skill_manifest_simplexai_proactive_response_1_0_7
+    bootstrap_manifest_id: skill_manifest_simplexai_proactive_response_1_0_8
     default_agent_types:
       - anotherme
     manifests:
+      - manifest_id: skill_manifest_simplexai_proactive_response_1_0_8
+        version: 1.0.8
+        package_path: builtin/proactive-response/1.0.8
       - manifest_id: skill_manifest_simplexai_proactive_response_1_0_7
         version: 1.0.7
         package_path: builtin/proactive-response/1.0.7

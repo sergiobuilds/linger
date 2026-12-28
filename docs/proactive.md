@@ -36,6 +36,16 @@ budget cuts the list short, Another Me is prompted to check further pages
 before ruling out a match. Nightly planning splits long batches between
 items and checks each ID again when the Room is quiet.
 
+A precise deadline or meeting time keeps its stated instant. For a bounded
+period without an hour, Another Me resolves the last included date from the
+source date and timezone. Weeks end Sunday unless specified otherwise.
+TeamHub stores a planning estimate at noon for a morning, 18:00 for an
+afternoon or 23:59:59 for the day. The preview labels estimates and gives
+a countdown only for explicit times. An estimate alone never establishes
+urgency, lateness or a meeting conflict. When there is no instant, the
+preview includes the original timing words and their source date if known.
+Existing records are not reinterpreted during upgrade.
+
 The Human's request determines when to stop. A one-time reminder ends on
 successful delivery. A requested debrief already covered by the Human needs
 no further prompt. A requested result stays open through partial progress.
@@ -82,6 +92,9 @@ psql -X -v rollback=false -f apps/teamhub/scripts/check-quiet-wake-cutover.sql
 
 After the gate passes, apply the tracking migrations and start only current
 TeamHub workers. They recheck both legacy and current pending plans.
+Upgrade the Agent event reader before sending previews with timing metadata,
+and upgrade TeamHub before enabling Memory and CLI writers that send
+`due_inference`. Older strict request parsers reject these extra fields.
 Resume producers and cleanup. New Memory sends `prune: false` with a
 closed-only header. Legacy servers ignore the header. New TeamHub limits
 both cleanup formats to old completions.

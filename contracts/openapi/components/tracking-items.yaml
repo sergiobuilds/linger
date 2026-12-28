@@ -15,7 +15,19 @@ components:
       properties:
         kind: { type: string, enum: [todo, question, meeting] }
         content: { type: string, minLength: 1, maxLength: 200 }
-        due_at: { type: string, format: date-time, nullable: true }
+        due_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+        due_inference:
+          type: object
+          additionalProperties: false
+          description: Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text.
+          required: [end_date, period]
+          properties:
+            end_date: { type: string, format: date }
+            period: { type: string, enum: [day, morning, afternoon] }
         due_text: { type: string, nullable: true, minLength: 1, maxLength: 500 }
         source_ref: { type: string, minLength: 1, maxLength: 2048 }
         source_date: { type: string, format: date }

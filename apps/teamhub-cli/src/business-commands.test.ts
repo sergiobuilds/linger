@@ -1071,11 +1071,12 @@ describe("profile command text output", () => {
         revision: 1,
         kind: "todo",
         content: "Reply to the lab",
-        due_at: null,
+        due_at: "2026-11-01T23:59:59Z",
+        due_inference: { end_date: "2026-11-01", period: "day" },
         due_text: "next week",
       }),
     ).toBe(
-      "Tracking Item ti_1 (open, revision 1)\nKind: todo\nContent: Reply to the lab\nDue: next week",
+      "Tracking Item ti_1 (open, revision 1)\nKind: todo\nContent: Reply to the lab\nDue: 2026-11-01T23:59:59Z (estimated)",
     );
   });
   it("renders personal meetings list and regeneration status", () => {

@@ -48,6 +48,11 @@ function schedule(routine: Json): string {
   if (item.kind === "once") return `once at ${String(item.run_at)}`;
   return `${String(item.kind)} ${Array.isArray(item.weekdays) ? `${item.weekdays.join(", ")} ` : ""}${String(item.time)} ${String(item.timezone)}`;
 }
+function trackingDue(item: Json): unknown {
+  if (item.due_inference && typeof item.due_at === "string")
+    return `${item.due_at} (estimated)`;
+  return item.due_at ?? item.due_text ?? undefined;
+}
 function knowledge(command: string, result: Json): string {
   const output: string[] = [];
   for (const [label, key] of [
@@ -273,7 +278,7 @@ export function renderBusinessResult(command: string, result: Json): string {
       "tracking item",
       (result.items as Json[]).map((item) => ({
         ...item,
-        due: item.due_at ?? item.due_text,
+        due: trackingDue(item),
         notified: (item.notified_message_ids as string[] | undefined)?.join(
           ", ",
         ),
@@ -307,7 +312,7 @@ export function renderBusinessResult(command: string, result: Json): string {
       `Tracking Item ${singleLine(result.id)} (${singleLine(result.status)}, revision ${String(result.revision)})`,
       `Kind: ${singleLine(result.kind)}`,
       `Content: ${singleLine(result.content)}`,
-      ...optionalLine("Due", result.due_at ?? result.due_text ?? undefined),
+      ...optionalLine("Due", trackingDue(result)),
     ].join("\n");
   if (command === "apps list")
     return list(

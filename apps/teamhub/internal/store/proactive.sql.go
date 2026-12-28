@@ -251,7 +251,8 @@ func (q *Queries) ListAnotherMeConnectionsWithoutListener(ctx context.Context, a
 }
 
 const listProactiveTrackingItems = `-- name: ListProactiveTrackingItems :many
-SELECT id,kind,content,due_at FROM memory_index.tracking_items
+SELECT id,kind,content,due_at,(due_inference IS NOT NULL)::boolean AS due_inferred,due_text,source_date::text AS source_date
+FROM memory_index.tracking_items
 WHERE tenant_id=$1::text AND owner_actor_id=$2::text AND status='open'
 ORDER BY abs(extract(epoch FROM (due_at - now()))) NULLS LAST, updated_at DESC, id
 LIMIT 101
@@ -263,10 +264,13 @@ type ListProactiveTrackingItemsParams struct {
 }
 
 type ListProactiveTrackingItemsRow struct {
-	ID      string             `json:"id"`
-	Kind    string             `json:"kind"`
-	Content string             `json:"content"`
-	DueAt   pgtype.Timestamptz `json:"due_at"`
+	ID          string             `json:"id"`
+	Kind        string             `json:"kind"`
+	Content     string             `json:"content"`
+	DueAt       pgtype.Timestamptz `json:"due_at"`
+	DueInferred bool               `json:"due_inferred"`
+	DueText     pgtype.Text        `json:"due_text"`
+	SourceDate  string             `json:"source_date"`
 }
 
 // Use the nearest deadlines on both sides of now. One lookahead row lets
@@ -285,6 +289,9 @@ func (q *Queries) ListProactiveTrackingItems(ctx context.Context, arg ListProact
 			&i.Kind,
 			&i.Content,
 			&i.DueAt,
+			&i.DueInferred,
+			&i.DueText,
+			&i.SourceDate,
 		); err != nil {
 			return nil, err
 		}

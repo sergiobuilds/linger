@@ -36,15 +36,22 @@ type TrackingRoutine struct {
 	Purpose string `json:"purpose"`
 }
 
+// DueInference records the source-local end of a period without a stated clock time.
+type DueInference struct {
+	EndDate string `json:"end_date"`
+	Period  string `json:"period"`
+}
+
 // TrackingFields are the writable content of a tracking item.
 type TrackingFields struct {
-	Kind           string     `json:"kind"`
-	Content        string     `json:"content"`
-	DueAt          *time.Time `json:"due_at"`
-	DueText        *string    `json:"due_text"`
-	SourceRef      string     `json:"source_ref"`
-	SourceDate     string     `json:"source_date"`
-	SourceTimezone string     `json:"source_timezone"`
+	Kind           string        `json:"kind"`
+	Content        string        `json:"content"`
+	DueAt          *time.Time    `json:"due_at"`
+	DueInference   *DueInference `json:"due_inference,omitempty"`
+	DueText        *string       `json:"due_text"`
+	SourceRef      string        `json:"source_ref"`
+	SourceDate     string        `json:"source_date"`
+	SourceTimezone string        `json:"source_timezone"`
 }
 
 // TrackingItem is one stored follow-up fact with the Routines that follow it.
@@ -105,7 +112,7 @@ type TrackingService struct{ pool *pgxpool.Pool }
 // NewTrackingService returns a TrackingService backed by pool.
 func NewTrackingService(pool *pgxpool.Pool) *TrackingService { return &TrackingService{pool: pool} }
 
-func validateTrackingFields(fields TrackingFields) error {
+func (fields *TrackingFields) normalize() error {
 	if fields.Kind != "todo" && fields.Kind != "question" && fields.Kind != "meeting" {
 		return ErrTrackingInvalid
 	}
@@ -121,11 +128,39 @@ func validateTrackingFields(fields TrackingFields) error {
 	if fields.SourceTimezone == "" {
 		return ErrTrackingInvalid
 	}
-	if _, err := time.LoadLocation(fields.SourceTimezone); err != nil {
+	zone, err := time.LoadLocation(fields.SourceTimezone)
+	if err != nil {
 		return ErrTrackingInvalid
 	}
+	inference := fields.DueInference
+	if inference == nil {
+		return nil
+	}
+	if fields.DueText == nil {
+		return ErrTrackingInvalid
+	}
+	// Resolve wall time on the target date. The source day can have a
+	// different UTC offset, including across a daylight saving transition.
+	var clock string
+	switch inference.Period {
+	case "day":
+		clock = "23:59:59"
+	case "morning":
+		clock = "12:00:00"
+	case "afternoon":
+		clock = "18:00:00"
+	default:
+		return ErrTrackingInvalid
+	}
+	local := inference.EndDate + " " + clock
+	end, err := time.ParseInLocation(time.DateTime, local, zone)
+	if err != nil || end.Format(time.DateTime) != local || (fields.DueAt != nil && !fields.DueAt.Equal(end)) {
+		return ErrTrackingInvalid
+	}
+	fields.DueAt = &end
 	return nil
 }
+
 func trackingStableID(owner TrackingOwner, key string) string {
 	sum := sha256.Sum256([]byte(owner.TenantID + "\x00" + owner.ActorID + "\x00" + key))
 	return "ti_" + hex.EncodeToString(sum[:16])
@@ -136,7 +171,7 @@ const trackingRoutineSource = ` FROM room_reminders r
  JOIN rooms room ON room.id=r.room_id AND room.tenant_id=r.tenant_id
  WHERE room.deletion_started_at IS NULL AND room.deleted_at IS NULL`
 
-const trackingColumns = `i.id,i.kind,i.content,i.due_at,i.due_text,i.source_ref,
+const trackingColumns = `i.id,i.kind,i.content,i.due_at,i.due_inference,i.due_text,i.source_ref,
  i.source_date::text,i.source_timezone,i.status,i.created_at,i.updated_at,i.revision,i.notified_message_ids,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('routine_id',r.id,'purpose',r.tracking_purpose) ORDER BY r.id)
 ` + trackingRoutineSource + ` AND r.tracking_item_id=i.id AND r.enabled), '[]'::jsonb)`
@@ -144,7 +179,7 @@ const trackingColumns = `i.id,i.kind,i.content,i.due_at,i.due_text,i.source_ref,
 func scanTrackingItem(row pgx.Row) (TrackingItem, error) {
 	var item TrackingItem
 	var routines []byte
-	err := row.Scan(&item.ID, &item.Kind, &item.Content, &item.DueAt, &item.DueText, &item.SourceRef, &item.SourceDate, &item.SourceTimezone, &item.Status, &item.CreatedAt, &item.UpdatedAt, &item.Revision, &item.NotifiedMessageIDs, &routines)
+	err := row.Scan(&item.ID, &item.Kind, &item.Content, &item.DueAt, &item.DueInference, &item.DueText, &item.SourceRef, &item.SourceDate, &item.SourceTimezone, &item.Status, &item.CreatedAt, &item.UpdatedAt, &item.Revision, &item.NotifiedMessageIDs, &routines)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TrackingItem{}, ErrTrackingNotFound
 	}
@@ -193,9 +228,13 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	if owner.TenantID == "" || owner.ActorID == "" || len(changes.Create)+len(changes.Update)+len(changes.Delete)+len(changes.CloseIfIdle) > 200 {
 		return TrackingResult{}, ErrTrackingInvalid
 	}
+	// Resolving estimates must leave the caller's command reusable for retries.
+	changes.Create = slices.Clone(changes.Create)
+	changes.Update = slices.Clone(changes.Update)
 	seen := map[string]bool{}
-	for _, item := range changes.Create {
-		if err := validateTrackingFields(item.TrackingFields); err != nil {
+	for i := range changes.Create {
+		item := &changes.Create[i]
+		if err := item.normalize(); err != nil {
 			return TrackingResult{}, err
 		}
 		if strings.TrimSpace(item.IdempotencyKey) == "" || len(item.IdempotencyKey) > 200 {
@@ -207,8 +246,9 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 		}
 		seen[id] = true
 	}
-	for _, item := range changes.Update {
-		if err := validateTrackingFields(item.TrackingFields); err != nil {
+	for i := range changes.Update {
+		item := &changes.Update[i]
+		if err := item.normalize(); err != nil {
 			return TrackingResult{}, err
 		}
 		if item.ID == "" || item.ExpectedRevision < 1 || seen[item.ID] || (item.Status != "open" && item.Status != "done") {
@@ -247,8 +287,8 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	for _, item := range changes.Create {
 		id := trackingStableID(owner, item.IdempotencyKey)
 		_, err = tx.Exec(ctx, `INSERT INTO memory_index.tracking_items
- (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone)
+ (id,tenant_id,owner_actor_id,kind,content,due_at,due_text,source_ref,source_date,source_timezone,due_inference)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11) ON CONFLICT(id) DO NOTHING`, id, owner.TenantID, owner.ActorID, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone, item.DueInference)
 		if err != nil {
 			return TrackingResult{}, err
 		}
@@ -258,14 +298,25 @@ func (s *TrackingService) Apply(ctx context.Context, owner TrackingOwner, change
 	for _, item := range changes.Update {
 		// A fresh citation alone leaves the progress clock unchanged. Late
 		// evidence cannot overwrite the endpoint of an already closed matter.
-		tag, e := tx.Exec(ctx, `UPDATE memory_index.tracking_items SET kind=$5,content=$6,due_at=$7,due_text=$8,
- source_ref=$9,source_date=$10::date,source_timezone=$11,status=$12,
+		// Preserve the estimate when older writers echo both time fields
+		// without provenance. Explicit confirmations clear the period text.
+		tag, e := tx.Exec(ctx, `WITH prior AS (
+ SELECT due_inference IS NOT NULL AND $13::jsonb IS NULL AND due_at=$7 AND due_text=$8 AS keep_estimate
+ FROM memory_index.tracking_items WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3
+)
+UPDATE memory_index.tracking_items SET kind=$5,content=$6,due_at=$7,due_text=$8,
+ source_ref=$9,status=$12,
+ source_date=CASE WHEN keep_estimate THEN source_date ELSE $10::date END,
+ source_timezone=CASE WHEN keep_estimate THEN source_timezone ELSE $11 END,
+ due_inference=CASE WHEN keep_estimate THEN due_inference ELSE $13 END,
  updated_at=CASE WHEN status IS DISTINCT FROM $12 OR
    (kind,content,due_at,due_text) IS DISTINCT FROM ($5,$6,$7,$8)
-   OR (due_at IS NULL AND due_text IS NOT NULL AND
+   OR ($13::jsonb IS NOT NULL AND due_inference IS DISTINCT FROM $13)
+   OR ((due_at IS NULL OR $13::jsonb IS NOT NULL) AND due_text IS NOT NULL AND
        (source_date,source_timezone) IS DISTINCT FROM ($10::date,$11))
    THEN now() ELSE updated_at END,revision=revision+1
- WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 AND status='open'`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone, item.Status)
+ FROM prior
+ WHERE tenant_id=$1 AND owner_actor_id=$2 AND id=$3 AND revision=$4 AND status='open'`, owner.TenantID, owner.ActorID, item.ID, item.ExpectedRevision, item.Kind, item.Content, item.DueAt, item.DueText, item.SourceRef, item.SourceDate, item.SourceTimezone, item.Status, item.DueInference)
 		if e != nil {
 			return TrackingResult{}, e
 		}

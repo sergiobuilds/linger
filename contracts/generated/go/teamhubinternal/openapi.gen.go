@@ -2921,6 +2921,27 @@ func (e TouchAgentRuntimeLocalComputerRequestStatus) Valid() bool {
 	}
 }
 
+// Defines values for TrackingItemDueInferencePeriod.
+const (
+	TrackingItemDueInferencePeriodAfternoon TrackingItemDueInferencePeriod = "afternoon"
+	TrackingItemDueInferencePeriodDay       TrackingItemDueInferencePeriod = "day"
+	TrackingItemDueInferencePeriodMorning   TrackingItemDueInferencePeriod = "morning"
+)
+
+// Valid indicates whether the value is a known member of the TrackingItemDueInferencePeriod enum.
+func (e TrackingItemDueInferencePeriod) Valid() bool {
+	switch e {
+	case TrackingItemDueInferencePeriodAfternoon:
+		return true
+	case TrackingItemDueInferencePeriodDay:
+		return true
+	case TrackingItemDueInferencePeriodMorning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TrackingItemKind.
 const (
 	TrackingItemKindMeeting  TrackingItemKind = "meeting"
@@ -2960,6 +2981,27 @@ func (e TrackingItemStatus) Valid() bool {
 	}
 }
 
+// Defines values for TrackingItemCreateDueInferencePeriod.
+const (
+	TrackingItemCreateDueInferencePeriodAfternoon TrackingItemCreateDueInferencePeriod = "afternoon"
+	TrackingItemCreateDueInferencePeriodDay       TrackingItemCreateDueInferencePeriod = "day"
+	TrackingItemCreateDueInferencePeriodMorning   TrackingItemCreateDueInferencePeriod = "morning"
+)
+
+// Valid indicates whether the value is a known member of the TrackingItemCreateDueInferencePeriod enum.
+func (e TrackingItemCreateDueInferencePeriod) Valid() bool {
+	switch e {
+	case TrackingItemCreateDueInferencePeriodAfternoon:
+		return true
+	case TrackingItemCreateDueInferencePeriodDay:
+		return true
+	case TrackingItemCreateDueInferencePeriodMorning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TrackingItemCreateKind.
 const (
 	TrackingItemCreateKindMeeting  TrackingItemCreateKind = "meeting"
@@ -2981,6 +3023,27 @@ func (e TrackingItemCreateKind) Valid() bool {
 	}
 }
 
+// Defines values for TrackingItemFieldsDueInferencePeriod.
+const (
+	TrackingItemFieldsDueInferencePeriodAfternoon TrackingItemFieldsDueInferencePeriod = "afternoon"
+	TrackingItemFieldsDueInferencePeriodDay       TrackingItemFieldsDueInferencePeriod = "day"
+	TrackingItemFieldsDueInferencePeriodMorning   TrackingItemFieldsDueInferencePeriod = "morning"
+)
+
+// Valid indicates whether the value is a known member of the TrackingItemFieldsDueInferencePeriod enum.
+func (e TrackingItemFieldsDueInferencePeriod) Valid() bool {
+	switch e {
+	case TrackingItemFieldsDueInferencePeriodAfternoon:
+		return true
+	case TrackingItemFieldsDueInferencePeriodDay:
+		return true
+	case TrackingItemFieldsDueInferencePeriodMorning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for TrackingItemFieldsKind.
 const (
 	TrackingItemFieldsKindMeeting  TrackingItemFieldsKind = "meeting"
@@ -2996,6 +3059,27 @@ func (e TrackingItemFieldsKind) Valid() bool {
 	case TrackingItemFieldsKindQuestion:
 		return true
 	case TrackingItemFieldsKindTodo:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TrackingItemUpdateDueInferencePeriod.
+const (
+	TrackingItemUpdateDueInferencePeriodAfternoon TrackingItemUpdateDueInferencePeriod = "afternoon"
+	TrackingItemUpdateDueInferencePeriodDay       TrackingItemUpdateDueInferencePeriod = "day"
+	TrackingItemUpdateDueInferencePeriodMorning   TrackingItemUpdateDueInferencePeriod = "morning"
+)
+
+// Valid indicates whether the value is a known member of the TrackingItemUpdateDueInferencePeriod enum.
+func (e TrackingItemUpdateDueInferencePeriod) Valid() bool {
+	switch e {
+	case TrackingItemUpdateDueInferencePeriodAfternoon:
+		return true
+	case TrackingItemUpdateDueInferencePeriodDay:
+		return true
+	case TrackingItemUpdateDueInferencePeriodMorning:
 		return true
 	default:
 		return false
@@ -5878,10 +5962,13 @@ type ProactiveGuideline struct {
 
 // ProactiveOpenItem defines model for ProactiveOpenItem.
 type ProactiveOpenItem struct {
-	Content string     `json:"content"`
-	DueAt   *time.Time `json:"due_at,omitempty"`
-	Id      string     `json:"id"`
-	Kind    string     `json:"kind"`
+	Content     string     `json:"content"`
+	DueAt       *time.Time `json:"due_at,omitempty"`
+	DueInferred *bool      `json:"due_inferred,omitempty"`
+	DueText     *string    `json:"due_text,omitempty"`
+	Id          string     `json:"id"`
+	Kind        string     `json:"kind"`
+	SourceDate  *string    `json:"source_date,omitempty"`
 }
 
 // ProactiveWakeRequest defines model for ProactiveWakeRequest.
@@ -6464,12 +6551,20 @@ type TouchAgentRuntimeLocalComputerRequestStatus string
 
 // TrackingItem defines model for TrackingItem.
 type TrackingItem struct {
-	Content   string           `json:"content"`
-	CreatedAt time.Time        `json:"created_at"`
-	DueAt     *time.Time       `json:"due_at"`
-	DueText   *string          `json:"due_text"`
-	Id        string           `json:"id"`
-	Kind      TrackingItemKind `json:"kind"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
+
+	// DueAt Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+	DueAt *time.Time `json:"due_at"`
+
+	// DueInference Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text.
+	DueInference *struct {
+		EndDate openapi_types.Date             `json:"end_date"`
+		Period  TrackingItemDueInferencePeriod `json:"period"`
+	} `json:"due_inference,omitempty"`
+	DueText *string          `json:"due_text"`
+	Id      string           `json:"id"`
+	Kind    TrackingItemKind `json:"kind"`
 
 	// NotifiedMessageIds Sent message IDs in append order. Empty until a send explicitly names this item. Read messages separately under current permissions.
 	NotifiedMessageIds *[]string `json:"notified_message_ids,omitempty"`
@@ -6484,6 +6579,9 @@ type TrackingItem struct {
 	Status         TrackingItemStatus `json:"status"`
 	UpdatedAt      time.Time          `json:"updated_at"`
 }
+
+// TrackingItemDueInferencePeriod defines model for TrackingItem.DueInference.Period.
+type TrackingItemDueInferencePeriod string
 
 // TrackingItemKind defines model for TrackingItem.Kind.
 type TrackingItemKind string
@@ -6505,8 +6603,16 @@ type TrackingItemChanges struct {
 
 // TrackingItemCreate defines model for TrackingItemCreate.
 type TrackingItemCreate struct {
-	Content        string                 `json:"content"`
-	DueAt          *time.Time             `json:"due_at"`
+	Content string `json:"content"`
+
+	// DueAt Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+	DueAt *time.Time `json:"due_at"`
+
+	// DueInference Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text.
+	DueInference *struct {
+		EndDate openapi_types.Date                   `json:"end_date"`
+		Period  TrackingItemCreateDueInferencePeriod `json:"period"`
+	} `json:"due_inference,omitempty"`
 	DueText        *string                `json:"due_text"`
 	IdempotencyKey string                 `json:"idempotency_key"`
 	Kind           TrackingItemCreateKind `json:"kind"`
@@ -6515,19 +6621,33 @@ type TrackingItemCreate struct {
 	SourceTimezone string                 `json:"source_timezone"`
 }
 
+// TrackingItemCreateDueInferencePeriod defines model for TrackingItemCreate.DueInference.Period.
+type TrackingItemCreateDueInferencePeriod string
+
 // TrackingItemCreateKind defines model for TrackingItemCreate.Kind.
 type TrackingItemCreateKind string
 
 // TrackingItemFields defines model for TrackingItemFields.
 type TrackingItemFields struct {
-	Content        string                 `json:"content"`
-	DueAt          *time.Time             `json:"due_at"`
+	Content string `json:"content"`
+
+	// DueAt Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+	DueAt *time.Time `json:"due_at"`
+
+	// DueInference Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text.
+	DueInference *struct {
+		EndDate openapi_types.Date                   `json:"end_date"`
+		Period  TrackingItemFieldsDueInferencePeriod `json:"period"`
+	} `json:"due_inference,omitempty"`
 	DueText        *string                `json:"due_text"`
 	Kind           TrackingItemFieldsKind `json:"kind"`
 	SourceDate     openapi_types.Date     `json:"source_date"`
 	SourceRef      string                 `json:"source_ref"`
 	SourceTimezone string                 `json:"source_timezone"`
 }
+
+// TrackingItemFieldsDueInferencePeriod defines model for TrackingItemFields.DueInference.Period.
+type TrackingItemFieldsDueInferencePeriod string
 
 // TrackingItemFieldsKind defines model for TrackingItemFields.Kind.
 type TrackingItemFieldsKind string
@@ -6559,8 +6679,16 @@ type TrackingItemResult struct {
 
 // TrackingItemUpdate defines model for TrackingItemUpdate.
 type TrackingItemUpdate struct {
-	Content          string                   `json:"content"`
-	DueAt            *time.Time               `json:"due_at"`
+	Content string `json:"content"`
+
+	// DueAt Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+	DueAt *time.Time `json:"due_at"`
+
+	// DueInference Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text.
+	DueInference *struct {
+		EndDate openapi_types.Date                   `json:"end_date"`
+		Period  TrackingItemUpdateDueInferencePeriod `json:"period"`
+	} `json:"due_inference,omitempty"`
 	DueText          *string                  `json:"due_text"`
 	ExpectedRevision int64                    `json:"expected_revision"`
 	Id               string                   `json:"id"`
@@ -6570,6 +6698,9 @@ type TrackingItemUpdate struct {
 	SourceTimezone   string                   `json:"source_timezone"`
 	Status           TrackingItemUpdateStatus `json:"status"`
 }
+
+// TrackingItemUpdateDueInferencePeriod defines model for TrackingItemUpdate.DueInference.Period.
+type TrackingItemUpdateDueInferencePeriod string
 
 // TrackingItemUpdateKind defines model for TrackingItemUpdate.Kind.
 type TrackingItemUpdateKind string

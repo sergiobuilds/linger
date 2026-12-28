@@ -404,7 +404,16 @@ describe("AgentManager HTTP adapter", () => {
     const request = {
       specific: ["clients → remind directly"],
       openItems: [
-        { content: "Wait for Lisa to reply with the quote" },
+        {
+          content: "Wait for Lisa to reply with the quote",
+          dueText: "next week",
+          sourceDate: "2026-10-17",
+        },
+        {
+          content: "Submit report",
+          dueAt: "2026-10-23T23:59:59Z",
+          dueInferred: true,
+        },
         { content: "Meet the client", dueAt: "2026-10-23T07:00:00Z" },
       ],
     };
@@ -451,6 +460,8 @@ describe("AgentManager HTTP adapter", () => {
       { ...request, specific: ["x".repeat(201)] },
       { ...request, openItems: [{ content: "" }] },
       { ...request, openItems: [{ content: "x", dueAt: "soon" }] },
+      { ...request, openItems: [{ content: "x", dueInferred: "yes" }] },
+      { ...request, openItems: [{ content: "x", dueText: "a".repeat(501) }] },
       { specific: [] },
     ])
       expect((await post(url, invalid)).status).toBe(400);

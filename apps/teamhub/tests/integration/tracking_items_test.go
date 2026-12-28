@@ -112,6 +112,73 @@ func TestTrackingItemsVersionedOwnerCommands(t *testing.T) {
 	}
 }
 
+func TestTrackingItemsInferredDeadline(t *testing.T) {
+	allowParallelIntegrationTest(t)
+	ctx := t.Context()
+	pool, err := pgxpool.New(ctx, newIntegrationDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	svc := reminder.NewTrackingService(pool)
+	owner := reminder.TrackingOwner{TenantID: acmeTenant, ActorID: "actor_acme_alice"}
+	wording := "next week"
+	inference := reminder.DueInference{EndDate: "2027-01-03", Period: "day"}
+	fields := reminder.TrackingFields{Kind: "todo", Content: "Submit report", DueText: &wording, DueInference: &inference, SourceRef: "message:one", SourceDate: "2026-12-21", SourceTimezone: "Asia/Shanghai"}
+	result, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Create: []reminder.TrackingCreate{{TrackingFields: fields, IdempotencyKey: "report"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := result.Items[0]
+	want := time.Date(2027, 1, 3, 15, 59, 59, 0, time.UTC)
+	if current.DueAt == nil || !current.DueAt.Equal(want) || current.DueInference == nil || *current.DueInference != inference {
+		t.Fatalf("missing estimated end: %+v", current)
+	}
+	queries := store.New(pool)
+	preview, err := queries.ListProactiveTrackingItems(ctx, store.ListProactiveTrackingItemsParams{TenantID: owner.TenantID, OwnerActorID: owner.ActorID})
+	if err != nil || len(preview) != 1 || !preview[0].DueInferred || !preview[0].DueAt.Time.Equal(want) {
+		t.Fatalf("preview: %+v %v", preview, err)
+	}
+	rows, err := queries.ListOpenTrackingItemsByID(ctx, store.ListOpenTrackingItemsByIDParams{TenantID: owner.TenantID, OwnerActorID: owner.ActorID, Ids: []string{current.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, _ := reminder.PlanPrompt(nil, rows)
+	if !strings.Contains(plan, "estimated period end") || !strings.Contains(plan, "next week (as of 2026-12-21)") {
+		t.Fatal(plan)
+	}
+	update := func() {
+		t.Helper()
+		change := reminder.TrackingUpdate{TrackingFields: fields, TrackingVersion: reminder.TrackingVersion{ID: current.ID, ExpectedRevision: current.Revision}, Status: "open"}
+		next, err := svc.Apply(ctx, owner, reminder.TrackingChanges{Update: []reminder.TrackingUpdate{change}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		current = next.Items[0]
+	}
+	// A legacy writer can echo the instant and wording without the new field.
+	fields.DueInference = nil
+	fields.DueAt = current.DueAt
+	fields.SourceDate = "2026-12-27"
+	fields.SourceTimezone = "UTC"
+	fields.Content = "Submit revised report"
+	update()
+	if current.DueInference == nil || current.SourceDate != "2026-12-21" || current.SourceTimezone != "Asia/Shanghai" {
+		t.Fatal("progress lost provenance")
+	}
+	// Even an identical instant can become an explicit deadline.
+	fields.DueText = nil
+	update()
+	if current.DueInference != nil || current.DueAt == nil || !current.DueAt.Equal(want) {
+		t.Fatal("confirmation kept estimate")
+	}
+	fields.DueAt = nil
+	update()
+	if current.DueAt != nil || current.DueInference != nil {
+		t.Fatal("withdrawal retained timing")
+	}
+}
+
 func TestTrackingItemsRelativeDeadlineProgress(t *testing.T) {
 	allowParallelIntegrationTest(t)
 	ctx := t.Context()

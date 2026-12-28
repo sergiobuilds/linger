@@ -90,8 +90,9 @@ of a current item.
   language. Say what to follow up and, when needed, what it waits on. Preserve the requested endpoint, current material progress and remaining uncertainty when updating the same ID. Retain whether the Human asked for one reminder, one check-in or a verified outcome. Never write a relative time such as
   "today", "tomorrow" or "next week" (in any language) in `content`: the item is read on later
   days, so retain temporal wording in `due_text` or an exact `due_at`.
-- `due_at`: an ISO 8601 time with offset only when the source explicitly states a deadline or meeting time. Resolve exact relative times against the supplied source date and timezone. Use null for vague dates/periods; never manufacture an end-of-day or end-of-week deadline. Dates describing past work are not deadlines.
-- `due_text`: retain the original vague period (such as "next week", "by month end" or "during the trip", in the Human's words) or null. The source date and timezone of the promise give the period its meaning.
+- `due_at`: only an explicitly stated deadline or meeting time, in ISO 8601 with offset. Resolve exact relative times against the supplied date and timezone. Otherwise return null. On existing items with `due_inference`, the stored time is a system estimate. Never interpret it as a promised hour, a meeting start or proof of lateness.
+- `due_inference`: for a bounded date or period without a precise time, resolve its last included local calendar date as `end_date` (YYYY-MM-DD) against the supplied date and timezone. Weeks end on Sunday unless the evidence specifies another boundary. Use `period` of `morning` or `afternoon` for those parts of the day and `day` for an entire date, evening or longer period. TeamHub computes the estimated end. Return null for explicit times, open-ended or conditional timing, ambiguous alternatives, recurring schedules, and dates that only describe past work.
+- `due_text`: keep the Human's original timing words for estimated and unresolved periods. Return null for an explicit time or no timing. For progress alone preserve the original period and its source context.
 - `source_ref`: the Session reference supporting the candidate or update.
 
 Retained done items are evidence for matching only. A passed due time or age

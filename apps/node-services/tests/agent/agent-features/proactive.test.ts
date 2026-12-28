@@ -106,6 +106,36 @@ describe("proactive reviewRoom", () => {
     expect(event.length + 12000).toBeLessThan(19000);
   });
 
+  it("keeps relative context only for unresolved times and labels estimates", async () => {
+    const open_items = [
+      {
+        id: "a",
+        kind: "todo",
+        content: "Send prices",
+        due_at: "2026-10-25T15:59:59Z",
+        due_inferred: true,
+        due_text: "next week",
+        source_date: "2026-10-17",
+      },
+      {
+        id: "b",
+        kind: "todo",
+        content: "Check sample",
+        due_text: "on arrival",
+        source_date: "2026-10-23",
+      },
+    ];
+    const { client, queued } = fakeClient([{ ...window(0), open_items }]);
+    await reviewRoom({ client }, "room_one", "agent_one");
+    expect(queued[0]).toContain(
+      "Send prices (estimated end 2026-10-25T23:59+08:00)",
+    );
+    expect(queued[0]).not.toContain("next week");
+    expect(queued[0]).toContain(
+      'Check sample (as of 2026-10-23: "on arrival")',
+    );
+  });
+
   it("wakes AnotherMe to judge every window itself", async () => {
     const owned = {
       ...window(0),
@@ -238,6 +268,16 @@ describe("proactive feature", () => {
         specific: ["clients → remind directly"],
         openItems: [
           { content: "Meet the client", dueAt: "2026-10-23T07:00:00Z" },
+          {
+            content: "Send prices",
+            dueAt: "2026-10-25T15:59:59Z",
+            dueInferred: true,
+          },
+          {
+            content: "Check sample",
+            dueText: "on arrival",
+            sourceDate: "2026-10-23",
+          },
         ],
       },
       new Date("2026-10-23T02:00:00Z"),
@@ -251,6 +291,12 @@ describe("proactive feature", () => {
     expect(instructions).toContain(`- ${PROACTIVE_RULES[0]}`);
     expect(instructions).toContain("Meet the client (due");
     expect(instructions).toContain("in 5 hours");
+    expect(instructions).toContain(
+      "Send prices (estimated end 2026-10-25T23:59+08:00)",
+    );
+    expect(instructions).toContain(
+      'Check sample (as of 2026-10-23: "on arrival")',
+    );
     // The test environment pins TZ to Asia/Shanghai.
     expect(instructions).toContain("2026-10-23T15:00+08:00, in 5 hours");
   });

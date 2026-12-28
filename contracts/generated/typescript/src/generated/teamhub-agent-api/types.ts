@@ -2145,8 +2145,18 @@ export interface components {
       /** @enum {string} */
       kind: "todo" | "question" | "meeting";
       content: string;
-      /** Format: date-time */
+      /**
+       * Format: date-time
+       * @description Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+       */
       due_at: string | null;
+      /** @description Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text. */
+      due_inference?: {
+        /** Format: date */
+        end_date: string;
+        /** @enum {string} */
+        period: "day" | "morning" | "afternoon";
+      };
       due_text: string | null;
       source_ref: string;
       /** Format: date */

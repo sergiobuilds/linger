@@ -19,7 +19,25 @@ const fields = {
       z.null().describe("No explicit time."),
     ])
     .describe(
-      "Only an explicit deadline or meeting time; never invent a time for a vague period.",
+      "Explicit deadline or meeting time. Send null for a new estimate and keep due_inference on later reads and edits.",
+    ),
+  due_inference: z
+    .object({
+      end_date: z.iso
+        .date()
+        .describe(
+          "Last included date in the source timezone. Weeks end on Sunday unless specified otherwise.",
+        ),
+      period: z
+        .enum(["day", "morning", "afternoon"])
+        .describe(
+          "Local period ending at 23:59:59, noon or 18:00 respectively.",
+        ),
+    })
+    .strict()
+    .optional()
+    .describe(
+      "Only for a bounded period without an explicit time. Retain due_text. TeamHub computes due_at as an estimate for planning.",
     ),
   due_text: z
     .union([
@@ -27,7 +45,7 @@ const fields = {
       z.null().describe("No vague period."),
     ])
     .describe(
-      "Original vague period, interpreted using source_date and source_timezone.",
+      "Original estimated or unresolved period, interpreted using source_date and source_timezone.",
     ),
   source_ref: z
     .string()

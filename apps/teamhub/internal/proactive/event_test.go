@@ -10,10 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/composio"
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/reminder"
+	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 
 	agentapi "github.com/simplexai-labs/linger/contracts-go/nodeservicesinternal"
 )
@@ -109,6 +111,20 @@ func TestManualEventSaysWhatChangedAndWhen(t *testing.T) {
 	text := eventText("[e]", Event{Source: "flight", Summary: ManualEventSummary("delay", &at, "delayed")}, "", receivedAt)
 	if !strings.Contains(text, "<event>\nApp: flight\nReceived: 2026-11-22 14:52 +08:00\nChange: delay\nTime: 2026-11-22 15:01 +08:00\ndelayed\n</event>") {
 		t.Fatalf("wake text=%q", text)
+	}
+}
+
+func TestPreviewOnlyFallsBackToWordingWithoutAnInstant(t *testing.T) {
+	row := store.ListProactiveTrackingItemsRow{Content: "Send report", DueText: pgtype.Text{String: "next week", Valid: true}, SourceDate: "2026-12-21"}
+	open := previewItem(row)
+	if open.DueText == nil || *open.DueText != "next week" || open.SourceDate == nil || *open.SourceDate != row.SourceDate || open.DueAt != nil {
+		t.Fatalf("missing relative context: %+v", open)
+	}
+	row.DueAt = pgtype.Timestamptz{Valid: true, Time: time.Now()}
+	row.DueInferred = true
+	open = previewItem(row)
+	if open.DueText != nil || open.SourceDate != nil || open.DueAt == nil || open.DueInferred == nil || !*open.DueInferred {
+		t.Fatalf("invalid estimate: %+v", open)
 	}
 }
 

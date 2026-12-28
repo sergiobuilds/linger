@@ -31,10 +31,28 @@ type WindowMessage struct {
 
 // OpenItem is one current Tracking Item given to the review.
 type OpenItem struct {
-	ID      string     `json:"id"`
-	Kind    string     `json:"kind"`
-	Content string     `json:"content"`
-	DueAt   *time.Time `json:"due_at,omitempty"`
+	ID          string     `json:"id"`
+	Kind        string     `json:"kind"`
+	Content     string     `json:"content"`
+	DueAt       *time.Time `json:"due_at,omitempty"`
+	DueInferred *bool      `json:"due_inferred,omitempty"`
+	DueText     *string    `json:"due_text,omitempty"`
+	SourceDate  *string    `json:"source_date,omitempty"`
+}
+
+// Keep dates and wording together only when the preview lacks a usable instant.
+func previewItem(item store.ListProactiveTrackingItemsRow) OpenItem {
+	open := OpenItem{ID: item.ID, Kind: item.Kind, Content: item.Content}
+	if item.DueAt.Valid {
+		open.DueAt = &item.DueAt.Time
+		if item.DueInferred {
+			open.DueInferred = &item.DueInferred
+		}
+	} else if item.DueText.Valid {
+		open.DueText = &item.DueText.String
+		open.SourceDate = &item.SourceDate
+	}
+	return open
 }
 
 // Window is the next unjudged window of twenty, when one is complete, with what
@@ -96,12 +114,7 @@ func (s *Service) NextWindow(ctx context.Context, agentManagementID, roomID stri
 		window.Messages = append(window.Messages, WindowMessage{ID: row.ID, Author: author, Text: row.Body, CreatedAt: row.CreatedAt.Time})
 	}
 	for _, item := range items {
-		open := OpenItem{ID: item.ID, Kind: item.Kind, Content: item.Content}
-		if item.DueAt.Valid {
-			due := item.DueAt.Time
-			open.DueAt = &due
-		}
-		window.OpenItems = append(window.OpenItems, open)
+		window.OpenItems = append(window.OpenItems, previewItem(item))
 	}
 	return window, nil
 }

@@ -2290,6 +2290,9 @@ components:
               dueAt:
                 type: string
                 format: date-time
+              dueInferred: { type: boolean }
+              dueText: { type: string, maxLength: 500 }
+              sourceDate: { type: string }
     ProactiveEventJudgement:
       type: object
       additionalProperties: false

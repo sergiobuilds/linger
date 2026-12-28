@@ -45,6 +45,98 @@ const input = {
   sessions: [{ path: source, content: "Next week pricing" }],
 };
 describe("nightly tracking reconciliation", () => {
+  it("sends the resolved local period to TeamHub and leaves unbounded timing alone", async () => {
+    const { store, apply } = setup();
+    const due_inference = { end_date: "2026-10-25", period: "day" };
+    await updateTrackingItems(input, store, async ({ schema, system }) => {
+      expect(system).toContain("Weeks end on Sunday");
+      expect(JSON.stringify(schema)).toContain("due_inference");
+      return {
+        create: [
+          { ...fields, due_inference },
+          {
+            ...fields,
+            content: "Inspect sample",
+            due_text: "on arrival",
+            due_inference: null,
+          },
+        ],
+      };
+    });
+    const created = apply.mock.calls[0]![1].create;
+    expect(created[0]).toMatchObject({
+      due_at: null,
+      due_inference,
+      due_text: "next week",
+      source_date: input.date,
+      source_timezone: localTimeZone(),
+    });
+    expect(created[1]).toMatchObject({ due_at: null, due_text: "on arrival" });
+    expect(created[1]?.due_inference).toBeUndefined();
+  });
+
+  it.each(["progress", "confirmed", "withdrawn", "postponed", "repeated"])(
+    "reconciles an estimate on %s evidence",
+    async (change) => {
+      const original = {
+        ...item(1),
+        due_inference: { end_date: "2026-10-18", period: "day" as const },
+        due_at: "2026-10-18T23:59:59Z",
+        source_date: "2026-10-10",
+        source_timezone: "UTC",
+      };
+      const { store, apply } = setup([original]);
+      const next = { end_date: "2026-10-25", period: "day" };
+      await updateTrackingItems(input, store, async ({ user }) =>
+        JSON.parse(user).phase === "extract"
+          ? { create: [] }
+          : {
+              matched: [],
+              update: [
+                {
+                  ...fields,
+                  id: original.id,
+                  status: "open",
+                  content:
+                    change === "progress"
+                      ? "Revised pricing"
+                      : original.content,
+                  deadline_changed:
+                    change !== "progress" && change !== "repeated",
+                  due_at:
+                    change === "confirmed" ? "2026-10-18T12:00:00Z" : null,
+                  due_inference: change === "postponed" ? next : null,
+                  due_text: change === "postponed" ? fields.due_text : null,
+                },
+              ],
+            },
+      );
+      const [update] = apply.mock.calls[0]![1].update;
+      if (change === "repeated") {
+        expect(update).toBeUndefined();
+      } else if (change === "progress") {
+        expect(update).toMatchObject({
+          due_at: "2026-10-18T23:59:59.000Z",
+          due_text: "next week",
+          due_inference: original.due_inference,
+          source_date: original.source_date,
+          source_timezone: "UTC",
+        });
+      } else if (change === "postponed") {
+        expect(update).toMatchObject({
+          due_at: null,
+          due_inference: next,
+          source_date: input.date,
+        });
+      } else {
+        expect(update?.due_inference).toBeUndefined();
+        expect(update?.due_at).toBe(
+          change === "confirmed" ? "2026-10-18T12:00:00.000Z" : null,
+        );
+      }
+    },
+  );
+
   it("counts a due_text in characters, not UTF-16 code units", async () => {
     const { store, apply } = setup();
     // 300 astral characters are 600 UTF-16 code units: past a 500-unit

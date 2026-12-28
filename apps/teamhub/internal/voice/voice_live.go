@@ -253,6 +253,7 @@ func (s *Service) executeVoiceLiveTool(ctx context.Context, session voicelive.Se
 			entry := map[string]string{"content": voicelive.Snippet(item.Content), "kind": item.Kind}
 			if item.DueText != nil && *item.DueText != "" {
 				entry["due"] = *item.DueText
+				entry["source_date"] = item.SourceDate
 			} else if item.DueAt != nil {
 				entry["due"] = item.DueAt.In(time.Local).Format("01-02 15:04")
 			}
