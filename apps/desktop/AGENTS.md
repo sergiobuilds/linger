@@ -1236,7 +1236,9 @@ Gateway and runs Agents. The daemon exits with the app.
   (`src/main/imessage-teamhub.ts`, extended with `getMessage`,
   `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`, `cancelRoomRun`,
   and `decide`).
-  `hybrid-delegation-protocol.ts` validates `handoffId` tokens,
+  `hybrid-delegation-protocol.ts` validates `handoffId` tokens
+  directly against `HANDOFF_ID_RE` (rejecting >128-char, BiDi, zero-width, BOM,
+  and lone-surrogate values without silent truncation/rewriting),
   single-line-sanitizes `goal` and metadata (stripping control/BiDi/unpaired-surrogate
   chars without splitting UTF-16 surrogate pairs), gates optional
   `stuckSignal`, `completedReceipts` (capped at 32 while preserving irreversible
@@ -1244,7 +1246,9 @@ Gateway and runs Agents. The daemon exits with the app.
   `handoffReason === "stuck_fallback"`, keeps strict silent/isolated framing for
   `explicit_background` (`[Skydive Background Handoff ...]`), and formats
   foreground-yielded takeover framing (`[Skydive Stuck-Fallback Handoff ...]`,
-  allowing `ui.app(...)` / `ui.humanPage()` on the target live window and
+  attaching to already-open live application/browser windows via `ui.app(...)`
+  using `Target`, allowing `ui.humanPage(homeURL)` with an explicit URL only
+  when opening a fresh signed-in zero-CDP window with no live form state, and
   rendering `Completed Steps (DO NOT REPLAY ALREADY COMPLETED ACTIONS)` +
   `Side-Effect Warning`) for `stuck_fallback`.
   `HybridRoomSession` (`src/main/hybrid-room-session.ts`) owns `(tenantId,

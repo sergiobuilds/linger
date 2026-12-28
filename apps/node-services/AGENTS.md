@@ -95,11 +95,13 @@
   `channelGuidance("skydive")` for the built-in `"skydive"` Channel Room:
   silent background-only execution (isolated headless/Agent browser, no
   foreground focus steal) for `[Skydive Background Handoff ...]` requests, and
-  foreground-yielded live-window continuation (`ui.app(...)` / `ui.humanPage()`
-  to preserve login sessions and unsaved form state while obeying completed and
-  irreversible receipt guards) for `[Skydive Stuck-Fallback Handoff ...]`
-  requests, with no CAPTCHA bypass, no re-delegation, and concise plain-text
-  replies in all cases.
+  foreground-yielded live-window continuation (attaching to the already-open
+  target application or browser window via `ui.app(...)` using `Target` to
+  preserve login sessions and unsaved form state, or `ui.humanPage(homeURL)`
+  with an explicit URL only when opening a fresh signed-in zero-CDP window with
+  no live form state, while obeying completed and irreversible receipt guards)
+  for `[Skydive Stuck-Fallback Handoff ...]` requests, with no CAPTCHA bypass,
+  no re-delegation, and concise plain-text replies in all cases.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's

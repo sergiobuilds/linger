@@ -32,10 +32,10 @@ describe("channelGuidance", () => {
     expect(guidance.note).toContain("[Skydive Stuck-Fallback Handoff ...]");
     expect(guidance.note).toContain("yielded the foreground");
     expect(guidance.note).toContain("ui.app(...)");
-    expect(guidance.note).toContain("ui.humanPage()");
-    expect(guidance.note).toContain(
-      "never replaying completed or irreversible",
-    );
+    expect(guidance.note).toContain("list_windows");
+    expect(guidance.note).toContain("ui.humanPage(homeURL)");
+    expect(guidance.note).not.toContain("ui.humanPage()");
+    expect(guidance.note).toContain("never replay completed or irreversible");
     expect(guidance.note).toContain("Never bypass CAPTCHAs");
     expect(guidance.note).toContain("do not re-delegate back to Skydive");
     expect(guidance.note).toContain("plain text");
@@ -48,7 +48,9 @@ describe("channelGuidance", () => {
     for (const rendered of [full, compact, minimal]) {
       expect(rendered).toContain("[Skydive Background Handoff ...]");
       expect(rendered).toContain("[Skydive Stuck-Fallback Handoff ...]");
-      expect(rendered).toContain("ui.humanPage()");
+      expect(rendered).toContain("ui.app(...)");
+      expect(rendered).toContain("ui.humanPage(homeURL)");
+      expect(rendered).not.toContain("ui.humanPage()");
     }
   });
 

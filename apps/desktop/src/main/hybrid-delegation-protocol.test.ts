@@ -91,6 +91,11 @@ describe("hybrid-delegation-protocol", () => {
       "-ho_1",
       "ho_1.",
       "ho_1]",
+      "a".repeat(129),
+      "ho_\u202E1",
+      "ho_\u200B1",
+      "\uFEFFho_1",
+      "ho_\uD8001",
     ]) {
       expect(
         parseDelegationRequest({
@@ -308,7 +313,8 @@ describe("hybrid-delegation-protocol", () => {
     );
     expect(cuaPrompt).toContain("yielded the foreground to you");
     expect(cuaPrompt).toContain("`ui.app(...)`");
-    expect(cuaPrompt).toContain("`ui.humanPage()`");
+    expect(cuaPrompt).toContain("`list_windows`");
+    expect(cuaPrompt).not.toContain("ui.humanPage()");
     expect(cuaPrompt).toContain("NEVER replay completed or irreversible steps");
     expect(cuaPrompt).toContain("Do not re-delegate back to Skydive.");
 
@@ -334,7 +340,8 @@ describe("hybrid-delegation-protocol", () => {
       "[Skydive Stuck-Fallback Handoff handoffId=ho_sf_browser_1 tier=browser depth=1 signal=static_no_progress]",
     );
     expect(browserPrompt).toContain("`ui.page(...)`");
-    expect(browserPrompt).toContain("`ui.humanPage()`");
+    expect(browserPrompt).toContain("`ui.humanPage(homeURL)`");
+    expect(browserPrompt).not.toContain("ui.humanPage()");
     expect(browserPrompt).toContain("yielded the foreground to you");
 
     const piReq = parseDelegationRequest({
@@ -357,7 +364,8 @@ describe("hybrid-delegation-protocol", () => {
     expect(piPrompt).toContain(
       "[Skydive Stuck-Fallback Handoff handoffId=ho_sf_pi_1 tier=pi depth=1 signal=stall_budget_exhausted]",
     );
-    expect(piPrompt).toContain("`ui.app(...)` or `ui.humanPage()`");
+    expect(piPrompt).toContain("`ui.app(...)`");
+    expect(piPrompt).not.toContain("ui.humanPage()");
     expect(piPrompt).toContain("Do not re-delegate back to Skydive.");
   });
 

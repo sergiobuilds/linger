@@ -236,9 +236,9 @@ export function parseDelegationRequest(
   }
   const p = pktRaw as Record<string, unknown>;
   if (p.schemaVersion !== 1) return undefined;
-  const rawHandoffId = sanitizeSingleLine(p.handoffId, 128);
-  const handoffId =
-    rawHandoffId && HANDOFF_ID_RE.test(rawHandoffId) ? rawHandoffId : undefined;
+  const rawHandoffId =
+    typeof p.handoffId === "string" ? p.handoffId.replace(/^ +| +$/g, "") : "";
+  const handoffId = HANDOFF_ID_RE.test(rawHandoffId) ? rawHandoffId : undefined;
   const goal = sanitizeSingleLine(p.goal, 4_000);
   const originEngine =
     p.originEngine === "skydive" || p.originEngine === "linger_cua"
@@ -339,15 +339,15 @@ export function formatDelegatedPrompt(req: ParsedDelegationRequest): string {
   appendReceiptLines(lines, req.packet);
   if (req.tier === "cua") {
     lines.push(
-      "Execution Constraints: Skydive hit a snag, exited to idle, and yielded the foreground to you. Attach to the target live window (`ui.app(...)` for native desktop apps, or `ui.humanPage()` if continuing on a live browser window) so existing login sessions and unsaved form state are preserved. Inspect the current screen/DOM state first before acting, NEVER replay completed or irreversible steps listed above, and NEVER attempt to solve or bypass CAPTCHAs or human-verification challenges (stop and ask the user if one appears). Do not re-delegate back to Skydive. When done, reply concisely in plain text with the result.",
+      "Execution Constraints: Skydive hit a snag, exited to idle, and yielded the foreground to you. Attach to the already-open target application or browser window via `ui.app(...)` using `Target` (locating the live window via `list_windows` without launching a new window or reloading the tab) so existing login sessions and unsaved form state are preserved. Inspect the current screen/DOM state first before acting, NEVER replay completed or irreversible steps listed above, and NEVER attempt to solve or bypass CAPTCHAs or human-verification challenges (stop and ask the user if one appears). Do not re-delegate back to Skydive. When done, reply concisely in plain text with the result.",
     );
   } else if (req.tier === "browser") {
     lines.push(
-      "Execution Constraints: Skydive hit a snag, exited to idle, and yielded the foreground to you. Continue this web task using the isolated Agent browser (`ui.page(...)`) for the target URL, or `ui.humanPage()` if continuing on the target live browser window is required to preserve an existing login session or unsaved form state. Inspect current state first before acting, NEVER replay completed or irreversible steps listed above, and NEVER attempt to solve or bypass CAPTCHAs or human-verification challenges (stop and ask the user if one appears). Do not re-delegate back to Skydive. When done, reply concisely in plain text with the result.",
+      "Execution Constraints: Skydive hit a snag, exited to idle, and yielded the foreground to you. Continue this web task using the isolated Agent browser (`ui.page(...)`) for the target URL, or `ui.humanPage(homeURL)` (always passing an explicit URL) only if opening a fresh signed-in zero-CDP window is needed with no live mid-form state to preserve. Inspect current state first before acting, NEVER replay completed or irreversible steps listed above, and NEVER attempt to solve or bypass CAPTCHAs or human-verification challenges (stop and ask the user if one appears). Do not re-delegate back to Skydive. When done, reply concisely in plain text with the result.",
     );
   } else {
     lines.push(
-      "Execution Constraints: Skydive hit a snag, exited to idle, and yielded the foreground to you. Inspect current state first before acting, continue from the target context (`ui.app(...)` or `ui.humanPage()` allowed on the target live window when needed to preserve login or form state), NEVER replay completed or irreversible steps listed above, and NEVER attempt to solve or bypass CAPTCHAs or human-verification challenges (stop and ask the user if one appears). Do not re-delegate back to Skydive. When done, reply concisely in plain text with the result.",
+      "Execution Constraints: Skydive hit a snag, exited to idle, and yielded the foreground to you. Inspect current state first before acting, attach to the already-open target application or browser window via `ui.app(...)` using `Target` (locating the live window via `list_windows` without launching a new window or reloading the tab) when live window state must be preserved, NEVER replay completed or irreversible steps listed above, and NEVER attempt to solve or bypass CAPTCHAs or human-verification challenges (stop and ask the user if one appears). Do not re-delegate back to Skydive. When done, reply concisely in plain text with the result.",
     );
   }
   return lines.join("\n");
