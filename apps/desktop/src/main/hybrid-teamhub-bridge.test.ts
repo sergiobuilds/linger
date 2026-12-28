@@ -2280,4 +2280,305 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
       await coordinator.stop("quit");
     }
   });
+
+  it("prefers running handoffs over awaiting_approval for replies/cards and unblocks resolved cards per handoff", async () => {
+    const bus = new EventBus();
+    const daemon = new FakeDaemon();
+    const skydive = new FakeSkydive();
+    const teamhub = new FakeHybridTeamHub();
+    const coordinator = new HybridCuaCoordinatorModule({
+      backgroundSyncDebounceMs: 0,
+      daemon,
+      skydive,
+    });
+    const bridge = new HybridTeamHubBridgeModule({
+      teamhub,
+      coordinator,
+      skydive,
+      sseReconnectBaseMs: 5,
+    });
+    const ctx = makeFakeContext(bus);
+    await coordinator.start(ctx);
+    await bridge.start(ctx);
+
+    try {
+      // H1 starts and blocks on decision card C1.
+      teamhub.latestSeq = 400;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_h1" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_h1",
+          handoffId: "handoff_h1",
+          goal: "Task H1",
+        }),
+      );
+      await vi.waitFor(() => expect(teamhub.eventsCalls).toHaveLength(1));
+
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 401,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_card_c1",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                title: "Approve H1",
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_h1" &&
+              c.params.kind === "approval_needed",
+          ),
+        ).toBe(true);
+      });
+
+      // H2 starts while H1 is awaiting_approval and replies WITHOUT a handoffId tag:
+      // must match H2 (running), NOT H1 (awaiting_approval).
+      teamhub.postResult = { ok: true, value: { messageId: "msg_h2" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_h2",
+          handoffId: "handoff_h2",
+          goal: "Task H2",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_h2" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 402,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_reply_h2",
+              message_kind: "conversation",
+              author: { kind: "agent" },
+              raw_message: "H2 plain-text answer without explicit tag.",
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_h2" &&
+              c.params.kind === "completed",
+          ),
+        ).toBe(true);
+      });
+      expect(
+        skydive.rpcCalls.some(
+          (c) =>
+            c.method === "session.inject_background_note" &&
+            c.params.handoffId === "handoff_h1" &&
+            c.params.kind === "completed",
+        ),
+      ).toBe(false);
+
+      // H3 starts while H1 is still awaiting C1, and posts decision card C3:
+      // C3 must bind to H3 (running), so Run 3 completing while C3 is pending
+      // does NOT prematurely complete H3.
+      teamhub.postResult = { ok: true, value: { messageId: "msg_h3" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_h3",
+          handoffId: "handoff_h3",
+          goal: "Task H3",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_h3" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 403,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_card_c3",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                title: "Approve H3",
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_h3" &&
+              c.params.kind === "approval_needed",
+          ),
+        ).toBe(true);
+      });
+
+      // Run 3 finishes while H3 is awaiting approval on C3: must NOT complete H3.
+      teamhub.runtimePresentationRunsByMessageId.set("msg_h3", [
+        {
+          run_id: "run_h3_initial",
+          room_id: "room_skydive_1",
+          status: "completed",
+          replied: false,
+          event_ordinal: 1,
+          created_at: "2026-12-28T14:20:00Z",
+          updated_at: "2026-12-28T14:20:05Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 404,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_h3_initial", status: "completed" } },
+        }),
+      });
+
+      // Approve H1's card C1 while H3's card C3 is STILL pending: H1 must
+      // unblock to running independently, so H1's silent continuation run
+      // completes H1 while H3 stays awaiting_approval.
+      teamhub.messagesById.set("msg_card_c1", {
+        id: "msg_card_c1",
+        card: {
+          intent: "decision_requested",
+          status: "approved",
+          title: "Approve H1",
+        },
+      } as TeamHubMessage);
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 405,
+          event_type: "card.changed",
+          payload: { message_id: "msg_card_c1" },
+        }),
+      });
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 406,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_runtime_h1_cont",
+              message_kind: "agent_runtime",
+              card_context_message_id: "msg_card_c1",
+              author: { kind: "human" },
+              raw_message: "@Another Me approved H1",
+            },
+          },
+        }),
+      });
+      teamhub.runtimePresentationRunsByMessageId.set("msg_h1", []);
+      teamhub.runtimePresentationRunsByMessageId.set("msg_runtime_h1_cont", [
+        {
+          run_id: "run_h1_cont",
+          room_id: "room_skydive_1",
+          status: "completed",
+          replied: false,
+          event_ordinal: 1,
+          created_at: "2026-12-28T14:21:00Z",
+          updated_at: "2026-12-28T14:21:05Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 407,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_h1_cont", status: "completed" } },
+        }),
+      });
+
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_h1" &&
+              c.params.kind === "completed",
+          ),
+        ).toBe(true);
+      });
+      expect(
+        skydive.rpcCalls.some(
+          (c) =>
+            c.method === "session.inject_background_note" &&
+            c.params.handoffId === "handoff_h3" &&
+            c.params.kind === "completed",
+        ),
+      ).toBe(false);
+
+      // Re-dispatching H3 confirms H3 is still active (awaiting_approval), NOT completed.
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_h3_dup",
+          handoffId: "handoff_h3",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find((c) => c.params.requestId === "req_h3_dup")
+            ?.params,
+        ).toMatchObject({
+          ok: true,
+          accepted: true,
+          handoffId: "handoff_h3",
+        });
+      });
+    } finally {
+      await bridge.stop("quit");
+      await coordinator.stop("quit");
+    }
+  });
 });

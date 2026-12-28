@@ -550,7 +550,22 @@ export class HybridTeamHubSseWatcher {
       (!fetched.ok && fetched.status === 404);
     if (resolved) {
       this.#host.pendingDecisionMessageIds.delete(messageId);
-      if (this.#host.pendingDecisionMessageIds.size === 0) {
+      const ownerHandoffId = this.#decisionCardHandoffs.get(messageId);
+      if (ownerHandoffId) {
+        let ownerHasOtherPendingCard = false;
+        for (const pendingId of this.#host.pendingDecisionMessageIds) {
+          if (this.#decisionCardHandoffs.get(pendingId) === ownerHandoffId) {
+            ownerHasOtherPendingCard = true;
+            break;
+          }
+        }
+        if (!ownerHasOtherPendingCard) {
+          const owner = this.#host.trackedHandoffs.get(ownerHandoffId);
+          if (owner?.status === "awaiting_approval") {
+            owner.status = "running";
+          }
+        }
+      } else if (this.#host.pendingDecisionMessageIds.size === 0) {
         for (const h of this.#host.trackedHandoffs.values()) {
           if (h.status === "awaiting_approval") {
             h.status = "running";
@@ -642,11 +657,15 @@ export class HybridTeamHubSseWatcher {
   }
 
   #oldestActiveHandoff(): TrackedHandoff | undefined {
+    let awaitingFallback: TrackedHandoff | undefined;
     for (const h of this.#host.trackedHandoffs.values()) {
-      if (h.status === "running" || h.status === "awaiting_approval") {
+      if (h.status === "running") {
         return h;
       }
+      if (!awaitingFallback && h.status === "awaiting_approval") {
+        awaitingFallback = h;
+      }
     }
-    return undefined;
+    return awaitingFallback;
   }
 }
