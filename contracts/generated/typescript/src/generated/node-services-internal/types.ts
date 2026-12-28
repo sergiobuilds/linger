@@ -1180,6 +1180,8 @@ export interface components {
         content: string;
         /** Format: date-time */
         dueAt?: string;
+        dueText?: string;
+        sourceDate?: string;
       }[];
     };
     /** @description The rules Another Me applies when it is woken with the event. */
@@ -3539,7 +3541,10 @@ export interface operations {
   judgeProactiveEvent: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Unicode code points in the trimmed event summary TeamHub appends to the instructions. When omitted, reserve the maximum length. */
+        "X-Linger-Event-Summary-Runes"?: number;
+      };
       path?: never;
       cookie?: never;
     };
