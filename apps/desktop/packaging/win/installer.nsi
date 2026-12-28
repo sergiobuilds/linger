@@ -223,6 +223,7 @@ FunctionEnd
 ; existing install and Linger.exe stays available for fallback --stop.
 !define CUA_DRIVER_EXE "$INSTDIR\resources\cli\computer-tools\cua\cua-driver.exe"
 !define COMPUTER_DAEMON_EXE "$INSTDIR\resources\computer\linger-computer-daemon.exe"
+!define SKYDIVE_HELPER_EXE "$INSTDIR\resources\skydive\native\skydive-helper.exe"
 
 !macro CLOSE_LINGER UN
 Function ${UN}CloseLinger
@@ -234,6 +235,10 @@ Function ${UN}CloseLinger
   FileClose $3
   IfFileExists "${COMPUTER_DAEMON_EXE}" 0 +4
   FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors locked
+  FileClose $3
+  IfFileExists "${SKYDIVE_HELPER_EXE}" 0 +4
+  FileOpen $3 "${SKYDIVE_HELPER_EXE}" a
   IfErrors locked
   FileClose $3
   IfFileExists "$INSTDIR\Linger.exe" 0 done
@@ -345,6 +350,10 @@ Function ${UN}StopLinger
   FileClose $3
   IfFileExists "${COMPUTER_DAEMON_EXE}" 0 +4
   FileOpen $3 "${COMPUTER_DAEMON_EXE}" a
+  IfErrors wait_locked
+  FileClose $3
+  IfFileExists "${SKYDIVE_HELPER_EXE}" 0 +4
+  FileOpen $3 "${SKYDIVE_HELPER_EXE}" a
   IfErrors wait_locked
   FileClose $3
   Delete "$INSTDIR\Linger.exe"

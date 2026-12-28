@@ -308,21 +308,25 @@ it("probes bundled computer helpers non-destructively before deleting Linger.exe
     close,
     'FileOpen $3 "${CUA_DRIVER_EXE}" a',
     'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'FileOpen $3 "${SKYDIVE_HELPER_EXE}" a',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(close.match(/FileClose \$3/g)).toHaveLength(2);
+  expect(close.match(/FileClose \$3/g)).toHaveLength(3);
   expect(close).not.toContain('Delete "${CUA_DRIVER_EXE}"');
   expect(close).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+  expect(close).not.toContain('Delete "${SKYDIVE_HELPER_EXE}"');
   const stopWait = block("wait:", "IntOp $1 $1 + 1");
   order(
     stopWait,
     'FileOpen $3 "${CUA_DRIVER_EXE}" a',
     'FileOpen $3 "${COMPUTER_DAEMON_EXE}" a',
+    'FileOpen $3 "${SKYDIVE_HELPER_EXE}" a',
     'Delete "$INSTDIR\\Linger.exe"',
   );
-  expect(stopWait.match(/FileClose \$3/g)).toHaveLength(2);
+  expect(stopWait.match(/FileClose \$3/g)).toHaveLength(3);
   expect(stopWait).not.toContain('Delete "${CUA_DRIVER_EXE}"');
   expect(stopWait).not.toContain('Delete "${COMPUTER_DAEMON_EXE}"');
+  expect(stopWait).not.toContain('Delete "${SKYDIVE_HELPER_EXE}"');
 });
 
 it("always runs --stop for manual overwrite installs and uninstalls", () => {

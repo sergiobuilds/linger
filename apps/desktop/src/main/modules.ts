@@ -1,7 +1,11 @@
 import { EventEmitter } from "node:events";
 
 import type { Language } from "../i18n/language.js";
-import type { IMessageStatus, UpdateChannel } from "../shared/api.js";
+import type {
+  IMessageStatus,
+  SkydiveStatus,
+  UpdateChannel,
+} from "../shared/api.js";
 import type {
   ComputerUseApp,
   ExternalForegroundLeaseStatus,
@@ -42,6 +46,7 @@ export interface BusEvents {
   "local-server.busy": [busy: boolean];
 
   "imessage.changed": [status: IMessageStatus];
+  "skydive.changed": [status: SkydiveStatus];
   "local-server.changed": [];
   // Forget the installation the window used and set this computer up again.
   "local-server.reset": [];
