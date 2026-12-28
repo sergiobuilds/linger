@@ -184,8 +184,27 @@ export async function fetchSkydivePrebuilt(options = {}) {
     return { source: "skipped", destDir, target, skipped: true };
   }
 
-  if (!targetEntry.url || !targetEntry.url.startsWith("https://")) {
+  if (!targetEntry.url) {
     throw new Error(`Invalid skydive-manifest.json URL for ${target}`);
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(targetEntry.url);
+  } catch {
+    throw new Error(`Invalid skydive-manifest.json URL for ${target}`);
+  }
+  const allowedPrefix = "/simplexai-labs/linger-skydive/releases/download/";
+  if (
+    parsedUrl.origin !== "https://github.com" ||
+    parsedUrl.username !== "" ||
+    parsedUrl.password !== "" ||
+    parsedUrl.search !== "" ||
+    parsedUrl.hash !== "" ||
+    !parsedUrl.pathname.startsWith(allowedPrefix)
+  ) {
+    throw new Error(
+      `Disallowed skydive-manifest.json URL origin/path for ${target}: ${targetEntry.url}`,
+    );
   }
   if (!targetEntry.sha256 || !/^[0-9a-f]{64}$/.test(targetEntry.sha256)) {
     throw new Error(

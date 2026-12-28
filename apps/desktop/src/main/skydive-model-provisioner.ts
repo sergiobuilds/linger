@@ -1,4 +1,10 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -9,6 +15,7 @@ import type {
   SkydiveMode,
   SkydivePointerSpeedMode,
 } from "../shared/api.js";
+import { isPathWithinRoot } from "./local-models-storage.js";
 
 const MAX_STATE_BYTES = 512 * 1024;
 const MAX_KEY_BYTES = 4 * 1024;
@@ -112,12 +119,60 @@ function readRegularUtf8(
   filePath: string,
   maxBytes: number,
 ): string | undefined {
+  if (!filePath || filePath.includes("\0")) return undefined;
   try {
     const stat = lstatSync(filePath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) {
       return undefined;
     }
     return readFileSync(filePath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function readContainedRegularUtf8(
+  filePath: string,
+  maxBytes: number,
+  allowedRoots: readonly (string | undefined)[],
+): string | undefined {
+  if (!filePath || filePath.includes("\0")) return undefined;
+  const resolvedRoots: string[] = [];
+  for (const root of allowedRoots) {
+    if (!root || root.includes("\0")) continue;
+    try {
+      resolvedRoots.push(realpathSync(root));
+    } catch {
+      // Ignore missing optional roots.
+    }
+  }
+  if (resolvedRoots.length === 0) return undefined;
+  try {
+    const leafStat = lstatSync(filePath);
+    if (
+      !leafStat.isFile() ||
+      leafStat.isSymbolicLink() ||
+      leafStat.size > maxBytes
+    ) {
+      return undefined;
+    }
+    const targetReal = realpathSync(filePath);
+    if (
+      !resolvedRoots.some((rootReal) =>
+        isPathWithinRoot(rootReal, targetReal, process.platform),
+      )
+    ) {
+      return undefined;
+    }
+    const realStat = lstatSync(targetReal);
+    if (
+      !realStat.isFile() ||
+      realStat.isSymbolicLink() ||
+      realStat.size > maxBytes
+    ) {
+      return undefined;
+    }
+    return readFileSync(targetReal, "utf8");
   } catch {
     return undefined;
   }
@@ -325,10 +380,13 @@ function readSidecarApiKey(
   kind: "speech" | "tts",
   apiKeyFile?: string,
 ): string | undefined {
+  if (apiKeyFile?.includes("\0")) return undefined;
   const candidate = apiKeyFile
     ? path.resolve(stateDir, apiKeyFile)
     : path.join(stateDir, kind, "api-key");
-  const raw = readRegularUtf8(candidate, MAX_KEY_BYTES)?.trim();
+  const raw = readContainedRegularUtf8(candidate, MAX_KEY_BYTES, [
+    stateDir,
+  ])?.trim();
   return raw || undefined;
 }
 
@@ -534,11 +592,17 @@ function discoverSileroVadPath(lingerHomeDir: string): string | undefined {
 export function discoverLocalModelsInventory(options: {
   readonly lingerHomeDir: string;
   readonly localmodelsStateDir?: string;
+  readonly localmodelsBaseDir?: string;
   readonly selectedLocalModelId?: string;
 }): DiscoveredLocalModelsInventory {
   const stateDir =
     options.localmodelsStateDir ??
     path.join(options.lingerHomeDir, "runtime", "localmodels", "state");
+  const allowedVisionKeyRoots = [
+    stateDir,
+    options.lingerHomeDir,
+    options.localmodelsBaseDir,
+  ];
 
   const byok = discoverByok(stateDir);
 
@@ -628,12 +692,14 @@ export function discoverLocalModelsInventory(options: {
         ? (nonEmptyString(entry.api_key_file) ??
           nonEmptyString(piSpec?.api_key_file))
         : undefined;
-      const apiKey = apiKeyFile
-        ? readRegularUtf8(
-            path.resolve(stateDir, apiKeyFile),
-            MAX_KEY_BYTES,
-          )?.trim()
-        : undefined;
+      const apiKey =
+        apiKeyFile && !apiKeyFile.includes("\0")
+          ? readContainedRegularUtf8(
+              path.resolve(stateDir, apiKeyFile),
+              MAX_KEY_BYTES,
+              allowedVisionKeyRoots,
+            )?.trim()
+          : undefined;
       const displayName = nonEmptyString(piSpec?.name);
       const candidate: SkydiveHostProvisionVisionModel = {
         source: "local-downloaded",
@@ -810,19 +876,25 @@ export function discoverLocalModelsInventory(options: {
         const rawDeployDir =
           nonEmptyString(service?.deploy_dir) ??
           nonEmptyString(record.last_deploy_dir);
-        const deployDir = rawDeployDir
-          ? rawDeployDir.startsWith("~/") || rawDeployDir.startsWith("~\\")
-            ? path.join(os.homedir(), rawDeployDir.slice(2))
-            : rawDeployDir
-          : undefined;
-        const apiKeyPath = piSpecApiKeyFile
-          ? path.resolve(stateDir, piSpecApiKeyFile)
-          : deployDir
-            ? path.join(deployDir, "api-key")
+        const deployDir =
+          rawDeployDir && !rawDeployDir.includes("\0")
+            ? rawDeployDir.startsWith("~/") || rawDeployDir.startsWith("~\\")
+              ? path.join(os.homedir(), rawDeployDir.slice(2))
+              : rawDeployDir
             : undefined;
+        const apiKeyPath =
+          piSpecApiKeyFile && !piSpecApiKeyFile.includes("\0")
+            ? path.resolve(stateDir, piSpecApiKeyFile)
+            : deployDir
+              ? path.join(deployDir, "api-key")
+              : undefined;
         const apiKey =
           isLoaded && apiKeyPath
-            ? readRegularUtf8(apiKeyPath, MAX_KEY_BYTES)?.trim()
+            ? readContainedRegularUtf8(
+                apiKeyPath,
+                MAX_KEY_BYTES,
+                allowedVisionKeyRoots,
+              )?.trim()
             : undefined;
 
         const candidate: SkydiveHostProvisionVisionModel = {
@@ -971,6 +1043,7 @@ export function discoverLocalModelsInventory(options: {
 export function resolveSkydiveProvision(options: {
   readonly lingerHomeDir: string;
   readonly localmodelsStateDir?: string;
+  readonly localmodelsBaseDir?: string;
   readonly storageDir: string;
   readonly modelSourcePreference: SkydiveModelSourcePreference;
   readonly selectedLocalModelId?: string;
@@ -985,6 +1058,9 @@ export function resolveSkydiveProvision(options: {
     lingerHomeDir: options.lingerHomeDir,
     ...(options.localmodelsStateDir
       ? { localmodelsStateDir: options.localmodelsStateDir }
+      : {}),
+    ...(options.localmodelsBaseDir
+      ? { localmodelsBaseDir: options.localmodelsBaseDir }
       : {}),
     ...(options.selectedLocalModelId
       ? { selectedLocalModelId: options.selectedLocalModelId }

@@ -97,6 +97,7 @@ export interface SkydiveHostSupervisorOptions {
   readonly userData: string;
   readonly lingerHomeDir: string;
   readonly localmodelsStateDir?: () => string | undefined;
+  readonly localmodelsBaseDir?: () => string | undefined;
   readonly isPackaged: boolean;
   readonly resourcesPath?: string;
   readonly mainDir: string;
@@ -890,6 +891,9 @@ export class SkydiveHostSupervisorModule implements Module {
       lingerHomeDir: this.#options.lingerHomeDir,
       ...(this.#options.localmodelsStateDir?.()
         ? { localmodelsStateDir: this.#options.localmodelsStateDir() }
+        : {}),
+      ...(this.#options.localmodelsBaseDir?.()
+        ? { localmodelsBaseDir: this.#options.localmodelsBaseDir() }
         : {}),
       storageDir: this.#storageDir,
       modelSourcePreference: this.#prefs.modelSource,

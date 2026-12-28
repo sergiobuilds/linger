@@ -89,12 +89,19 @@ func main() {
 	if len(os.Args) == 3 && os.Args[1] == "antigravity-hook" {
 		os.Exit(native.AntigravityRunHook(os.Stdin, os.Stdout, os.Args[2], computerconfig.ProcessEnvironment()))
 	}
-	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" || len(os.Args) == 3 && os.Args[1] == "plugin-metadata" {
+	if len(os.Args) == 2 && os.Args[1] == "plugin-manifest" ||
+		len(os.Args) == 3 && os.Args[1] == "plugin-metadata" ||
+		len(os.Args) == 4 && os.Args[1] == "plugin-install-target" {
 		var data []byte
 		var err error
-		if os.Args[1] == "plugin-metadata" {
+		switch os.Args[1] {
+		case "plugin-install-target":
+			var digest string
+			digest, err = plugins.InstallationDigest(os.Args[2], os.Args[3])
+			data = []byte(digest)
+		case "plugin-metadata":
 			data, err = plugins.PackageMetadata(os.Args[2])
-		} else {
+		default:
 			data, err = plugins.ImportManifest(os.Stdin)
 		}
 		if err != nil {
@@ -619,6 +626,13 @@ func run(args []string) (resultErr error) {
 		PinnedSkills:       pinnedMinimalSkills,
 		TempBase:           operationTempBase,
 		WarmupMCPServers:   warmupMCPServers,
+		WaitBeforeStep: func(waitCtx context.Context, piModel string) error {
+			d := activeDaemon.Load()
+			if d == nil {
+				return nil
+			}
+			return d.WaitForLocalUnifiedMemoryIdle(waitCtx, piModel)
+		},
 	}
 	warmupPrefixFn = prefixWarmupRunner.Warmup
 	localSpeech := localmodels.NewSpeech(localmodels.SpeechOptions{
@@ -883,6 +897,22 @@ func run(args []string) (resultErr error) {
 		defer stopDesktopCtx()
 		desktop.onStopComputerUseApp = localDaemon.StopComputerUseApp
 		desktop.onStopAllComputerUse = localDaemon.StopAllComputerUse
+		desktop.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+			req.Action = strings.ToLower(strings.TrimSpace(req.Action))
+			switch req.Action {
+			case "acquire", "renew":
+				if _, err := localDaemon.AcquireExternalForegroundLease(req); err != nil {
+					slog.Warn("desktop.foreground_lease_rejected", "action", req.Action, "error", err)
+				}
+			case "release":
+				if strings.TrimSpace(req.HolderID) != "" {
+					localDaemon.ReleaseExternalForegroundLease(req.HolderID)
+				}
+			case "release_all":
+				localDaemon.ReleaseAllExternalForegroundLeases()
+			}
+		}
+		desktop.onForegroundLeaseReleaseAll = localDaemon.ReleaseAllExternalForegroundLeases
 		desktop.onApplyUnifiedLocalmodels = func(reqCtx context.Context, req localmodels.ApplyUnifiedKitRequest) localmodels.ApplyUnifiedKitResult {
 			return kitUpdater.ApplyUnified(reqCtx, req)
 		}
@@ -1224,6 +1254,52 @@ func (c *controlController) LocalModelsKitUpdateAction(ctx context.Context, req 
 	// Return the full structured KitUpdateStatus (including rolled_back,
 	// incompatible, or failed diagnostics) so callers inspect structured fields.
 	return status, nil
+}
+
+func (c *controlController) ForegroundLeaseStatus(context.Context) (any, error) {
+	return map[string]any{
+		"lease":                    c.daemon.ExternalForegroundLeaseStatus(),
+		"active_computer_use_apps": c.daemon.ActiveComputerUseApps(),
+	}, nil
+}
+
+func (c *controlController) UpdateForegroundLease(_ context.Context, req lingercontrol.DesktopForegroundLeaseRequest) (any, error) {
+	switch req.Action {
+	case "acquire", "renew":
+		snap, err := c.daemon.AcquireExternalForegroundLease(localtools.ExternalForegroundLeaseRequest{
+			Action:                  req.Action,
+			HolderID:                req.HolderID,
+			OwnerKind:               req.OwnerKind,
+			Mode:                    req.Mode,
+			TTLMS:                   req.TTLMS,
+			DeferLocalUnifiedMemory: req.DeferLocalUnifiedMemory,
+		})
+		if errors.Is(err, localtools.ErrExternalLeaseConflict) {
+			return nil, lingercontrol.ErrForegroundLeaseConflict
+		}
+		if errors.Is(err, localtools.ErrInvalidExternalLeaseMode) {
+			return nil, lingercontrol.ErrInvalidForegroundLeaseMode
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"lease": snap}, nil
+	case "release":
+		if strings.TrimSpace(req.HolderID) == "" {
+			return nil, errors.New("release requires holder_id")
+		}
+		return map[string]any{"lease": c.daemon.ReleaseExternalForegroundLease(req.HolderID)}, nil
+	case "release_all":
+		c.daemon.ReleaseAllExternalForegroundLeases()
+		return map[string]any{"lease": c.daemon.ExternalForegroundLeaseStatus()}, nil
+	default:
+		return nil, errors.New("unsupported foreground lease action")
+	}
+}
+
+func (c *controlController) StopAllDesktopComputerUse(context.Context) (any, error) {
+	c.daemon.StopAllComputerUse()
+	return map[string]any{"stopped": true}, nil
 }
 
 // Unversioned source-only development runs have no release channel.
