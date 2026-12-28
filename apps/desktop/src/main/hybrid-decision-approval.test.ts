@@ -228,7 +228,7 @@ describe("hybrid-decision-approval (WHI-2019)", () => {
     const enDialog = buildNativeDecisionDialogOptions(keyPrompt, enT);
     const zhDialog = buildNativeDecisionDialogOptions(keyPrompt, zhT);
     expect(enDialog.options.buttons).toEqual(["Deny"]);
-    expect(zhDialog.options.buttons).toEqual(["拒绝"]);
+    expect(zhDialog.options.buttons).toEqual([zhCN.dialogs.backgroundDeny]);
     // Closing or clicking button 0 both resolve to "deny" (no dead-end dismiss).
     expect(enDialog.mapResponse(0)).toBe("deny");
     expect(buildDecisionRequest(keyPrompt, "deny")).toEqual({
