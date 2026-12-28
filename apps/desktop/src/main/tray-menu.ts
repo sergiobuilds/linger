@@ -46,8 +46,6 @@ export interface TrayMenuState {
   readonly enrolled: boolean;
   // Active desktop apps controlled by Computer Use.
   readonly computerUseApps?: readonly ComputerUseApp[];
-  // Active Browser-Use Operations controlled by Computer Use.
-  readonly activeBrowserOps?: number;
   // The updater's progress; a failure says why, since it is otherwise only
   // in the log.
   readonly update?: TrayUpdateState;
@@ -62,7 +60,7 @@ export const trayMenu = (
   t: Translate,
 ): TrayMenuItem[] => [
   { kind: "label", label: state.status.label },
-  ...computerUseItems(state.computerUseApps, state.activeBrowserOps, t),
+  ...computerUseItems(state.computerUseApps, t),
   ...updateItems(state.update, t),
   { kind: "separator" },
   { kind: "action", action: "open", label: t(m.open) },
@@ -113,28 +111,24 @@ export const trayMenu = (
 
 function computerUseItems(
   apps: TrayMenuState["computerUseApps"],
-  activeBrowserOps: TrayMenuState["activeBrowserOps"],
   t: Translate,
 ): TrayMenuItem[] {
-  const browserCount =
-    activeBrowserOps && activeBrowserOps > 0 ? activeBrowserOps : 0;
-  const appList = apps ?? [];
-  if (appList.length === 0 && browserCount === 0) return [];
-  const entries: TrayMenuItem[] = appList.map((app) => ({
+  if (!apps || apps.length === 0) return [];
+  const entries: TrayMenuItem[] = apps.map((app) => ({
     kind: "action",
     action: "stop-computer-use-app",
     label: t(m.stopUsingApp, { app: app.appName || app.bundleId }),
     app,
   }));
-  if (appList.length > 1 || browserCount > 0) {
-    if (entries.length > 0) {
-      entries.push({ kind: "separator" });
-    }
-    entries.push({
-      kind: "action",
-      action: "stop-all-computer-use",
-      label: t(m.stopAllComputerUse),
-    });
+  if (apps.length > 1) {
+    entries.push(
+      { kind: "separator" },
+      {
+        kind: "action",
+        action: "stop-all-computer-use",
+        label: t(m.stopAllComputerUse),
+      },
+    );
   }
   return [
     {
