@@ -98,6 +98,10 @@ class FakeSkydive implements HybridSkydiveControl {
     params: Record<string, unknown>;
     timeoutMs?: number;
   }> = [];
+  rpcHook?: (
+    method: string,
+    params: Record<string, unknown>,
+  ) => Promise<void> | void;
   readonly stopCalls: Array<unknown> = [];
 
   readonly #statusListeners = new Set<
@@ -147,6 +151,9 @@ class FakeSkydive implements HybridSkydiveControl {
     timeoutMs?: number,
   ): Promise<unknown> {
     this.rpcCalls.push({ method, params, timeoutMs });
+    if (this.rpcHook) {
+      await this.rpcHook(method, params);
+    }
     return { ok: true };
   }
 
@@ -1908,6 +1915,363 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
           (c) =>
             c.method === "session.inject_background_note" &&
             c.params.handoffId === "handoff_reopen_404" &&
+            c.params.kind === "completed",
+        ),
+      ).toBe(false);
+    } finally {
+      await bridge.stop("quit");
+      await coordinator.stop("quit");
+    }
+  });
+
+  it("prunes canceled pre-brake runs from activeRunIds, tracks post-approval continuation runs, and stops mid-batch completion on brake", async () => {
+    const bus = new EventBus();
+    const daemon = new FakeDaemon();
+    const skydive = new FakeSkydive();
+    const teamhub = new FakeHybridTeamHub();
+    const coordinator = new HybridCuaCoordinatorModule({
+      backgroundSyncDebounceMs: 0,
+      daemon,
+      skydive,
+    });
+    const bridge = new HybridTeamHubBridgeModule({
+      teamhub,
+      coordinator,
+      skydive,
+      sseReconnectBaseMs: 5,
+    });
+    const ctx = makeFakeContext(bus);
+    await coordinator.start(ctx);
+    await bridge.start(ctx);
+
+    try {
+      // 1) Pre-brake run whose SSE `active` arrives while brake's
+      // listRoomRunStatuses is in flight must be removed from #activeRunIds
+      // once canceled so activeCount drops cleanly back to 0.
+      teamhub.latestSeq = 300;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_pre_active" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_pre_active",
+          handoffId: "handoff_pre_active",
+        }),
+      );
+      await vi.waitFor(() => expect(teamhub.eventsCalls).toHaveLength(1));
+
+      let releaseBrakeRuns!: (
+        res: TeamHubResult<TeamHubRoomRunStatuses>,
+      ) => void;
+      teamhub.runStatusesHook = () =>
+        new Promise((resolve) => {
+          releaseBrakeRuns = resolve;
+        });
+      const brakePromise = coordinator.triggerDesktopGlobalBrake();
+      await vi.waitFor(() => expect(releaseBrakeRuns).toBeDefined());
+
+      // SSE delivers `active` for run_pre_late while brake is still awaiting listRoomRunStatuses.
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 301,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_pre_late", status: "active" } },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.update_background_state" &&
+              c.params.activeCount === 1,
+          ),
+        ).toBe(true);
+      });
+
+      skydive.rpcCalls.length = 0;
+      teamhub.runStatusesHook = undefined;
+      releaseBrakeRuns({
+        ok: true,
+        value: {
+          items: [
+            {
+              run_id: "run_pre_late",
+              room_id: "room_skydive_1",
+              status: "active",
+              replied: false,
+              event_ordinal: 0,
+              created_at: "2026-12-28T13:00:00Z",
+              updated_at: "2026-12-28T13:00:00Z",
+              agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+            },
+          ],
+        } as TeamHubRoomRunStatuses,
+      });
+      await brakePromise;
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.update_background_state" &&
+              c.params.activeCount === 0,
+          ),
+        ).toBe(true);
+      });
+
+      // Delayed aborted frame for run_pre_late must remain ignored without resurrecting state.
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 302,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_pre_late", status: "aborted" } },
+        }),
+      });
+
+      // 2) Post-approval continuation run triggered by hidden agent_runtime
+      // message (carrying card_context_message_id) matches handoff ownership
+      // when completing silently without plain-text reply.
+      teamhub.postResult = {
+        ok: true,
+        value: { messageId: "msg_approve_src" },
+      };
+      skydive.rpcCalls.length = 0;
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_post_approve",
+          handoffId: "handoff_post_approve",
+          goal: "Submit approved expense",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_post_approve" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 303,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_decision_card_1",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                title: "Approve expense submission",
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_post_approve" &&
+              c.params.kind === "approval_needed",
+          ),
+        ).toBe(true);
+      });
+
+      teamhub.messagesById.set("msg_decision_card_1", {
+        id: "msg_decision_card_1",
+        card: {
+          intent: "decision_requested",
+          status: "approved",
+          title: "Approve expense submission",
+        },
+      } as TeamHubMessage);
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 304,
+          event_type: "card.changed",
+          payload: { message_id: "msg_decision_card_1" },
+        }),
+      });
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 305,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_runtime_cont_1",
+              message_kind: "agent_runtime",
+              card_context_message_id: "msg_decision_card_1",
+              author: { kind: "human" },
+              raw_message: "@Another Me approved",
+            },
+          },
+        }),
+      });
+
+      // Continuation run is linked ONLY to msg_runtime_cont_1 (not msg_approve_src).
+      teamhub.runtimePresentationRunsByMessageId.set("msg_approve_src", []);
+      teamhub.runtimePresentationRunsByMessageId.set("msg_runtime_cont_1", [
+        {
+          run_id: "run_cont_after_approve",
+          room_id: "room_skydive_1",
+          status: "completed",
+          replied: false,
+          event_ordinal: 1,
+          created_at: "2026-12-28T13:01:00Z",
+          updated_at: "2026-12-28T13:01:05Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 306,
+          event_type: "agent_run.status_changed",
+          payload: {
+            run: { run_id: "run_cont_after_approve", status: "completed" },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_post_approve" &&
+              c.params.kind === "completed",
+          ),
+        ).toBe(true);
+      });
+      expect(
+        teamhub.runtimePresentationRunsCalls.some(
+          (c) =>
+            c.messageIds?.includes("msg_approve_src") &&
+            c.messageIds?.includes("msg_runtime_cont_1"),
+        ),
+      ).toBe(true);
+
+      // 3) Mid-batch Global Brake firing during the first injectNote of
+      // #completeSilentHandoffs must NOT overwrite the second batched handoff
+      // from "failed" back to "completed".
+      teamhub.postResult = { ok: true, value: { messageId: "msg_mid_1" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_mid_1",
+          handoffId: "handoff_mid_1",
+          goal: "First batched task",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_mid_1" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+      teamhub.postResult = { ok: true, value: { messageId: "msg_mid_2" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_mid_2",
+          handoffId: "handoff_mid_2",
+          goal: "Second batched task",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_mid_2" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+
+      const sharedRun = {
+        run_id: "run_mid_batch",
+        room_id: "room_skydive_1",
+        status: "completed" as const,
+        replied: false,
+        event_ordinal: 1,
+        created_at: "2026-12-28T13:02:00Z",
+        updated_at: "2026-12-28T13:02:05Z",
+        agent: { id: "a1", kind: "agent" as const, display_name: "Another Me" },
+      };
+      teamhub.runtimePresentationRunsByMessageId.set("msg_mid_1", [sharedRun]);
+      teamhub.runtimePresentationRunsByMessageId.set("msg_mid_2", [sharedRun]);
+
+      skydive.rpcCalls.length = 0;
+      let triggeredMidBatchBrake = false;
+      skydive.rpcHook = async (method, params) => {
+        if (
+          !triggeredMidBatchBrake &&
+          method === "session.inject_background_note" &&
+          params.handoffId === "handoff_mid_1" &&
+          params.kind === "completed"
+        ) {
+          triggeredMidBatchBrake = true;
+          await coordinator.triggerDesktopGlobalBrake();
+        }
+      };
+
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 307,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_mid_batch", status: "completed" } },
+        }),
+      });
+      await vi.waitFor(() => expect(triggeredMidBatchBrake).toBe(true));
+      skydive.rpcHook = undefined;
+
+      // Re-dispatching handoff_mid_2 must report HANDOFF_ALREADY_FAILED (not
+      // HANDOFF_ALREADY_COMPLETED) and emit zero completed note for it.
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_mid_2_check",
+          handoffId: "handoff_mid_2",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find((c) => c.params.requestId === "req_mid_2_check")
+            ?.params,
+        ).toMatchObject({
+          ok: false,
+          accepted: false,
+          handoffId: "handoff_mid_2",
+          rejectionCode: "HANDOFF_ALREADY_FAILED",
+        });
+      });
+      expect(
+        skydive.rpcCalls.some(
+          (c) =>
+            c.method === "session.inject_background_note" &&
+            c.params.handoffId === "handoff_mid_2" &&
             c.params.kind === "completed",
         ),
       ).toBe(false);

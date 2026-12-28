@@ -741,7 +741,7 @@ export class HybridTeamHubBridgeModule implements Module {
       ...(req.packet.targetAppOrUrl
         ? { targetAppOrUrl: req.packet.targetAppOrUrl }
         : {}),
-      ...(messageId ? { messageId } : {}),
+      ...(messageId ? { messageId, sourceMessageIds: [messageId] } : {}),
       brakeEpoch: brakeEpochAtStart,
       status: "running",
       createdAtMs: this.#nowMs(),
@@ -869,8 +869,15 @@ export class HybridTeamHubBridgeModule implements Module {
       }
     }
     if (runIdsToCancel.size === 0) return;
+    let removedActiveRun = false;
     for (const runId of runIdsToCancel) {
       this.#rememberCanceledRunId(runId);
+      if (this.#activeRunIds.delete(runId)) {
+        removedActiveRun = true;
+      }
+    }
+    if (removedActiveRun) {
+      this.#coordinator?.requestBackgroundStateSync(true);
     }
 
     const results = await Promise.allSettled(

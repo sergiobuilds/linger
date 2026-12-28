@@ -29,6 +29,7 @@ export interface TrackedHandoff {
   readonly goal: string;
   readonly targetAppOrUrl?: string;
   readonly messageId?: string;
+  sourceMessageIds?: string[];
   readonly brakeEpoch?: number;
   status: "running" | "awaiting_approval" | "completed" | "failed";
   readonly createdAtMs: number;

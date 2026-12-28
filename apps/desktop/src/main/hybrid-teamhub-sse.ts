@@ -44,6 +44,7 @@ export class HybridTeamHubSseWatcher {
   readonly #host: HybridSseWatcherHost;
   readonly #reconnectBaseMs: number;
   readonly #processedMessageIds = new Set<string>();
+  readonly #decisionCardHandoffs = new Map<string, string>();
   #abort: AbortController | undefined;
 
   constructor(host: HybridSseWatcherHost) {
@@ -74,6 +75,7 @@ export class HybridTeamHubSseWatcher {
 
   resetCursorTracking(): void {
     this.#processedMessageIds.clear();
+    this.#decisionCardHandoffs.clear();
   }
 
   #isStale(
@@ -95,6 +97,15 @@ export class HybridTeamHubSseWatcher {
       const oldest = this.#processedMessageIds.values().next().value;
       if (oldest === undefined) break;
       this.#processedMessageIds.delete(oldest);
+    }
+  }
+
+  #rememberDecisionCardHandoff(cardMessageId: string, handoffId: string): void {
+    this.#decisionCardHandoffs.set(cardMessageId, handoffId);
+    while (this.#decisionCardHandoffs.size > MAX_PROCESSED_MESSAGE_IDS) {
+      const oldest = this.#decisionCardHandoffs.keys().next().value;
+      if (oldest === undefined) break;
+      this.#decisionCardHandoffs.delete(oldest);
     }
   }
 
@@ -248,8 +259,11 @@ export class HybridTeamHubSseWatcher {
 
     // Ignore late presentation/abort events from runs already canceled by
     // Global Brake so they can never re-enter activeRunIds or kill a newer
-    // post-brake delegation.
+    // post-brake delegation. Defensively prune any stale activeRunIds entry.
     if (this.#host.canceledRunIds.has(run.run_id)) {
+      if (this.#host.activeRunIds.delete(run.run_id)) {
+        this.#host.onStateChanged(this.#host.activeRunIds.size === 0);
+      }
       return;
     }
 
@@ -285,13 +299,20 @@ export class HybridTeamHubSseWatcher {
             : h.status === "running",
         );
         if (stillEligible.length > 0) {
+          const fence = { sessionEpoch, bindingEpoch, brakeEpoch, signal };
           if (run.status === "aborted") {
             const summary = run.stop_reason
               ? `Background task stopped (${run.stop_reason}).`
               : "Background task was cancelled.";
-            await this.#failHandoffs(stillEligible, summary);
+            await this.#failHandoffs(stillEligible, summary, fence);
           } else {
-            await this.#completeSilentHandoffs(stillEligible);
+            await this.#completeSilentHandoffs(stillEligible, fence);
+          }
+          if (
+            this.#isStale(sessionEpoch, bindingEpoch, signal) ||
+            this.#host.brakeEpoch() !== brakeEpoch
+          ) {
+            return;
           }
         }
       }
@@ -318,18 +339,32 @@ export class HybridTeamHubSseWatcher {
     brakeEpoch: number,
     signal: AbortSignal,
   ): Promise<TrackedHandoff[] | undefined> {
-    const withMessageId = candidates.filter((h) => Boolean(h.messageId));
-    const withoutMessageId = candidates.filter((h) => !h.messageId);
+    const withSourceIds: Array<{
+      readonly handoff: TrackedHandoff;
+      readonly messageIds: readonly string[];
+    }> = [];
+    const withoutMessageId: TrackedHandoff[] = [];
+    for (const handoff of candidates) {
+      const ids =
+        handoff.sourceMessageIds && handoff.sourceMessageIds.length > 0
+          ? handoff.sourceMessageIds
+          : handoff.messageId
+            ? [handoff.messageId]
+            : [];
+      if (ids.length > 0) {
+        withSourceIds.push({ handoff, messageIds: ids });
+      } else {
+        withoutMessageId.push(handoff);
+      }
+    }
     const matched: TrackedHandoff[] = [];
 
-    if (withMessageId.length > 0) {
+    if (withSourceIds.length > 0) {
       const results = await Promise.all(
-        withMessageId.map(async (handoff) => ({
+        withSourceIds.map(async ({ handoff, messageIds }) => ({
           handoff,
           res: await this.#host.teamhub
-            .listRoomRuntimePresentationRuns(roomId, {
-              messageIds: [handoff.messageId!],
-            })
+            .listRoomRuntimePresentationRuns(roomId, { messageIds })
             .catch(() => undefined),
         })),
       );
@@ -402,6 +437,31 @@ export class HybridTeamHubSseWatcher {
       return;
     }
 
+    // Track hidden agent_runtime messages emitted when a resolved decision card
+    // wakes a continuation run so terminal run ownership lookup matches both
+    // the original prompt message and post-approval continuation runs.
+    if (
+      message.message_kind === "agent_runtime" &&
+      message.card_context_message_id
+    ) {
+      const handoffId = this.#decisionCardHandoffs.get(
+        message.card_context_message_id,
+      );
+      const handoff = handoffId
+        ? this.#host.trackedHandoffs.get(handoffId)
+        : undefined;
+      if (handoff && message.id) {
+        const ids =
+          handoff.sourceMessageIds ??
+          (handoff.messageId ? [handoff.messageId] : []);
+        if (!ids.includes(message.id)) {
+          ids.push(message.id);
+        }
+        handoff.sourceMessageIds = ids;
+      }
+      return;
+    }
+
     // Ignore room_notice (e.g. web_site_access) and non-conversation messages
     // so system notices never prematurely complete a running task.
     if (message.message_kind && message.message_kind !== "conversation") {
@@ -428,7 +488,10 @@ export class HybridTeamHubSseWatcher {
   async #handlePendingDecisionCard(message: TeamHubMessage): Promise<void> {
     this.#host.pendingDecisionMessageIds.add(message.id);
     const active = this.#oldestActiveHandoff();
-    if (active) active.status = "awaiting_approval";
+    if (active) {
+      active.status = "awaiting_approval";
+      this.#rememberDecisionCardHandoff(message.id, active.handoffId);
+    }
     this.#host.onStateChanged(true);
     const title =
       message.card?.intent === "decision_requested"
@@ -501,8 +564,26 @@ export class HybridTeamHubSseWatcher {
   async #failHandoffs(
     handoffs: readonly TrackedHandoff[],
     summary: string,
+    fence: {
+      readonly sessionEpoch: number;
+      readonly bindingEpoch: number;
+      readonly brakeEpoch: number;
+      readonly signal: AbortSignal;
+    },
   ): Promise<void> {
     for (const target of handoffs) {
+      if (
+        this.#isStale(fence.sessionEpoch, fence.bindingEpoch, fence.signal) ||
+        this.#host.brakeEpoch() !== fence.brakeEpoch
+      ) {
+        return;
+      }
+      if (
+        target.status !== "running" &&
+        target.status !== "awaiting_approval"
+      ) {
+        continue;
+      }
       target.status = "failed";
       await this.#host.injectNote({
         handoffId: target.handoffId,
@@ -515,8 +596,23 @@ export class HybridTeamHubSseWatcher {
 
   async #completeSilentHandoffs(
     handoffs: readonly TrackedHandoff[],
+    fence: {
+      readonly sessionEpoch: number;
+      readonly bindingEpoch: number;
+      readonly brakeEpoch: number;
+      readonly signal: AbortSignal;
+    },
   ): Promise<void> {
     for (const target of handoffs) {
+      if (
+        this.#isStale(fence.sessionEpoch, fence.bindingEpoch, fence.signal) ||
+        this.#host.brakeEpoch() !== fence.brakeEpoch
+      ) {
+        return;
+      }
+      if (target.status !== "running") {
+        continue;
+      }
       target.status = "completed";
       await this.#host.injectNote({
         handoffId: target.handoffId,
