@@ -632,7 +632,7 @@ func TestPiLaunchArguments(t *testing.T) {
 	sessionDir := filepath.Join(h.root, "args-session")
 	want := append([]string{"--mode", "rpc", "--session-dir", sessionDir, "--session-id", "args-session"}, PiRPCResourceArgs(filepath.Join(sessionDir, piInstructionsName))...)
 	want = append(want, "--model", "localmodels-byok/model", "--thinking", "off", "--name", "Title",
-		"--skill", filepath.Join(h.dir, ".agents", "skills"), "--extension", extension, "--tools", baseTools+",tool_search,mcp__*")
+		"--extension", extension, "--tools", baseTools+",tool_search,mcp__*")
 	if got := strings.Split(string(data), "\n"); strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("argv\n got %q\nwant %q", got, want)
 	}
@@ -646,6 +646,16 @@ func TestPiLaunchArguments(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(sessionDir, piMCPConfigName)); !os.IsNotExist(err) {
 		t.Fatalf("MCP config survived confirmed cleanup: %v", err)
+	}
+
+	// DisableMicroPrefix restores legacy --skill argument passing.
+	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{AssignSessionID: "args-session-rollback", Model: "localmodels-byok/model", DisableMicroPrefix: true, SystemPrompt: "be brief"}))
+	if outcome.Status != statusCompleted || !outcome.ExitConfirmed {
+		t.Fatalf("rollback outcome = %+v", outcome)
+	}
+	data, _ = os.ReadFile(argv)
+	if !strings.Contains(string(data), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")+"\n") {
+		t.Fatalf("rollback argv missing --skill: %q", data)
 	}
 
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{Model: piDefaultModel}))
@@ -1681,7 +1691,7 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"pdf":          "---\nname: pdf\ndescription: Custom user PDF helper overrides any builtin wording\n---\n",
+		"pdf":          "---\nname: pdf\ndescription: Custom user PDF helper overrides any builtin wording. Second sentence keeps full details for large-context runs.\n---\n",
 		"custom-audit": "---\nname: custom-audit\ndescription: >\n  Audit deployment manifests cleanly\n  and verify configs\n---\n",
 		"accent-notes": "---\nname: accent-notes\ndescription: \"Caf\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9 r\u00e9sum\u00e9\u00e9\u00e9\u00e9 na\u00efve\u00e9\u00e9\u00e9 \u00fcber\u00e9\u00e9\u00e9\u00e9 \u00e0\u00e7\u00ea\u00ee\u00f4\u00fb\u00e9\u00e8 \u00eb\u00ef\u00fc\u00f6\u00df\u00e9\u00f1\u00e4\u00e9\u00e9\u00e9 extra\"\n---\n",
 	} {
@@ -1747,24 +1757,44 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 		t.Fatalf("32K default launch with micro_prefix should omit --skill, got argv %q", argvBytes)
 	}
 
-	// Rollback (micro_prefix=false) restores legacy 16K cutoff so 32K passes --skill.
-	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
-		AssignSessionID:    "compact-32k-rollback",
-		SystemPrompt:       staticPrefix,
-		ContextWindow:      32 * 1024,
-		DisableMicroPrefix: true,
-	}))
-	if outcome.Status != statusCompleted {
-		t.Fatalf("32K rollback run outcome = %+v", outcome)
-	}
-	argvBytes, _ = os.ReadFile(argv)
-	if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
-		t.Fatalf("32K rollback launch should pass --skill, got argv %q", argvBytes)
+	// Rollback (micro_prefix=false) restores legacy 16K cutoff and passes --skill
+	// without inline <skills> across 32K, 64K non-local, and 128K BYOK.
+	for _, tc := range []struct {
+		id     string
+		model  string
+		window int
+	}{
+		{"compact-32k-rollback", "", 32 * 1024},
+		{"compact-64k-rollback", "", 64 * 1024},
+		{"byok-128k-rollback", "localmodels-byok/gpt-4o", 128 * 1024},
+	} {
+		_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
+			AssignSessionID:    tc.id,
+			Model:              tc.model,
+			SystemPrompt:       staticPrefix,
+			ContextWindow:      tc.window,
+			DisableMicroPrefix: true,
+		}))
+		if outcome.Status != statusCompleted {
+			t.Fatalf("%s run outcome = %+v", tc.id, outcome)
+		}
+		argvBytes, _ = os.ReadFile(argv)
+		if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
+			t.Fatalf("%s launch should pass --skill, got argv %q", tc.id, argvBytes)
+		}
+		rollbackInstructions, err := os.ReadFile(filepath.Join(h.root, tc.id, piInstructionsName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(rollbackInstructions) != staticPrefix {
+			t.Fatalf("%s instructions should omit inline index, got %q", tc.id, rollbackInstructions)
+		}
 	}
 
-	// Context window above 32K keeps --skill and omits the inline index.
+	// Context window above 32K (non-local) omits --skill and emits full
+	// untruncated inline <skills> with relative-path resolution guidance.
 	_, outcome = piCollect(t, h.start(t.Context(), "go", RunSpec{
-		AssignSessionID: "compact-64k",
+		AssignSessionID: "full-64k",
 		SystemPrompt:    staticPrefix,
 		ContextWindow:   64 * 1024,
 	}))
@@ -1772,33 +1802,38 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 		t.Fatalf("64K run outcome = %+v", outcome)
 	}
 	argvBytes, _ = os.ReadFile(argv)
-	if !strings.Contains(string(argvBytes), "--skill\n"+filepath.Join(h.dir, ".agents", "skills")) {
-		t.Fatalf("64K launch should pass --skill, got argv %q", argvBytes)
+	if strings.Contains(string(argvBytes), "--skill") {
+		t.Fatalf("64K default launch should omit --skill, got argv %q", argvBytes)
 	}
-	compactInstructions, err := os.ReadFile(filepath.Join(h.root, "compact-64k", piInstructionsName))
+	fullInstructions, err := os.ReadFile(filepath.Join(h.root, "full-64k", piInstructionsName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(compactInstructions) != staticPrefix {
-		t.Fatalf("64K instructions should equal SystemPrompt without inline index, got %q", compactInstructions)
+	wantFullBlock := FormatPiFullSkillIndex(ReadPiSkills(h.dir, PiSkillIndexModeFull))
+	if string(fullInstructions) != staticPrefix+"\n\n"+wantFullBlock {
+		t.Fatalf("64K instructions mismatch:\ngot:\n%s\nwant:\n%s", fullInstructions, staticPrefix+"\n\n"+wantFullBlock)
+	}
+	if !strings.Contains(string(fullInstructions), "Second sentence keeps full details for large-context runs.") {
+		t.Fatalf("64K full instructions truncated multi-sentence description:\n%s", fullInstructions)
 	}
 
-	// Managed local and BYOK models use the compact inline skill index up to 64K
-	// (covering 24K, 32K, and 64K local contexts), while 128K+ keeps --skill.
+	// Managed local and BYOK models use minimal inline skills up to 64K
+	// (24K, 32K, 64K) and full untruncated inline skills above 64K (128K, 200K),
+	// never passing --skill while micro_prefix is enabled.
 	for _, tc := range []struct {
-		id          string
-		model       string
-		defaultMod  string
-		window      int
-		wantMinimal bool
+		id         string
+		model      string
+		defaultMod string
+		window     int
+		wantMode   PiSkillIndexMode
 	}{
-		{"byok-24k", "localmodels-byok/Qwen4-35B-A3B", "", 24 * 1024, true},
-		{"byok-32k", "localmodels-byok/Qwen4-35B-A3B", "", 32 * 1024, true},
-		{"byok-64k", "localmodels-byok/Qwen4-35B-A3B", "", 64 * 1024, true},
-		{"byok-default-64k", piDefaultModel, "localmodels-byok/Qwen4-35B-A3B", 64 * 1024, true},
-		{"local-64k", "localmodels-lib-qwen4/Qwen4", "", 64 * 1024, true},
-		{"byok-128k", "localmodels-byok/gpt-4o", "", 128 * 1024, false},
-		{"byok-200k", "localmodels-byok/claude-sonnet-4", "", 200 * 1024, false},
+		{"byok-24k", "localmodels-byok/Qwen4-35B-A3B", "", 24 * 1024, PiSkillIndexModeMinimal},
+		{"byok-32k", "localmodels-byok/Qwen4-35B-A3B", "", 32 * 1024, PiSkillIndexModeMinimal},
+		{"byok-64k", "localmodels-byok/Qwen4-35B-A3B", "", 64 * 1024, PiSkillIndexModeMinimal},
+		{"byok-default-64k", piDefaultModel, "localmodels-byok/Qwen4-35B-A3B", 64 * 1024, PiSkillIndexModeMinimal},
+		{"local-64k", "localmodels-lib-qwen4/Qwen4", "", 64 * 1024, PiSkillIndexModeMinimal},
+		{"byok-128k", "localmodels-byok/gpt-4o", "", 128 * 1024, PiSkillIndexModeFull},
+		{"byok-200k", "localmodels-byok/claude-sonnet-4", "", 200 * 1024, PiSkillIndexModeFull},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
 			_, outcome := piCollect(t, h.start(t.Context(), "go", RunSpec{
@@ -1812,20 +1847,20 @@ func TestPiMinimalSkillIndexFor16KContextWindow(t *testing.T) {
 				t.Fatalf("%s run outcome = %+v", tc.id, outcome)
 			}
 			argvBytes, _ := os.ReadFile(argv)
-			hasSkillFlag := strings.Contains(string(argvBytes), "--skill")
-			if tc.wantMinimal && hasSkillFlag {
+			if strings.Contains(string(argvBytes), "--skill") {
 				t.Fatalf("%s should omit --skill, got argv %q", tc.id, argvBytes)
-			}
-			if !tc.wantMinimal && !hasSkillFlag {
-				t.Fatalf("%s should pass --skill, got argv %q", tc.id, argvBytes)
 			}
 			gotPrompt, err := os.ReadFile(filepath.Join(h.root, tc.id, piInstructionsName))
 			if err != nil {
 				t.Fatal(err)
 			}
-			hasInline := strings.HasPrefix(string(gotPrompt), staticPrefix+"\n\n<skills>")
-			if hasInline != tc.wantMinimal {
-				t.Fatalf("%s inline skills = %t, want %t", tc.id, hasInline, tc.wantMinimal)
+			wantBlock := FormatPiSkillIndex(tc.wantMode, ReadPiSkills(h.dir, tc.wantMode))
+			if string(gotPrompt) != staticPrefix+"\n\n"+wantBlock {
+				t.Fatalf("%s prompt mismatch for mode %q:\ngot:\n%s\nwant:\n%s", tc.id, tc.wantMode, gotPrompt, staticPrefix+"\n\n"+wantBlock)
+			}
+			hasSecondSentence := strings.Contains(string(gotPrompt), "Second sentence keeps full details for large-context runs.")
+			if (tc.wantMode == PiSkillIndexModeFull) != hasSecondSentence {
+				t.Fatalf("%s full second sentence = %t, want %t", tc.id, hasSecondSentence, tc.wantMode == PiSkillIndexModeFull)
 			}
 		})
 	}
@@ -1884,5 +1919,153 @@ func TestPiMinimalSkillIndexHonorsDisableMicroPrefix(t *testing.T) {
 		if got := usesMinimalSkillIndex(spec); got != tc.want {
 			t.Errorf("%s: usesMinimalSkillIndex = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestPiPluginSkillsAcrossIndexModes(t *testing.T) {
+	t.Parallel()
+	program, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pluginRoot := t.TempDir()
+	const pluginPrompt = "<plugin_skills>\nRead the matching SKILL.md when a user invokes /<skill-name>:\nplugin-ops: /plugins/plugin-ops/SKILL.md\n</plugin_skills>"
+
+	for _, tc := range []struct {
+		name               string
+		model              string
+		contextWindow      int
+		disableMicroPrefix bool
+		skillsIndexed      bool
+		wantMode           PiSkillIndexMode
+	}{
+		{
+			name:          "minimal_24k",
+			model:         "localmodels-lib-qwen4/Qwen4-24K",
+			contextWindow: 24 * 1024,
+			wantMode:      PiSkillIndexModeMinimal,
+		},
+		{
+			name:          "full_128k",
+			model:         "localmodels-lib-qwen4/Qwen4-128K",
+			contextWindow: 128 * 1024,
+			wantMode:      PiSkillIndexModeFull,
+		},
+		{
+			name:          "full_byok_200k_preindexed",
+			model:         "localmodels-byok/claude-sonnet-4",
+			contextWindow: 200 * 1024,
+			skillsIndexed: true,
+			wantMode:      PiSkillIndexModeFull,
+		},
+		{
+			name:          "full_unknown_window",
+			model:         "localmodels-byok/claude-sonnet-4",
+			contextWindow: 0,
+			wantMode:      PiSkillIndexModeFull,
+		},
+		{
+			name:               "native_rollback_128k",
+			model:              "localmodels-lib-qwen4/Qwen4-128K",
+			contextWindow:      128 * 1024,
+			disableMicroPrefix: true,
+			wantMode:           PiSkillIndexModeNative,
+		},
+		{
+			name:               "native_rollback_unknown_window",
+			model:              "localmodels-byok/claude-sonnet-4",
+			contextWindow:      0,
+			disableMicroPrefix: true,
+			wantMode:           PiSkillIndexModeNative,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			sessionsRoot := filepath.Join(base, "sessions")
+			workDir := filepath.Join(base, "context")
+			argvPath := filepath.Join(base, "argv")
+			skillDir := filepath.Join(workDir, ".agents", "skills", "workspace-alpha")
+			if err := os.MkdirAll(skillDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\ndescription: Workspace skill alpha. Full second sentence detail.\n---\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			rt, err := Open("pi", Profile{
+				Program:           program,
+				PluginSkillRoot:   pluginRoot,
+				PluginSkillPrompt: pluginPrompt,
+				Env: map[string]string{
+					piFakeEnv:        "finish",
+					piSessionRootKey: sessionsRoot,
+					piFakeArgvEnv:    argvPath,
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			systemPrompt := "Static core instructions."
+			if tc.skillsIndexed {
+				systemPrompt = "Static core instructions.\n\n" + FormatPiFullSkillIndex(ReadPiSkills(workDir, PiSkillIndexModeFull)) + "\n\nDynamic tail."
+			}
+			run, err := rt.Start(t.Context(), "go", RunSpec{
+				AssignSessionID:    "sess-" + tc.name,
+				Dir:                workDir,
+				Model:              tc.model,
+				SystemPrompt:       systemPrompt,
+				SkillsIndexed:      tc.skillsIndexed,
+				ContextWindow:      tc.contextWindow,
+				DisableMicroPrefix: tc.disableMicroPrefix,
+			})
+			if err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			_, outcome := piCollect(t, run)
+			if outcome.Status != statusCompleted {
+				t.Fatalf("outcome = %+v, want completed", outcome)
+			}
+
+			rawArgv, err := os.ReadFile(argvPath)
+			if err != nil {
+				t.Fatalf("read argv: %v", err)
+			}
+			argv := string(rawArgv)
+			rawInstructions, err := os.ReadFile(filepath.Join(sessionsRoot, "sess-"+tc.name, piInstructionsName))
+			if err != nil {
+				t.Fatalf("read instructions: %v", err)
+			}
+			instructions := string(rawInstructions)
+
+			if tc.wantMode == PiSkillIndexModeNative {
+				wantWorkspaceSkillArg := "--skill\n" + filepath.Join(workDir, ".agents", "skills")
+				wantPluginSkillArg := "--skill\n" + pluginRoot
+				if !strings.Contains(argv, wantWorkspaceSkillArg) {
+					t.Fatalf("native mode missing workspace --skill in argv:\n%s", argv)
+				}
+				if !strings.Contains(argv, wantPluginSkillArg) {
+					t.Fatalf("native mode missing plugin --skill in argv:\n%s", argv)
+				}
+				if strings.Contains(instructions, "<plugin_skills>") || strings.Contains(instructions, "<skills>") {
+					t.Fatalf("native mode unexpectedly embedded inline skills:\n%s", instructions)
+				}
+				return
+			}
+
+			if strings.Contains(argv, "--skill") {
+				t.Fatalf("mode %q unexpectedly passed --skill in argv:\n%s", tc.wantMode, argv)
+			}
+			if !strings.HasSuffix(instructions, "\n\n"+pluginPrompt) {
+				t.Fatalf("mode %q instructions missing trailing PluginSkillPrompt:\n%s", tc.wantMode, instructions)
+			}
+			if count := strings.Count(instructions, "<skills>"); count != 1 {
+				t.Fatalf("mode %q <skills> count = %d, want 1:\n%s", tc.wantMode, count, instructions)
+			}
+			if tc.wantMode == PiSkillIndexModeFull && !strings.Contains(instructions, "Full second sentence detail.") {
+				t.Fatalf("mode %q truncated full skill description:\n%s", tc.wantMode, instructions)
+			}
+		})
 	}
 }

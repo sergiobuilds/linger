@@ -122,7 +122,7 @@ func (p *piRuntime) Start(ctx context.Context, prompt string, spec RunSpec) (*Ru
 		}
 	}
 	plan.effectiveSystemPrompt = piEffectiveSystemPrompt(spec)
-	if usesMinimalSkillIndex(spec) {
+	if !UseNativePiSkills(spec) {
 		plan.effectiveSystemPrompt = withPluginSkills(plan.effectiveSystemPrompt, p.profile.PluginSkillPrompt)
 	}
 	if spec.providerPrepare() {
@@ -400,7 +400,7 @@ func (p *piRuntime) args(plan piLaunchPlan, instructions string, wired bool) []s
 	if spec.Title != "" {
 		args = append(args, "--name", spec.Title)
 	}
-	if !usesMinimalSkillIndex(spec) {
+	if UseNativePiSkills(spec) {
 		if skills := filepath.Join(spec.Dir, ".agents", "skills"); spec.Dir != "" {
 			if info, err := os.Stat(skills); err == nil && info.IsDir() {
 				args = append(args, "--skill", skills)
