@@ -1,4 +1,9 @@
-import { assertDateString, localDateWindow, localTimeZone } from "./date.js";
+import {
+  assertDateString,
+  localDate,
+  localDateWindow,
+  localTimeZone,
+} from "./date.js";
 // Memory reconciles authorized raw Sessions; TeamHub owns item mutations.
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -51,18 +56,20 @@ interface Evidence extends Pick<
   TrackingItem,
   "kind" | "content" | "due_at" | "due_text" | "source_ref"
 > {
-  due_inference?: TrackingItem["due_inference"] | null;
+  due_window?: TrackingItem["due_window"] | null;
 }
+const periods = ["day", "morning", "afternoon", "evening"];
 const fields = {
   kind: { type: "string", enum: ["todo", "question", "meeting"] },
   content: { type: "string", minLength: 1, maxLength: 200 },
   due_at: { type: ["string", "null"] },
-  due_inference: {
+  due_window: {
     anyOf: [
       { type: "null" },
       objectSchema({
+        start_date: { type: "string" },
         end_date: { type: "string" },
-        period: { type: "string", enum: ["day", "morning", "afternoon"] },
+        period: { type: "string", enum: periods },
       }),
     ],
   },
@@ -113,14 +120,18 @@ function evidence(
       [...value.due_text].length > 500)
   )
     throw new Error("Invalid due_text");
-  const inference = value.due_inference;
-  if (inference != null) {
+  const window = value.due_window;
+  if (window != null) {
+    assertDateString(window.start_date);
+    assertDateString(window.end_date);
     if (
+      value.due_at !== null ||
       !value.due_text ||
-      !["day", "morning", "afternoon"].includes(inference.period)
+      !periods.includes(window.period) ||
+      window.start_date > window.end_date ||
+      (window.period !== "day" && window.start_date !== window.end_date)
     )
-      throw new Error("Invalid due_inference");
-    assertDateString(inference.end_date);
+      throw new Error("Invalid due_window");
   }
   let due = value.due_at;
   if (due !== null) {
@@ -139,7 +150,7 @@ function evidence(
     kind: value.kind,
     content: value.content.trim(),
     due_at: due,
-    due_inference: inference ?? undefined,
+    due_window: window ?? undefined,
     due_text: value.due_text,
     source_ref: source,
     source_date: date,
@@ -157,6 +168,7 @@ function dueForReview(item: TrackingItem, day: Date): boolean {
   if (
     item.status !== "open" ||
     item.routines.length ||
+    (item.due_window && item.due_window.end_date >= localDate(day)) ||
     (item.due_at && Date.parse(item.due_at) > day.getTime())
   )
     return false;
@@ -349,18 +361,15 @@ export async function updateTrackingItems(
         if (!update.deadline_changed) {
           next.due_at = due;
           next.due_text = original.due_text;
-          next.due_inference = original.due_inference;
-          if (
-            original.due_text &&
-            (!original.due_at || original.due_inference)
-          ) {
+          next.due_window = original.due_window;
+          if (original.due_text && !original.due_at) {
             next.source_date = original.source_date;
             next.source_timezone = original.source_timezone;
           }
         }
         const samePeriod =
           next.due_text === null ||
-          (next.due_at !== null && !next.due_inference) ||
+          next.due_at !== null ||
           (original.source_date === next.source_date &&
             original.source_timezone === next.source_timezone);
         if (
@@ -369,9 +378,10 @@ export async function updateTrackingItems(
           original.kind === next.kind &&
           original.due_text === next.due_text &&
           samePeriod &&
-          original.due_inference?.period === next.due_inference?.period &&
-          original.due_inference?.end_date === next.due_inference?.end_date &&
-          (next.due_inference || due === next.due_at)
+          original.due_window?.start_date === next.due_window?.start_date &&
+          original.due_window?.period === next.due_window?.period &&
+          original.due_window?.end_date === next.due_window?.end_date &&
+          due === next.due_at
         )
           continue;
         items.set(update.id, { ...original, ...next, status: update.status });

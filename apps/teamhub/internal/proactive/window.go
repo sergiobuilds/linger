@@ -31,23 +31,22 @@ type WindowMessage struct {
 
 // OpenItem is one current Tracking Item given to the review.
 type OpenItem struct {
-	ID          string     `json:"id"`
-	Kind        string     `json:"kind"`
-	Content     string     `json:"content"`
-	DueAt       *time.Time `json:"due_at,omitempty"`
-	DueInferred *bool      `json:"due_inferred,omitempty"`
-	DueText     *string    `json:"due_text,omitempty"`
-	SourceDate  *string    `json:"source_date,omitempty"`
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	Content    string     `json:"content"`
+	DueAt      *time.Time `json:"due_at,omitempty"`
+	PlannedFor *string    `json:"planned_for,omitempty"`
+	DueText    *string    `json:"due_text,omitempty"`
+	SourceDate *string    `json:"source_date,omitempty"`
 }
 
-// Keep dates and wording together only when the preview lacks a usable instant.
+// Keep the original wording and reference date for unresolved timing.
 func previewItem(item store.ListProactiveTrackingItemsRow) OpenItem {
 	open := OpenItem{ID: item.ID, Kind: item.Kind, Content: item.Content}
 	if item.DueAt.Valid {
 		open.DueAt = &item.DueAt.Time
-		if item.DueInferred {
-			open.DueInferred = &item.DueInferred
-		}
+	} else if planned := reminder.PlannedFor(item.DueWindow); planned != "" {
+		open.PlannedFor = &planned
 	} else if item.DueText.Valid {
 		open.DueText = &item.DueText.String
 		open.SourceDate = &item.SourceDate

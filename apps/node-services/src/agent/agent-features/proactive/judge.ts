@@ -3,7 +3,7 @@ import { renderProactiveEventDecideInstructions } from "./prompt.js";
 interface OpenItem {
   readonly content: string;
   readonly dueAt?: string;
-  readonly dueInferred?: boolean;
+  readonly plannedFor?: string;
   readonly dueText?: string;
   readonly sourceDate?: string;
 }
@@ -13,21 +13,22 @@ export function promptOpenItems(
   openItems: readonly {
     readonly content: string;
     readonly due_at?: string | null;
-    readonly due_inferred?: boolean;
+    readonly planned_for?: string;
     readonly due_text?: string;
     readonly source_date?: string;
   }[],
   now: Date,
 ): { content: string; due?: string }[] {
   return openItems.map(
-    ({ content, due_at, due_inferred, due_text, source_date }) => {
+    ({ content, due_at, planned_for, due_text, source_date }) => {
       if (due_at) {
         const time = new Date(due_at);
-        const due = due_inferred
-          ? `estimated end ${localTime(time)}`
-          : `due ${localTime(time)}, ${timeUntil(time, now)}`;
-        return { content, due };
+        return {
+          content,
+          due: `due ${localTime(time)}, ${timeUntil(time, now)}`,
+        };
       }
+      if (planned_for) return { content, due: `planned for ${planned_for}` };
       if (due_text && source_date)
         return {
           content,
@@ -52,7 +53,7 @@ export function eventDecideInstructions(
       input.openItems.map((item) => ({
         content: item.content,
         due_at: item.dueAt,
-        due_inferred: item.dueInferred,
+        planned_for: item.plannedFor,
         due_text: item.dueText,
         source_date: item.sourceDate,
       })),

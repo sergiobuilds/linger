@@ -28,7 +28,7 @@ components:
         kind: { type: string }
         content: { type: string }
         due_at: { type: string, format: date-time }
-        due_inferred: { type: boolean }
+        planned_for: { type: string, minLength: 1, maxLength: 32 }
         due_text: { type: string, maxLength: 500 }
         source_date: { type: string }
     ProactiveWindow:

@@ -1016,14 +1016,14 @@ const isProactiveEventJudgeRequest = (
         hasOnly(item, [
           "content",
           "dueAt",
-          "dueInferred",
+          "plannedFor",
           "dueText",
           "sourceDate",
         ]) &&
         isText(item.content, 200) &&
         (item.dueAt === undefined || isTime(item.dueAt)) &&
-        (item.dueInferred === undefined ||
-          typeof item.dueInferred === "boolean") &&
+        (item.plannedFor === undefined ||
+          (item.dueAt === undefined && isText(item.plannedFor, 32))) &&
         (item.dueText === undefined ||
           (typeof item.dueText === "string" &&
             [...item.dueText].length <= 500)) &&

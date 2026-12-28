@@ -1180,7 +1180,7 @@ export interface components {
         content: string;
         /** Format: date-time */
         dueAt?: string;
-        dueInferred?: boolean;
+        plannedFor?: string;
         dueText?: string;
         sourceDate?: string;
       }[];

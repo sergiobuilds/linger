@@ -122,14 +122,13 @@ describe("proactive reviewRoom", () => {
     expect(queued[0]).not.toContain("next_cursor");
   });
 
-  it("keeps relative context only for unresolved times and labels estimates", async () => {
+  it("keeps relative context only for unresolved times and shows a calendar window without a countdown", async () => {
     const open_items = [
       {
         id: "a",
         kind: "todo",
         content: "Send prices",
-        due_at: "2026-10-25T15:59:59Z",
-        due_inferred: true,
+        planned_for: "2026-10-19 to 2026-10-25",
         due_text: "next week",
         source_date: "2026-10-17",
       },
@@ -144,7 +143,7 @@ describe("proactive reviewRoom", () => {
     const { client, queued } = fakeClient([{ ...window(0), open_items }]);
     await reviewRoom({ client }, "room_one", "agent_one");
     expect(queued[0]).toContain(
-      "Send prices (estimated end 2026-10-25T23:59+08:00)",
+      "Send prices (planned for 2026-10-19 to 2026-10-25)",
     );
     expect(queued[0]).not.toContain("next week");
     expect(queued[0]).toContain('Check sample (2026-10-23 "on arrival")');
@@ -284,8 +283,7 @@ describe("proactive feature", () => {
           { content: "Meet the client", dueAt: "2026-10-23T07:00:00Z" },
           {
             content: "Send prices",
-            dueAt: "2026-10-25T15:59:59Z",
-            dueInferred: true,
+            plannedFor: "2026-10-25 afternoon",
           },
           {
             content: "Check sample",
@@ -306,7 +304,7 @@ describe("proactive feature", () => {
     expect(instructions).toContain("Meet the client (due");
     expect(instructions).toContain("in 5 hours");
     expect(instructions).toContain(
-      "Send prices (estimated end 2026-10-25T23:59+08:00)",
+      "Send prices (planned for 2026-10-25 afternoon)",
     );
     expect(instructions).toContain('Check sample (2026-10-23 "on arrival")');
     // The test environment pins TZ to Asia/Shanghai.

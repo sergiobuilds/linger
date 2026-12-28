@@ -16,7 +16,7 @@ One meeting, interview or appointment is one Tracking Item of kind `meeting`; it
 
 ## When things change
 
-- Rescheduled: update the item's `due_at` and move its Routines.
+- On rescheduling, update the item and move its Routines. Use `due_at` only for a confirmed precise time. For a date or period alone, clear `due_at` and record `due_window` with `due_text`.
 - On cancellation, close the meeting if nothing else is owed. If the Human requested a post-meeting check-in, keep the item open and arrange it once. Skip it if the Human has already debriefed. Otherwise close after a successful check-in without waiting for a reply. Keep any explicitly requested outcome open until verified.
 
 ## Preparing

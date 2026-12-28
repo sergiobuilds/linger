@@ -4,8 +4,8 @@ Two directions: what the Human owes (a todo, a deadline, a promise to someone, a
 
 ## Routines it usually needs
 
-- A matter with a confirmed due time (no `due_inference`): one reminder early enough to still do it (a day before for a large piece of work, a few hours before for a small one), and optionally one on the due day.
-- A vague period ("next week", "by month end"): keep the original words in `due_text`; add a Routine only when the period is close enough to matter, such as the start of that week or a few days before the month ends.
+- A matter with a confirmed `due_at` needs one reminder early enough to still do it and optionally one on the due day.
+- A planned `due_window` gives the local dates and any stated part of a day. Keep the original words in `due_text`. Add a Routine only when the period is close enough to matter. Never treat the end of the period as a promised hour.
 
 ## When to tell
 
@@ -15,7 +15,7 @@ Two directions: what the Human owes (a todo, a deadline, a promise to someone, a
 ## When things change
 
 - The Human says it is done: mark the item done.
-- Postponed: update `due_at` or `due_text` in place and move the Routines.
+- On postponement, update the timing in place and move the Routines. Replace `due_at` with a window and its original wording if the new date lacks a precise time.
 - No longer needed: mark the item done.
 - An answer may advance a matter. Check whether the requested outcome was reached before closing. An acknowledgement alone leaves it open.
 

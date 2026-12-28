@@ -2147,15 +2147,17 @@ export interface components {
       content: string;
       /**
        * Format: date-time
-       * @description Explicit instant or the estimated period end when due_inference is present. Send null to have TeamHub compute the estimate.
+       * @description Only a stated deadline or meeting instant. Null for a date, period or unresolved timing.
        */
       due_at: string | null;
-      /** @description Only for an estimated due_at. Resolve the final local date against source_date and source_timezone and retain due_text. */
-      due_inference?: {
+      /** @description Inclusive dates in source_timezone. Requires due_text and a null due_at. Parts of a day use the same start and end date. */
+      due_window?: {
+        /** Format: date */
+        start_date: string;
         /** Format: date */
         end_date: string;
         /** @enum {string} */
-        period: "day" | "morning" | "afternoon";
+        period: "day" | "morning" | "afternoon" | "evening";
       };
       due_text: string | null;
       source_ref: string;

@@ -1063,6 +1063,23 @@ describe("profile command text output", () => {
       }),
     ).not.toContain("Next cursor");
   });
+  it("shows a single-day period without a guessed hour", () => {
+    expect(
+      renderBusinessResult("tracking-items list", {
+        items: [
+          {
+            content: "Reply to the lab",
+            due_at: null,
+            due_window: {
+              start_date: "2026-10-26",
+              end_date: "2026-10-26",
+              period: "evening",
+            },
+          },
+        ],
+      }),
+    ).toContain("planned for 2026-10-26 evening  Reply to the lab");
+  });
   it("renders a written Tracking Item with the revision for later edits", () => {
     expect(
       renderBusinessResult("tracking-items add", {
@@ -1071,12 +1088,16 @@ describe("profile command text output", () => {
         revision: 1,
         kind: "todo",
         content: "Reply to the lab",
-        due_at: "2026-11-01T23:59:59Z",
-        due_inference: { end_date: "2026-11-01", period: "day" },
+        due_at: null,
+        due_window: {
+          start_date: "2026-10-26",
+          end_date: "2026-11-01",
+          period: "day",
+        },
         due_text: "next week",
       }),
     ).toBe(
-      "Tracking Item ti_1 (open, revision 1)\nKind: todo\nContent: Reply to the lab\nDue: 2026-11-01T23:59:59Z (estimated)",
+      "Tracking Item ti_1 (open, revision 1)\nKind: todo\nContent: Reply to the lab\nPlanned for: 2026-10-26 to 2026-11-01",
     );
   });
   it("renders personal meetings list and regeneration status", () => {

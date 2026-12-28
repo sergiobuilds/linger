@@ -281,12 +281,12 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   A change to kind, content, due time or due text on an open item, or a status
   change, advances `updated_at`. A vague deadline includes the source date
   and timezone. A citation change alone leaves the clock unchanged.
-  A change to the inferred period also counts as progress. For bounded periods
-  the writer supplies `due_inference` with the last included local date and
-  period. TeamHub computes `due_at` at noon for mornings, 18:00 for afternoons
-  and 23:59:59 otherwise. Only an instant without inference is an explicit
-  deadline. Preserve the estimate on progress edits and clear the inference
-  and wording when confirming an exact time.
+  A change to a calendar window also counts as progress. Only explicit
+  precise times use `due_at`. For a bounded period, supply `due_window` with
+  inclusive local dates and a period, keep `due_text` and leave `due_at` null.
+  Preserve the window and source context on progress edits. Confirming an
+  exact time clears the window and wording. Idle review keeps items through
+  the last included date in their source timezone.
   Treat `revision` as an opaque version. Use the value returned by TeamHub
   for the next change. PostgreSQL assigns revisions from a shared sequence
   on creation and versioned writes, including writes from older instances.

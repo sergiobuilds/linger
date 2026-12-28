@@ -14,17 +14,17 @@ func AgentEventJudge(call func(context.Context, nodeservicesinternal.ProactiveEv
 		var body nodeservicesinternal.ProactiveEventJudgeRequest
 		body.Specific = request.Specific
 		body.OpenItems = make([]struct {
-			Content     string     `json:"content"`
-			DueAt       *time.Time `json:"dueAt,omitempty"`
-			DueInferred *bool      `json:"dueInferred,omitempty"`
-			DueText     *string    `json:"dueText,omitempty"`
-			SourceDate  *string    `json:"sourceDate,omitempty"`
+			Content    string     `json:"content"`
+			DueAt      *time.Time `json:"dueAt,omitempty"`
+			DueText    *string    `json:"dueText,omitempty"`
+			PlannedFor *string    `json:"plannedFor,omitempty"`
+			SourceDate *string    `json:"sourceDate,omitempty"`
 		}, len(request.OpenItems))
 		for i, item := range request.OpenItems {
 			open := &body.OpenItems[i]
 			open.Content = item.Content
 			open.DueAt = item.DueAt
-			open.DueInferred = item.DueInferred
+			open.PlannedFor = item.PlannedFor
 			open.DueText = item.DueText
 			open.SourceDate = item.SourceDate
 		}

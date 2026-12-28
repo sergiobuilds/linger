@@ -251,7 +251,9 @@ func (s *Service) executeVoiceLiveTool(ctx context.Context, session voicelive.Se
 		list := make([]map[string]string, 0, len(page.Items))
 		for _, item := range page.Items {
 			entry := map[string]string{"content": voicelive.Snippet(item.Content), "kind": item.Kind}
-			if item.DueText != nil && *item.DueText != "" {
+			if item.DueWindow != nil {
+				entry["planned_for"] = item.DueWindow.String()
+			} else if item.DueText != nil && *item.DueText != "" {
 				entry["due"] = *item.DueText
 				entry["source_date"] = item.SourceDate
 			} else if item.DueAt != nil {

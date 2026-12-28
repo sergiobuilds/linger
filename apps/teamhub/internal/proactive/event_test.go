@@ -114,17 +114,22 @@ func TestManualEventSaysWhatChangedAndWhen(t *testing.T) {
 	}
 }
 
-func TestPreviewOnlyFallsBackToWordingWithoutAnInstant(t *testing.T) {
+func TestPreviewDistinguishesExactTimeWindowAndWording(t *testing.T) {
 	row := store.ListProactiveTrackingItemsRow{Content: "Send report", DueText: pgtype.Text{String: "next week", Valid: true}, SourceDate: "2026-12-21"}
 	open := previewItem(row)
 	if open.DueText == nil || *open.DueText != "next week" || open.SourceDate == nil || *open.SourceDate != row.SourceDate || open.DueAt != nil {
 		t.Fatalf("missing relative context: %+v", open)
 	}
-	row.DueAt = pgtype.Timestamptz{Valid: true, Time: time.Now()}
-	row.DueInferred = true
+	row.DueWindow = []byte(`{"start_date":"2026-12-28","end_date":"2027-01-03","period":"day"}`)
 	open = previewItem(row)
-	if open.DueText != nil || open.SourceDate != nil || open.DueAt == nil || open.DueInferred == nil || !*open.DueInferred {
-		t.Fatalf("invalid estimate: %+v", open)
+	if open.DueText != nil || open.SourceDate != nil || open.DueAt != nil || open.PlannedFor == nil || *open.PlannedFor != "2026-12-28 to 2027-01-03" {
+		t.Fatalf("invalid window: %+v", open)
+	}
+	row.DueWindow = nil
+	row.DueAt = pgtype.Timestamptz{Valid: true, Time: time.Now()}
+	open = previewItem(row)
+	if open.DueAt == nil || open.PlannedFor != nil || open.DueText != nil {
+		t.Fatalf("invalid explicit time: %+v", open)
 	}
 }
 

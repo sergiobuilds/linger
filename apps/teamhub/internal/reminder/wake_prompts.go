@@ -73,11 +73,9 @@ func PlanPrompt(specific []string, items []store.ListOpenTrackingItemsByIDRow) (
 	for _, item := range items {
 		line := "- " + item.ID + " (" + item.Kind + ") " + item.Content
 		if item.DueAt.Valid {
-			label := "; due: "
-			if item.DueInferred {
-				label = "; estimated period end: "
-			}
-			line += label + item.DueAt.Time.In(time.Local).Format("2006-01-02 15:04 -07:00")
+			line += "; due: " + item.DueAt.Time.In(time.Local).Format("2006-01-02 15:04 -07:00")
+		} else if planned := PlannedFor(item.DueWindow); planned != "" {
+			line += "; planned for " + planned
 		}
 		if item.DueText.Valid {
 			line += "; due text: " + item.DueText.String + " (as of " + item.SourceDate + ")"

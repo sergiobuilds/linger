@@ -12,12 +12,12 @@ teamhub docs update --schema
 
 ## Common operations
 
-For `tracking-items add` and `update`, send an explicit deadline in `due_at`.
-For a bounded period with no stated hour, send `due_at` as null, keep `due_text`
-and provide `due_inference` with the last local `end_date` and `period`
-(`day`, `morning` or `afternoon`). TeamHub fills in an estimated end.
-Preserve the estimate and its source date and timezone on progress edits.
-For unbounded timing keep the original wording without an inference.
+For `tracking-items add` and `update`, only an explicitly stated precise time
+belongs in `due_at`. For a bounded period, send null for `due_at`, keep the
+original `due_text` and provide `due_window` with inclusive local `start_date`
+and `end_date`. Use `day` for a whole date or a span. Use `morning`, `afternoon`
+or `evening` only for a part of one day. Preserve the window and its source
+date and timezone on progress edits. Unresolved timing keeps the wording alone.
 
 `teamhub personal-profile show --json` returns the owner's `output_language` even when `current` is null. Write all prose in that language on creation or a substantive update. A language change alone requires no revision. `current.language` records the published revision language. When `current.translate_on_update` is true, translate the entire Profile on the next substantive write. When false, preserve unaffected prose. If absent, infer the baseline language from the existing prose. Pass the chosen `output_language` as `--language` to `personal-profile write`, outside the document JSON.
 

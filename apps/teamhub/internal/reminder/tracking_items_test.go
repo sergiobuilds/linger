@@ -6,37 +6,41 @@ import (
 	"time"
 )
 
-func TestTrackingEstimatedEndUsesLocalCalendar(t *testing.T) {
-	text := "next week"
-	for _, tc := range []struct{ date, period, want string }{
-		{"2026-03-08", "day", "2026-03-08T23:59:59-04:00"},
-		{"2026-11-01", "day", "2026-11-01T23:59:59-05:00"},
-		{"2026-12-31", "morning", "2026-12-31T12:00:00-05:00"},
-		{"2027-01-03", "afternoon", "2027-01-03T18:00:00-05:00"},
+func TestTrackingCalendarWindows(t *testing.T) {
+	words := "next week"
+	fields := TrackingFields{Kind: "todo", Content: "Send pricing", DueText: &words, SourceRef: "message:one", SourceDate: "2026-03-01", SourceTimezone: "America/New_York"}
+	for _, tc := range []struct{ start, end, period, label string }{
+		{"2026-03-08", "2026-03-08", "day", "2026-03-08"},
+		{"2026-11-01", "2026-11-01", "morning", "2026-11-01 morning"},
+		{"2026-12-22", "2026-12-22", "afternoon", "2026-12-22 afternoon"},
+		{"2026-12-22", "2026-12-22", "evening", "2026-12-22 evening"},
+		{"2026-12-28", "2027-01-03", "day", "2026-12-28 to 2027-01-03"},
 	} {
-		fields := TrackingFields{Kind: "todo", Content: "Submit the report", DueText: &text, SourceRef: "message:one", SourceDate: "2026-03-01", SourceTimezone: "America/New_York", DueInference: &DueInference{EndDate: tc.date, Period: tc.period}}
-		if err := fields.normalize(); err != nil || fields.DueAt == nil || fields.DueAt.Format(time.RFC3339) != tc.want {
-			t.Fatalf("got %v (%v), want %s", fields.DueAt, err, tc.want)
+		fields.DueWindow = &DueWindow{StartDate: tc.start, EndDate: tc.end, Period: tc.period}
+		if err := validateTrackingFields(fields); err != nil || fields.DueWindow.String() != tc.label {
+			t.Fatalf("window %v: %v", tc, err)
 		}
 	}
 }
 
-func TestTrackingRejectsInvalidEstimate(t *testing.T) {
-	text := "next week"
+func TestTrackingRejectsConflictingOrInvalidWindows(t *testing.T) {
+	words := "next week"
 	exact := time.Date(2026, 10, 25, 14, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		date, period string
-		text         *string
-		due          *time.Time
+		start, end, period string
+		text               *string
+		due                *time.Time
 	}{
-		{"2026-02-29", "day", &text, nil},
-		{"2026-10-25", "unknown", &text, nil},
-		{"2026-10-25", "day", nil, nil},
-		{"2026-10-25", "day", &text, &exact},
+		{"2026-02-29", "2026-03-01", "day", &words, nil},
+		{"2026-10-26", "2026-10-25", "day", &words, nil},
+		{"2026-10-25", "2026-10-26", "afternoon", &words, nil},
+		{"2026-10-25", "2026-10-25", "unknown", &words, nil},
+		{"2026-10-25", "2026-10-25", "day", nil, nil},
+		{"2026-10-25", "2026-10-25", "day", &words, &exact},
 	} {
-		fields := TrackingFields{Kind: "todo", Content: "Submit the report", SourceRef: "message:one", SourceDate: "2026-10-17", SourceTimezone: "UTC", DueText: tc.text, DueAt: tc.due, DueInference: &DueInference{EndDate: tc.date, Period: tc.period}}
-		if !errors.Is(fields.normalize(), ErrTrackingInvalid) {
-			t.Errorf("accepted invalid estimate %+v", tc)
+		fields := TrackingFields{Kind: "todo", Content: "Submit the report", SourceRef: "message:one", SourceDate: "2026-10-17", SourceTimezone: "UTC", DueText: tc.text, DueAt: tc.due, DueWindow: &DueWindow{StartDate: tc.start, EndDate: tc.end, Period: tc.period}}
+		if !errors.Is(validateTrackingFields(fields), ErrTrackingInvalid) {
+			t.Errorf("accepted invalid window %+v", tc)
 		}
 	}
 }
@@ -44,16 +48,16 @@ func TestTrackingRejectsInvalidEstimate(t *testing.T) {
 func TestTrackingFieldsKeepVagueTimeWithoutInventingDeadline(t *testing.T) {
 	vague := "next week"
 	fields := TrackingFields{Kind: "todo", Content: "submit the report", DueText: &vague, SourceRef: "message:one", SourceDate: "2026-10-23", SourceTimezone: "Asia/Shanghai"}
-	if err := fields.normalize(); err != nil {
+	if err := validateTrackingFields(fields); err != nil {
 		t.Fatal(err)
 	}
 	fields.SourceTimezone = "not-a-timezone"
-	if fields.normalize() == nil {
+	if validateTrackingFields(fields) == nil {
 		t.Fatal("unknown timezone accepted")
 	}
 	fields.SourceTimezone = "UTC"
 	fields.SourceDate = "next week"
-	if fields.normalize() == nil {
+	if validateTrackingFields(fields) == nil {
 		t.Fatal("relative source date accepted")
 	}
 }
