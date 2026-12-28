@@ -343,6 +343,12 @@ const authority = (agentType: AgentType, roomKind: MetaRoomKind): string => {
 
 export function channelGuidance(channel: MetaRoomChannel) {
   if (channel === "imessage") return { label: "iMessage" };
+  if (channel === "skydive") {
+    return {
+      label: "Skydive Background",
+      note: "Background task delegated from Skydive foreground assistant. Work silently in the background without stealing foreground mouse/keyboard focus; use the isolated headless/Agent browser for web tasks and never hijack the user's everyday Chrome window. Never bypass CAPTCHAs or human verification. Reply concisely in plain text when finished.",
+    };
+  }
   const plugin =
     typeof channel === "string"
       ? serverPlugins.find((p) => p.manifest.id === channel)?.manifest

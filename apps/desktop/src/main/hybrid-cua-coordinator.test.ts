@@ -619,6 +619,84 @@ describe("HybridCuaCoordinatorModule (WHI-2018)", () => {
         activeCount: 3,
         summary: "Notes · Browser (2)",
       });
+
+      // Registering delegation, external brake, and background state contributor hooks
+      skydive.rpcCalls.length = 0;
+      const onDelegate = vi.fn();
+      const throwingDelegate = vi.fn(() => {
+        throw new Error("sync boom");
+      });
+      const onExternalBrake = vi.fn();
+      const offDel1 = coordinator.registerDelegationHandler(throwingDelegate);
+      const offDel2 = coordinator.registerDelegationHandler(onDelegate);
+      const offBrake =
+        coordinator.registerExternalBrakeHandler(onExternalBrake);
+      const offBg = coordinator.registerBackgroundStateContributor(() => ({
+        activeTaskCount: 4,
+        awaitingApprovalCount: 1,
+        summary: "Skydive Background",
+        tasks: [
+          {
+            handoffId: "h_1",
+            status: "awaiting_approval",
+            summary: "Check flight",
+          },
+        ],
+      }));
+
+      const helloWithDel = skydive.rpcCalls.find(
+        (c) => c.method === "host.client_hello",
+      );
+      expect(helloWithDel?.params.features).toContain("delegate_background_v1");
+
+      skydive.emitStatus(true, {
+        hostIpcProtocolVersion: 2,
+        hostIpcFeatures: [...V2_FEATURES, "delegate_background_v1"],
+        mode: "drive",
+        buddyState: "idle",
+        state: "idle",
+        enabled: true,
+        companionConnected: true,
+      });
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_1",
+        tier: "browser",
+      });
+      expect(throwingDelegate).toHaveBeenCalledOnce();
+      expect(onDelegate).toHaveBeenCalledOnce();
+
+      coordinator.requestBackgroundStateSync(true);
+      await new Promise((r) => setTimeout(r, 10));
+      const mergedBg = skydive.rpcCalls
+        .filter((c) => c.method === "host.update_background_state")
+        .at(-1);
+      expect(mergedBg?.params).toMatchObject({
+        activeCount: 4,
+        awaitingApprovalCount: 1,
+        tasks: [
+          {
+            handoffId: "h_1",
+            status: "awaiting_approval",
+            summary: "Check flight",
+          },
+        ],
+      });
+
+      await coordinator.triggerDesktopGlobalBrake();
+      expect(onExternalBrake).toHaveBeenCalledOnce();
+
+      // Unregistering withdraws delegate_background_v1
+      skydive.rpcCalls.length = 0;
+      offDel1();
+      offDel2();
+      offBrake();
+      offBg();
+      const helloWithoutDel = skydive.rpcCalls.find(
+        (c) => c.method === "host.client_hello",
+      );
+      expect(helloWithoutDel?.params.features).not.toContain(
+        "delegate_background_v1",
+      );
     } finally {
       await coordinator.stop("quit");
     }

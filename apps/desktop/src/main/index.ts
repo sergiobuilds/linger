@@ -60,6 +60,7 @@ import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
 import { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
+import { HybridTeamHubBridgeModule } from "./hybrid-teamhub-bridge.js";
 import { IMessageModule } from "./imessage.js";
 import { IMessageChannel } from "./imessage-channel.js";
 import { IMessageStateStore } from "./imessage-state.js";
@@ -791,6 +792,14 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   });
 
   const hybridCuaCoordinator = new HybridCuaCoordinatorModule();
+  const hybridTeamHubBridge = new HybridTeamHubBridgeModule({
+    teamhub: new IMessageTeamHubClient({
+      serverUrl: () => config.get().serverUrl,
+      tenantId: () => config.get().tenantId,
+      cookie: webSessionCookie,
+      fetch: outboundFetch,
+    }),
+  });
 
   const releaseOrchestrator = new ReleaseOrchestratorModule({
     deferStartupRecovery: true,
@@ -1309,6 +1318,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     updater,
     skydiveSupervisor,
     hybridCuaCoordinator,
+    hybridTeamHubBridge,
     tray,
     ...(imessage ? [imessage] : []),
     desktopIpc,

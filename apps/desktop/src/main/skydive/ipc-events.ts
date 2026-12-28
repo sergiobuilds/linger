@@ -46,7 +46,8 @@ export function routeSkydiveIpcEvent(
   }
   if (
     event === "event.global_brake" ||
-    event === "event.request_foreground_lease"
+    event === "event.request_foreground_lease" ||
+    event === "event.delegate_background_task"
   ) {
     sink.onHybridEvent?.(event, data);
     return;

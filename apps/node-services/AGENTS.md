@@ -91,7 +91,10 @@
   as the single source of truth across server and desktop channels. Meta
   contexts for channel Rooms carry `room_channel` and local `room_channel_capabilities` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
-  external messaging channels without altering normal Rooms.
+  external messaging channels without altering normal Rooms, and applies
+  silent background-only execution guidance (isolated headless/Agent browser,
+  no foreground focus steal, no CAPTCHA bypass, concise plain-text reply) for
+  the built-in `"skydive"` Channel Room (`channelGuidance("skydive")`).
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's

@@ -1,0 +1,729 @@
+import { randomUUID } from "node:crypto";
+
+import type {
+  HybridBackgroundStateContribution,
+  HybridBackgroundTaskSummary,
+  HybridCuaCoordinatorModule,
+  HybridSkydiveControl,
+} from "./hybrid-cua-coordinator.js";
+import {
+  MAX_HANDOFF_DEPTH,
+  SKYDIVE_CHANNEL_NAME,
+  formatDelegatedPrompt,
+  parseDelegationRequest,
+  toTeamHubIdempotencyKey,
+  type BackgroundNotePayload,
+  type DelegationOutcome,
+  type ParsedDelegationRequest,
+  type TrackedHandoff,
+} from "./hybrid-delegation-protocol.js";
+import { HybridTeamHubSseWatcher } from "./hybrid-teamhub-sse.js";
+import type { HybridTeamHub } from "./imessage-teamhub.js";
+import type { Module, ModuleContext, StopReason } from "./modules.js";
+import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
+
+export type {
+  HandoffPacketV1,
+  HandoffReceiptV1,
+} from "./hybrid-delegation-protocol.js";
+
+type ResolveRoomOutcome =
+  | {
+      readonly ok: true;
+      readonly roomId: string;
+      readonly bindingEpoch: number;
+    }
+  | {
+      readonly ok: false;
+      readonly rejectionCode: string;
+      readonly error: string;
+    };
+
+export interface HybridTeamHubBridgeOptions {
+  readonly teamhub: HybridTeamHub;
+  readonly coordinator?: Pick<
+    HybridCuaCoordinatorModule,
+    | "registerDelegationHandler"
+    | "registerExternalBrakeHandler"
+    | "registerBackgroundStateContributor"
+    | "requestBackgroundStateSync"
+  >;
+  readonly skydive?: HybridSkydiveControl;
+  readonly nowMs?: () => number;
+  readonly sseReconnectBaseMs?: number;
+}
+
+// Thin lifecycle coordinator bridging Skydive foreground IPC v2 and TeamHub's
+// dedicated "skydive" Channel Room for forward delegation, live completion and
+// approval feedback, and 3-way Global Brake cancellation.
+export class HybridTeamHubBridgeModule implements Module {
+  readonly name = "HybridTeamHubBridge";
+  readonly dependsOn = [
+    "ComputerDaemon",
+    "Skydive",
+    "HybridCuaCoordinator",
+  ] as const;
+
+  readonly #options: HybridTeamHubBridgeOptions;
+  readonly #nowMs: () => number;
+
+  #ctx: ModuleContext | undefined;
+  #coordinator:
+    | Pick<
+        HybridCuaCoordinatorModule,
+        | "registerDelegationHandler"
+        | "registerExternalBrakeHandler"
+        | "registerBackgroundStateContributor"
+        | "requestBackgroundStateSync"
+      >
+    | undefined;
+  #skydive: HybridSkydiveControl | undefined;
+  #stopped = false;
+
+  #sessionEpoch = 0;
+  #roomBindingEpoch = 0;
+  #brakeEpoch = 0;
+  #activePosts = 0;
+  #boundTenantId: string | undefined;
+  #boundActorId: string | undefined;
+  #roomId: string | undefined;
+  #roomSeq = 0;
+  #resolvingRoom:
+    | { readonly epoch: number; readonly promise: Promise<ResolveRoomOutcome> }
+    | undefined;
+
+  readonly #inFlightHandoffs = new Map<string, Promise<DelegationOutcome>>();
+  readonly #trackedHandoffs = new Map<string, TrackedHandoff>();
+  readonly #activeRunIds = new Set<string>();
+  readonly #pendingDecisionMessageIds = new Set<string>();
+  readonly #unsubscribe: Array<() => void> = [];
+  readonly #sse: HybridTeamHubSseWatcher;
+
+  constructor(options: HybridTeamHubBridgeOptions) {
+    this.#options = options;
+    this.#nowMs = options.nowMs ?? Date.now;
+    this.#sse = new HybridTeamHubSseWatcher({
+      teamhub: options.teamhub,
+      log: () => this.#ctx?.log,
+      isStopped: () => this.#stopped,
+      sessionEpoch: () => this.#sessionEpoch,
+      roomBindingEpoch: () => this.#roomBindingEpoch,
+      roomId: () => this.#roomId,
+      roomSeq: () => this.#roomSeq,
+      setRoomSeq: (seq) => {
+        this.#roomSeq = seq;
+      },
+      trackedHandoffs: this.#trackedHandoffs,
+      activeRunIds: this.#activeRunIds,
+      pendingDecisionMessageIds: this.#pendingDecisionMessageIds,
+      hasActiveWork: () => this.#hasActiveWork(),
+      onSessionReset: () => this.#resetRoomSession(),
+      onStateChanged: (immediate) => {
+        this.#coordinator?.requestBackgroundStateSync(immediate);
+      },
+      injectNote: (payload) => this.#injectNote(payload),
+      ...(options.sseReconnectBaseMs !== undefined
+        ? { sseReconnectBaseMs: options.sseReconnectBaseMs }
+        : {}),
+    });
+  }
+
+  async start(ctx: ModuleContext): Promise<void> {
+    this.#ctx = ctx;
+    this.#stopped = false;
+    this.#coordinator =
+      this.#options.coordinator ??
+      ctx.get<HybridCuaCoordinatorModule>("HybridCuaCoordinator");
+    this.#skydive =
+      this.#options.skydive ?? ctx.get<SkydiveHostSupervisorModule>("Skydive");
+
+    this.#unsubscribe.push(
+      this.#coordinator.registerDelegationHandler((data) =>
+        this.#handleDelegationEvent(data),
+      ),
+      this.#coordinator.registerExternalBrakeHandler(() =>
+        this.#handleGlobalBrake(),
+      ),
+      this.#coordinator.registerBackgroundStateContributor(() =>
+        this.#backgroundStateContribution(),
+      ),
+      ctx.bus.on("server.changed", () => {
+        this.#resetRoomSession();
+      }),
+      ctx.bus.on("server.moved", () => {
+        if (this.#sse.isRunning && this.#roomId) {
+          this.#sse.stop();
+          this.#sse.ensureRunning();
+        }
+      }),
+    );
+  }
+
+  async stop(_reason: StopReason): Promise<void> {
+    this.#stopped = true;
+    this.#sessionEpoch += 1;
+    this.#roomBindingEpoch += 1;
+    this.#resolvingRoom = undefined;
+    for (const off of this.#unsubscribe.splice(0)) off();
+    this.#sse.stop();
+    this.#sse.resetCursorTracking();
+    this.#boundTenantId = undefined;
+    this.#boundActorId = undefined;
+    this.#roomId = undefined;
+    this.#roomSeq = 0;
+    this.#inFlightHandoffs.clear();
+    this.#trackedHandoffs.clear();
+    this.#activeRunIds.clear();
+    this.#pendingDecisionMessageIds.clear();
+  }
+
+  #resetRoomSession(): void {
+    this.#sessionEpoch += 1;
+    this.#resolvingRoom = undefined;
+    this.#clearBoundRoomState();
+    this.#inFlightHandoffs.clear();
+    this.#coordinator?.requestBackgroundStateSync(true);
+  }
+
+  #clearBoundRoomState(): void {
+    this.#roomBindingEpoch += 1;
+    this.#sse.stop();
+    this.#sse.resetCursorTracking();
+    this.#boundTenantId = undefined;
+    this.#boundActorId = undefined;
+    this.#roomId = undefined;
+    this.#roomSeq = 0;
+    this.#trackedHandoffs.clear();
+    this.#activeRunIds.clear();
+    this.#pendingDecisionMessageIds.clear();
+  }
+
+  #hasActiveTrackedOrRunState(): boolean {
+    if (this.#activeRunIds.size > 0) return true;
+    for (const h of this.#trackedHandoffs.values()) {
+      if (h.status === "running" || h.status === "awaiting_approval") {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  #hasActiveWork(): boolean {
+    return (
+      this.#inFlightHandoffs.size > 0 || this.#hasActiveTrackedOrRunState()
+    );
+  }
+
+  #backgroundStateContribution(): HybridBackgroundStateContribution {
+    const tasks: HybridBackgroundTaskSummary[] = [];
+    let activeTaskCount = 0;
+    for (const h of this.#trackedHandoffs.values()) {
+      if (h.status === "running" || h.status === "awaiting_approval") {
+        activeTaskCount += 1;
+      }
+      if (tasks.length < 32) {
+        tasks.push({
+          handoffId: h.handoffId,
+          ...(h.targetAppOrUrl ? { appOrDomain: h.targetAppOrUrl } : {}),
+          status: h.status,
+          summary: h.goal.slice(0, 120),
+        });
+      }
+    }
+    const awaitingApprovalCount = this.#pendingDecisionMessageIds.size;
+    return {
+      activeTaskCount: Math.max(activeTaskCount, this.#activeRunIds.size),
+      ...(awaitingApprovalCount > 0 ? { awaitingApprovalCount } : {}),
+      ...(tasks.length > 0 ? { tasks } : {}),
+    };
+  }
+
+  async #resolveSkydiveRoom(
+    expectedEpoch: number,
+  ): Promise<ResolveRoomOutcome> {
+    if (this.#resolvingRoom && this.#resolvingRoom.epoch === expectedEpoch) {
+      return await this.#resolvingRoom.promise;
+    }
+
+    const promise = (async (): Promise<ResolveRoomOutcome> => {
+      // Verify the live signed-in identity on every room lookup so tenant or
+      // account switches on the same server never post into a stale Room.
+      const me = await this.#options.teamhub.me();
+      if (this.#stopped || this.#sessionEpoch !== expectedEpoch) {
+        return {
+          ok: false,
+          rejectionCode: "HOST_SESSION_RESET",
+          error: "Host session changed while resolving background room.",
+        };
+      }
+      if (!me.ok) {
+        if (me.status === 401 || me.status === 403) {
+          this.#clearBoundRoomState();
+          this.#coordinator?.requestBackgroundStateSync(true);
+        }
+        return {
+          ok: false,
+          rejectionCode: "HOST_OFFLINE_OR_UNAUTHENTICATED",
+          error:
+            me.status === 401 || me.status === 403
+              ? "Sign in to Linger before delegating background tasks."
+              : "Linger TeamHub is currently unreachable.",
+        };
+      }
+
+      const { actorId, tenantId } = me.value;
+      if (
+        this.#roomId &&
+        this.#boundActorId === actorId &&
+        this.#boundTenantId === tenantId
+      ) {
+        const cachedRoomId = this.#roomId;
+        const bindingEpoch = this.#roomBindingEpoch;
+        // If SSE is idle on an already-cached Room with no active tasks or
+        // in-flight posts, advance #roomSeq inside this single-flight room
+        // resolution so concurrent delegations all wait on the refreshed
+        // cursor before posting and stale idle replies never replay.
+        if (
+          !this.#sse.isRunning &&
+          !this.#hasActiveTrackedOrRunState() &&
+          this.#activePosts === 0
+        ) {
+          const seqRes =
+            await this.#options.teamhub.latestRoomSeq(cachedRoomId);
+          if (
+            this.#stopped ||
+            this.#sessionEpoch !== expectedEpoch ||
+            this.#roomBindingEpoch !== bindingEpoch ||
+            this.#roomId !== cachedRoomId
+          ) {
+            return {
+              ok: false,
+              rejectionCode: "HOST_SESSION_RESET",
+              error:
+                "Host session changed while reading background room cursor.",
+            };
+          }
+          if (seqRes.ok && seqRes.value > this.#roomSeq) {
+            this.#roomSeq = seqRes.value;
+          }
+        }
+        return { ok: true, roomId: cachedRoomId, bindingEpoch };
+      }
+
+      if (this.#roomId) {
+        this.#ctx?.log.info("hybrid_teamhub.account_rebound", {
+          actor_changed: this.#boundActorId !== actorId,
+          tenant_changed: this.#boundTenantId !== tenantId,
+        });
+        this.#clearBoundRoomState();
+        this.#coordinator?.requestBackgroundStateSync(true);
+      }
+
+      const bindingEpochAfterClear = this.#roomBindingEpoch;
+      const opened = await this.#options.teamhub.openChannelRoom(
+        SKYDIVE_CHANNEL_NAME,
+        tenantId,
+      );
+      if (
+        this.#stopped ||
+        this.#sessionEpoch !== expectedEpoch ||
+        this.#roomBindingEpoch !== bindingEpochAfterClear
+      ) {
+        return {
+          ok: false,
+          rejectionCode: "HOST_SESSION_RESET",
+          error: "Host session changed while opening background room.",
+        };
+      }
+      if (!opened.ok) {
+        return {
+          ok: false,
+          rejectionCode:
+            opened.status === 401 ||
+            opened.status === 403 ||
+            opened.status === 0
+              ? "HOST_OFFLINE_OR_UNAUTHENTICATED"
+              : "CHANNEL_ROOM_UNAVAILABLE",
+          error: `Could not open Skydive background room (status=${String(opened.status)}).`,
+        };
+      }
+      const seqRes = await this.#options.teamhub.latestRoomSeq(
+        opened.value.roomId,
+      );
+      if (
+        this.#stopped ||
+        this.#sessionEpoch !== expectedEpoch ||
+        this.#roomBindingEpoch !== bindingEpochAfterClear
+      ) {
+        return {
+          ok: false,
+          rejectionCode: "HOST_SESSION_RESET",
+          error: "Host session changed while reading background room cursor.",
+        };
+      }
+      this.#boundActorId = actorId;
+      this.#boundTenantId = tenantId;
+      this.#roomId = opened.value.roomId;
+      this.#roomSeq = seqRes.ok ? seqRes.value : 0;
+      return {
+        ok: true,
+        roomId: this.#roomId,
+        bindingEpoch: this.#roomBindingEpoch,
+      };
+    })().finally(() => {
+      if (this.#resolvingRoom?.promise === promise) {
+        this.#resolvingRoom = undefined;
+      }
+    });
+
+    this.#resolvingRoom = { epoch: expectedEpoch, promise };
+    return await promise;
+  }
+
+  async #handleDelegationEvent(raw: unknown): Promise<void> {
+    if (this.#stopped || !this.#skydive?.isRunning()) return;
+    const validated = this.#validateDelegationEvent(raw);
+    if (!validated.ok) {
+      if (validated.requestId) {
+        await this.#resolveDelegation(validated.requestId, validated.outcome);
+      }
+      return;
+    }
+
+    const req = validated.request;
+    const existingInFlight = this.#inFlightHandoffs.get(req.packet.handoffId);
+    if (existingInFlight) {
+      // Mirror the actual in-flight outcome (e.g. 401 rejection or brake abort)
+      // instead of optimistically ACKing accepted: true before enqueue succeeds.
+      const outcome = await existingInFlight;
+      await this.#resolveDelegation(req.requestId, outcome);
+      return;
+    }
+
+    const tracked = this.#trackedHandoffs.get(req.packet.handoffId);
+    if (tracked) {
+      if (
+        tracked.status === "running" ||
+        tracked.status === "awaiting_approval"
+      ) {
+        await this.#resolveDelegation(req.requestId, {
+          ok: true,
+          accepted: true,
+          handoffId: req.packet.handoffId,
+        });
+      } else {
+        await this.#resolveDelegation(req.requestId, {
+          ok: false,
+          accepted: false,
+          handoffId: req.packet.handoffId,
+          rejectionCode:
+            tracked.status === "failed"
+              ? "HANDOFF_ALREADY_FAILED"
+              : "HANDOFF_ALREADY_COMPLETED",
+          error:
+            tracked.status === "failed"
+              ? "Handoff was already cancelled or failed; use a fresh handoffId to retry."
+              : "Handoff already completed.",
+        });
+      }
+      return;
+    }
+
+    const sessionEpochAtStart = this.#sessionEpoch;
+    const brakeEpochAtStart = this.#brakeEpoch;
+    const execution = this.#executeDelegation(
+      req,
+      sessionEpochAtStart,
+      brakeEpochAtStart,
+    ).finally(() => {
+      if (this.#inFlightHandoffs.get(req.packet.handoffId) === execution) {
+        this.#inFlightHandoffs.delete(req.packet.handoffId);
+      }
+    });
+    this.#inFlightHandoffs.set(req.packet.handoffId, execution);
+
+    const outcome = await execution;
+    await this.#resolveDelegation(req.requestId, outcome);
+  }
+
+  #validateDelegationEvent(raw: unknown):
+    | { readonly ok: true; readonly request: ParsedDelegationRequest }
+    | {
+        readonly ok: false;
+        readonly requestId?: string;
+        readonly outcome: DelegationOutcome;
+      } {
+    const req = parseDelegationRequest(raw);
+    if (!req) {
+      const requestId =
+        raw &&
+        typeof raw === "object" &&
+        typeof (raw as { requestId?: unknown }).requestId === "string"
+          ? (raw as { requestId: string }).requestId.trim()
+          : "";
+      return {
+        ok: false,
+        ...(requestId ? { requestId } : {}),
+        outcome: {
+          ok: false,
+          accepted: false,
+          rejectionCode: "INVALID_HANDOFF_PACKET",
+          error: "Malformed delegation event payload.",
+        },
+      };
+    }
+
+    if (
+      req.packet.originEngine !== "skydive" ||
+      req.packet.handoffDepth > MAX_HANDOFF_DEPTH
+    ) {
+      return {
+        ok: false,
+        requestId: req.requestId,
+        outcome: {
+          ok: false,
+          accepted: false,
+          handoffId: req.packet.handoffId,
+          rejectionCode: "HANDOFF_DEPTH_EXCEEDED",
+          error: "Handoff depth exceeds maximum of 1.",
+        },
+      };
+    }
+
+    return { ok: true, request: req };
+  }
+
+  #abortedOutcome(
+    handoffId: string,
+    brakeEpochAtStart: number,
+  ): DelegationOutcome {
+    return {
+      ok: false,
+      accepted: false,
+      handoffId,
+      rejectionCode:
+        this.#brakeEpoch !== brakeEpochAtStart
+          ? "GLOBAL_BRAKE_ABORTED"
+          : "HOST_SESSION_RESET",
+      error:
+        "Delegation aborted before enqueueing due to brake or session reset.",
+    };
+  }
+
+  async #executeDelegation(
+    req: ParsedDelegationRequest,
+    sessionEpochAtStart: number,
+    brakeEpochAtStart: number,
+  ): Promise<DelegationOutcome> {
+    const room = await this.#resolveSkydiveRoom(sessionEpochAtStart);
+    if (
+      this.#stopped ||
+      this.#sessionEpoch !== sessionEpochAtStart ||
+      this.#brakeEpoch !== brakeEpochAtStart
+    ) {
+      return this.#abortedOutcome(req.packet.handoffId, brakeEpochAtStart);
+    }
+    if (!room.ok) {
+      return {
+        ok: false,
+        accepted: false,
+        handoffId: req.packet.handoffId,
+        rejectionCode: room.rejectionCode,
+        error: room.error,
+      };
+    }
+    return await this.#postAndCommitDelegation(
+      req,
+      room.roomId,
+      room.bindingEpoch,
+      sessionEpochAtStart,
+      brakeEpochAtStart,
+    );
+  }
+
+  async #postAndCommitDelegation(
+    req: ParsedDelegationRequest,
+    roomId: string,
+    bindingEpoch: number,
+    sessionEpochAtStart: number,
+    brakeEpochAtStart: number,
+  ): Promise<DelegationOutcome> {
+    const prompt = formatDelegatedPrompt(req);
+    const idempotencyKey = toTeamHubIdempotencyKey(req.packet.handoffId);
+    this.#activePosts += 1;
+    let posted;
+    try {
+      posted = await this.#options.teamhub.postMessage(
+        roomId,
+        idempotencyKey,
+        prompt,
+      );
+    } finally {
+      this.#activePosts -= 1;
+    }
+
+    if (this.#brakeEpoch !== brakeEpochAtStart) {
+      if (posted.ok) {
+        void this.#cancelLiveRoomRuns(roomId, new Set<string>());
+      }
+      return {
+        ok: false,
+        accepted: false,
+        handoffId: req.packet.handoffId,
+        rejectionCode: "GLOBAL_BRAKE_ABORTED",
+        error: "Delegation cancelled by global brake.",
+      };
+    }
+    if (
+      this.#stopped ||
+      this.#sessionEpoch !== sessionEpochAtStart ||
+      this.#roomBindingEpoch !== bindingEpoch ||
+      this.#roomId !== roomId
+    ) {
+      return {
+        ok: false,
+        accepted: false,
+        handoffId: req.packet.handoffId,
+        rejectionCode: "HOST_SESSION_RESET",
+        error: "Host session changed while posting background task.",
+      };
+    }
+
+    if (!posted.ok) {
+      if (
+        posted.status === 401 ||
+        posted.status === 403 ||
+        posted.status === 404
+      ) {
+        this.#resetRoomSession();
+      }
+      return {
+        ok: false,
+        accepted: false,
+        handoffId: req.packet.handoffId,
+        rejectionCode:
+          posted.status === 401 || posted.status === 403 || posted.status === 0
+            ? "HOST_OFFLINE_OR_UNAUTHENTICATED"
+            : "DELEGATION_POST_FAILED",
+        error: `Failed to enqueue background task in TeamHub (status=${String(posted.status)}).`,
+      };
+    }
+
+    const messageId =
+      posted.value && typeof posted.value === "object"
+        ? posted.value.messageId
+        : undefined;
+    this.#trackedHandoffs.set(req.packet.handoffId, {
+      handoffId: req.packet.handoffId,
+      tier: req.tier,
+      goal: req.packet.goal,
+      ...(req.packet.targetAppOrUrl
+        ? { targetAppOrUrl: req.packet.targetAppOrUrl }
+        : {}),
+      ...(messageId ? { messageId } : {}),
+      status: "running",
+      createdAtMs: this.#nowMs(),
+    });
+    this.#pruneTrackedHandoffs();
+    this.#coordinator?.requestBackgroundStateSync(true);
+    this.#sse.ensureRunning();
+
+    return {
+      ok: true,
+      accepted: true,
+      handoffId: req.packet.handoffId,
+    };
+  }
+
+  async #resolveDelegation(
+    requestId: string,
+    body: DelegationOutcome,
+  ): Promise<void> {
+    if (!this.#skydive?.isRunning()) return;
+    await this.#skydive
+      .callHybridRpc("host.resolve_delegation", {
+        requestId,
+        ok: body.ok,
+        accepted: body.accepted,
+        ...(body.handoffId ? { handoffId: body.handoffId } : {}),
+        ...(body.rejectionCode ? { rejectionCode: body.rejectionCode } : {}),
+        ...(body.error ? { error: body.error } : {}),
+      })
+      .catch(() => {});
+  }
+
+  async #handleGlobalBrake(): Promise<void> {
+    this.#brakeEpoch += 1;
+    const roomId = this.#roomId;
+    const runIdsToCancel = new Set<string>(this.#activeRunIds);
+    this.#activeRunIds.clear();
+    this.#pendingDecisionMessageIds.clear();
+    for (const h of this.#trackedHandoffs.values()) {
+      if (h.status === "running" || h.status === "awaiting_approval") {
+        h.status = "failed";
+      }
+    }
+    this.#coordinator?.requestBackgroundStateSync(true);
+
+    if (!roomId) return;
+    await this.#cancelLiveRoomRuns(roomId, runIdsToCancel);
+  }
+
+  async #cancelLiveRoomRuns(
+    roomId: string,
+    knownRunIds: Set<string>,
+  ): Promise<void> {
+    const runIdsToCancel = new Set<string>(knownRunIds);
+    const liveStatuses = await this.#options.teamhub
+      .listRoomRunStatuses(roomId)
+      .catch(() => undefined);
+    if (liveStatuses?.ok) {
+      for (const run of liveStatuses.value.items) {
+        if (run.status === "active" && run.run_id) {
+          runIdsToCancel.add(run.run_id);
+        }
+      }
+    }
+    if (runIdsToCancel.size === 0) return;
+
+    const results = await Promise.allSettled(
+      [...runIdsToCancel].map((runId) =>
+        this.#options.teamhub.cancelRoomRun(roomId, runId, randomUUID()),
+      ),
+    );
+    for (const res of results) {
+      if (res.status === "rejected") {
+        this.#ctx?.log.warn("hybrid_teamhub.cancel_run_failed", {
+          roomId,
+          error: String(res.reason),
+        });
+      } else if (!res.value.ok) {
+        this.#ctx?.log.warn("hybrid_teamhub.cancel_run_rejected", {
+          roomId,
+          status: res.value.status,
+          ...(res.value.code ? { code: res.value.code } : {}),
+        });
+      }
+    }
+  }
+
+  async #injectNote(payload: BackgroundNotePayload): Promise<void> {
+    if (this.#stopped || !this.#skydive?.isRunning()) return;
+    await this.#skydive
+      .callHybridRpc("session.inject_background_note", {
+        ...(payload.handoffId ? { handoffId: payload.handoffId } : {}),
+        kind: payload.kind,
+        summary: payload.summary,
+        ...(payload.speak !== undefined ? { speak: payload.speak } : {}),
+      })
+      .catch(() => {});
+  }
+
+  #pruneTrackedHandoffs(): void {
+    while (this.#trackedHandoffs.size > 32) {
+      const oldest = this.#trackedHandoffs.keys().next().value;
+      if (oldest === undefined) break;
+      this.#trackedHandoffs.delete(oldest);
+    }
+  }
+}

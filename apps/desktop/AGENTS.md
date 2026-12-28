@@ -1209,17 +1209,33 @@ Gateway and runs Agents. The daemon exits with the app.
 - `src/main/hybrid-cua-coordinator.ts`: `HybridCuaCoordinatorModule` (depends
   on `ComputerDaemon` and `Skydive`). Negotiates Skydive Host IPC v2 via
   `host.client_hello` (`oob_control_v1`, `client_hello_v1`, `global_brake_v1`,
-  `foreground_lease_barrier_v1`, `background_state_v1`), coordinates the
-  pre-HID `event.request_foreground_lease` -> `host.resolve_foreground_lease`
-  barrier (fail-closed outside `drive`, single-TTL bounded when `drive+idle`,
-  exact-holder daemon release on rollback/revocation) and active `drive`
-  lease heartbeats, handles bidirectional Global Brake (`event.global_brake`
-  and `triggerDesktopGlobalBrake()` with `origin: "desktop_brake"` echo
-  suppression), syncs combined `computerUseApps + activeBrowserOps` state via
-  `host.update_background_state`, and registers a platform-aware fallback brake
-  shortcut (`Command+Shift+Escape` on macOS, `Control+Alt+Shift+Escape` on
-  Windows/Linux) whenever background CUA/Browser operations run while Skydive
-  is idle or legacy v1.
+  `foreground_lease_barrier_v1`, `background_state_v1`, plus dynamic
+  `delegate_background_v1` whenever a delegation handler is registered),
+  coordinates the pre-HID `event.request_foreground_lease` ->
+  `host.resolve_foreground_lease` barrier (fail-closed outside `drive`,
+  single-TTL bounded when `drive+idle`, exact-holder daemon release on
+  rollback/revocation) and active `drive` lease heartbeats, handles
+  bidirectional Global Brake (`event.global_brake`, `triggerDesktopGlobalBrake()`
+  with `origin: "desktop_brake"` echo suppression, and external brake handlers),
+  syncs merged `computerUseApps + activeBrowserOps` and contributed background
+  task state via `host.update_background_state`, and registers a platform-aware
+  fallback brake shortcut (`Command+Shift+Escape` on macOS,
+  `Control+Alt+Shift+Escape` on Windows/Linux) whenever background tasks run
+  while Skydive is idle or legacy v1.
+- `src/main/hybrid-teamhub-bridge.ts`, `src/main/hybrid-teamhub-sse.ts`,
+  `src/main/hybrid-delegation-protocol.ts`: `HybridTeamHubBridgeModule`
+  (depends on `ComputerDaemon`, `Skydive`, and `HybridCuaCoordinator`). Bridges
+  Skydive forward background delegation (`event.delegate_background_task` ->
+  `host.resolve_delegation`) to TeamHub's built-in `"skydive"` Channel Room
+  using the shared authenticated `IMessageTeamHubClient` (`src/main/imessage-teamhub.ts`,
+  extended with `getMessage`, `listRoomRunStatuses`, and `cancelRoomRun`).
+  Binds the cached Room to `(tenantId, actorId)` via live `me()` verification,
+  deduplicates concurrent in-flight `handoffId` retries against the real outcome
+  without falsely accepting terminal failed/completed handoffs, watches room
+  SSE events (reconciling `room.resync` gaps via `listRoomRunStatuses` +
+  `listMessages`, failing all batched active handoffs on abort, and emitting
+  completion notes even for card-only runs) to push `session.inject_background_note`,
+  and cancels live TeamHub runs on 3-way Global Brake.
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
