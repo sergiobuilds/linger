@@ -870,4 +870,269 @@ describe("HybridCuaCoordinatorModule (WHI-2018)", () => {
       await coordinator.stop("quit");
     }
   });
+
+  it("releases held idle barrier leases immediately on CUA or stuck_fallback delegation without disturbing active drive or explicit background browser delegations", async () => {
+    vi.useFakeTimers();
+    const bus = new EventBus();
+    const daemon = new FakeDaemonControl();
+    const skydive = new FakeSkydiveControl();
+    const coordinator = new HybridCuaCoordinatorModule({
+      leaseTtlMs: 15_000,
+      heartbeatMs: 5_000,
+      backgroundSyncDebounceMs: 0,
+      daemon,
+      skydive,
+    });
+    await coordinator.start(makeFakeContext(bus));
+
+    try {
+      const releaseCountAtHandlerCall: number[] = [];
+      const offDel = coordinator.registerDelegationHandler(() => {
+        releaseCountAtHandlerCall.push(daemon.releaseCalls.length);
+      });
+
+      skydive.emitStatus(true, {
+        hostIpcProtocolVersion: 2,
+        hostIpcFeatures: [...V2_FEATURES, "delegate_background_v1"],
+        mode: "drive",
+        buddyState: "idle",
+        state: "idle",
+        enabled: true,
+        companionConnected: true,
+      });
+
+      // 1. Acquire a barrier lease in drive+idle; explicit_background + browser
+      // must NOT release the barrier lease.
+      daemon.nextAck = {
+        ok: true,
+        lease: {
+          active: true,
+          holderId: "skydive:4242:1",
+          ownerKind: "skydive",
+          mode: "drive",
+          deferLocalUnifiedMemory: true,
+          expiresAt: new Date(Date.now() + 15_000).toISOString(),
+        },
+      };
+      skydive.emitHybridEvent("event.request_foreground_lease", {
+        requestId: "lease_bg_1",
+        mode: "drive",
+        reason: "click 10 10",
+        timestampMs: Date.now(),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(daemon.releaseCalls).toEqual([]);
+
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_bg_browser",
+        tier: "browser",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_bg_browser",
+          originEngine: "skydive",
+          handoffDepth: 1,
+          handoffReason: "explicit_background",
+          goal: "Research flights",
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(daemon.releaseCalls).toEqual([]);
+      expect(releaseCountAtHandlerCall.at(-1)).toBe(0);
+
+      // 1b. Malformed, depth>1, and non-skydive delegations must NOT release a
+      // held barrier lease.
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_no_packet",
+        tier: "cua",
+      });
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_depth_2",
+        tier: "cua",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_depth_2",
+          originEngine: "skydive",
+          handoffDepth: 2,
+          handoffReason: "stuck_fallback",
+          goal: "Should be rejected by bridge",
+          createdAtMs: Date.now(),
+        },
+      });
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_wrong_origin",
+        tier: "cua",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_wrong_origin",
+          originEngine: "linger_cua",
+          handoffDepth: 1,
+          handoffReason: "stuck_fallback",
+          goal: "Non-skydive origin",
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(daemon.releaseCalls).toEqual([]);
+
+      // 2. Delegating tier === "cua" while drive+idle MUST release the held
+      // barrier lease synchronously BEFORE invoking the delegation handler.
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_cua_1",
+        tier: "cua",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_cua_1",
+          originEngine: "skydive",
+          handoffDepth: 1,
+          handoffReason: "explicit_background",
+          goal: "Export Notes",
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(daemon.releaseCalls).toEqual(["skydive:4242:1"]);
+      expect(releaseCountAtHandlerCall.at(-1)).toBe(1);
+
+      // 3. Acquire a second barrier lease in drive+idle; delegating
+      // handoffReason === "stuck_fallback" (even with tier: "browser") MUST
+      // release the barrier lease synchronously BEFORE invoking the handler.
+      daemon.nextAck = {
+        ok: true,
+        lease: {
+          active: true,
+          holderId: "skydive:4242:2",
+          ownerKind: "skydive",
+          mode: "drive",
+          deferLocalUnifiedMemory: true,
+          expiresAt: new Date(Date.now() + 15_000).toISOString(),
+        },
+      };
+      skydive.emitHybridEvent("event.request_foreground_lease", {
+        requestId: "lease_sf_2",
+        mode: "drive",
+        reason: "click 20 20",
+        timestampMs: Date.now(),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_sf_browser",
+        tier: "browser",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_sf_browser",
+          originEngine: "skydive",
+          handoffDepth: 1,
+          handoffReason: "stuck_fallback",
+          stuckSignal: "action_cycle",
+          goal: "Finish checkout on example.com",
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(daemon.releaseCalls).toEqual(["skydive:4242:1", "skydive:4242:2"]);
+      expect(releaseCountAtHandlerCall.at(-1)).toBe(2);
+
+      // 4. While Skydive is actively driving (drive+working), delegating
+      // tier: "cua" or stuck_fallback must NOT drop Skydive's active lease.
+      skydive.emitStatus(true, {
+        hostIpcProtocolVersion: 2,
+        hostIpcFeatures: [...V2_FEATURES, "delegate_background_v1"],
+        mode: "drive",
+        buddyState: "working",
+        state: "working",
+        enabled: true,
+        companionConnected: true,
+      });
+      const releasesBeforeWorkingDel = daemon.releaseCalls.length;
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_while_working",
+        tier: "cua",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_working",
+          originEngine: "skydive",
+          handoffDepth: 1,
+          handoffReason: "stuck_fallback",
+          goal: "Should not release active drive lease",
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(daemon.releaseCalls).toHaveLength(releasesBeforeWorkingDel);
+
+      // 5. Return to idle and test an in-flight barrier lease ACK settling
+      // AFTER stuck_fallback delegation releases the minted holderId: the
+      // coordinator must revoke the stale ACK, release the exact holderId, and
+      // not arm a lingering barrier expiry timer.
+      skydive.emitStatus(true, {
+        hostIpcProtocolVersion: 2,
+        hostIpcFeatures: [...V2_FEATURES, "delegate_background_v1"],
+        mode: "drive",
+        buddyState: "idle",
+        state: "idle",
+        enabled: true,
+        companionConnected: true,
+      });
+      let resolveInFlightAck!: (res: ForegroundLeaseAckResult) => void;
+      const origAcquireAsync = daemon.acquireForegroundLeaseAsync.bind(daemon);
+      daemon.acquireForegroundLeaseAsync = async (opts) => {
+        daemon.acquireAsyncCalls.push(opts);
+        return await new Promise<ForegroundLeaseAckResult>((resolve) => {
+          resolveInFlightAck = resolve;
+        });
+      };
+      skydive.rpcCalls.length = 0;
+      daemon.releaseCalls.length = 0;
+
+      skydive.emitHybridEvent("event.request_foreground_lease", {
+        requestId: "lease_inflight_sf",
+        mode: "drive",
+        reason: "click 30 30",
+        timestampMs: Date.now(),
+      });
+      skydive.emitHybridEvent("event.delegate_background_task", {
+        requestId: "del_sf_inflight",
+        tier: "cua",
+        packet: {
+          schemaVersion: 1,
+          handoffId: "ho_sf_inflight",
+          originEngine: "skydive",
+          handoffDepth: 1,
+          handoffReason: "stuck_fallback",
+          stuckSignal: "slow_stuck",
+          goal: "Continue live app workflow",
+          createdAtMs: Date.now(),
+        },
+      });
+      expect(daemon.releaseCalls).toEqual(["skydive:4242:4"]);
+
+      resolveInFlightAck({
+        ok: true,
+        lease: {
+          active: true,
+          holderId: "skydive:4242:4",
+          ownerKind: "skydive",
+          mode: "drive",
+          deferLocalUnifiedMemory: true,
+          expiresAt: new Date(Date.now() + 15_000).toISOString(),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(daemon.releaseCalls).toEqual(["skydive:4242:4", "skydive:4242:4"]);
+      expect(
+        skydive.rpcCalls.find(
+          (c) => c.method === "host.resolve_foreground_lease",
+        )?.params,
+      ).toEqual({
+        requestId: "lease_inflight_sf",
+        granted: false,
+        error: "lease_revoked",
+      });
+      // Advancing past barrier TTL triggers no extra release (no timer armed).
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(daemon.releaseCalls).toEqual(["skydive:4242:4", "skydive:4242:4"]);
+      daemon.acquireForegroundLeaseAsync = origAcquireAsync;
+
+      offDel();
+    } finally {
+      await coordinator.stop("quit");
+    }
+  });
 });

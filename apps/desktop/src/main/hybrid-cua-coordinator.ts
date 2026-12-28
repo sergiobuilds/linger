@@ -6,6 +6,10 @@ import type {
   ForegroundLeaseAckResult,
   ForegroundLeaseAcquireOptions,
 } from "./computer-daemon.js";
+import {
+  MAX_HANDOFF_DEPTH,
+  parseDelegationRequest,
+} from "./hybrid-delegation-protocol.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
 import type { HostIpcStatusFromChild } from "./skydive/ipc-client.js";
 import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
@@ -116,6 +120,18 @@ function isSkydiveDriveActive(
     status!.buddyState === "working" ||
     status!.state === "working"
   );
+}
+
+function shouldReleaseLeaseForDelegation(data: unknown): boolean {
+  const req = parseDelegationRequest(data);
+  if (!req) return false;
+  if (
+    req.packet.originEngine !== "skydive" ||
+    req.packet.handoffDepth > MAX_HANDOFF_DEPTH
+  ) {
+    return false;
+  }
+  return req.tier === "cua" || req.packet.handoffReason === "stuck_fallback";
 }
 
 export class HybridCuaCoordinatorModule implements Module {
@@ -461,6 +477,17 @@ export class HybridCuaCoordinatorModule implements Module {
             .catch(() => {});
         }
         return;
+      }
+      if (
+        this.#activeLeaseHolderId &&
+        !isSkydiveDriveActive(this.#latestRunning, this.#latestRawStatus) &&
+        shouldReleaseLeaseForDelegation(data)
+      ) {
+        this.#ctx?.log.info("hybrid_cua.lease_released_for_delegation", {
+          holderId: this.#activeLeaseHolderId,
+          leaseSource: this.#leaseSource ?? "unknown",
+        });
+        this.#releaseActiveLease("delegated_cua_handoff");
       }
       for (const handler of this.#delegationHandlers) {
         try {

@@ -92,9 +92,14 @@
   contexts for channel Rooms carry `room_channel` and local `room_channel_capabilities` from TeamHub so the Agent
   avoids interactive HTML chat cards and reaction-only acknowledgments in
   external messaging channels without altering normal Rooms, and applies
-  silent background-only execution guidance (isolated headless/Agent browser,
-  no foreground focus steal, no CAPTCHA bypass, concise plain-text reply) for
-  the built-in `"skydive"` Channel Room (`channelGuidance("skydive")`).
+  `channelGuidance("skydive")` for the built-in `"skydive"` Channel Room:
+  silent background-only execution (isolated headless/Agent browser, no
+  foreground focus steal) for `[Skydive Background Handoff ...]` requests, and
+  foreground-yielded live-window continuation (`ui.app(...)` / `ui.humanPage()`
+  to preserve login sessions and unsaved form state while obeying completed and
+  irreversible receipt guards) for `[Skydive Stuck-Fallback Handoff ...]`
+  requests, with no CAPTCHA bypass, no re-delegation, and concise plain-text
+  replies in all cases.
   Background work that uses a later role's seam starts from the role's
   `started()`, which the host calls once every selected role has started, and
   stops from `stopping()`, called before the first role stops: Memory's
