@@ -33,6 +33,7 @@ export interface HybridSseWatcherHost {
   readonly hasActiveWork: () => boolean;
   readonly onSessionReset: () => void;
   readonly onStateChanged: (immediate: boolean) => void;
+  readonly onPendingDecisionCard?: (message: TeamHubMessage) => void;
   readonly injectNote: (payload: BackgroundNotePayload) => Promise<void>;
   readonly sseReconnectBaseMs?: number;
 }
@@ -503,6 +504,7 @@ export class HybridTeamHubSseWatcher {
       summary: `Background task needs your approval: ${title}`,
       speak: true,
     });
+    this.#host.onPendingDecisionCard?.(message);
   }
 
   async #handleAgentFinalMessage(message: TeamHubMessage): Promise<void> {

@@ -128,6 +128,10 @@ export interface HybridTeamHub {
     runId: string,
     requestId: string,
   ): Promise<TeamHubResult<TeamHubRoomRunCancelResult>>;
+  decide(
+    decisionId: string,
+    body: TeamHubDecisionRequest,
+  ): Promise<TeamHubResult<void>>;
   events(
     roomId: string,
     roomSeq: number,

@@ -17,11 +17,16 @@ import {
   type HybridDaemonControl,
   type HybridSkydiveControl,
 } from "./hybrid-cua-coordinator.js";
+import type {
+  DecisionPromptChoice,
+  PendingDecisionPrompt,
+} from "./hybrid-decision-approval.js";
 import { HybridTeamHubBridgeModule } from "./hybrid-teamhub-bridge.js";
 import {
   IMessageTeamHubClient,
   type HybridTeamHub,
   type SseEvent,
+  type TeamHubDecisionRequest,
   type TeamHubMessage,
   type TeamHubResult,
   type TeamHubRoomChannel,
@@ -219,6 +224,11 @@ class FakeHybridTeamHub implements HybridTeamHub {
     runId: string;
     requestId: string;
   }> = [];
+  readonly decideCalls: Array<{
+    decisionId: string;
+    body: TeamHubDecisionRequest;
+  }> = [];
+  decideResult: TeamHubResult<void> = { ok: true, value: undefined };
   readonly eventsCalls: Array<{ roomId: string; roomSeq: number }> = [];
 
   readonly #sseQueue: SseEvent[] = [];
@@ -333,6 +343,14 @@ class FakeHybridTeamHub implements HybridTeamHub {
         status: "cancel_requested",
       },
     };
+  }
+
+  async decide(
+    decisionId: string,
+    body: TeamHubDecisionRequest,
+  ): Promise<TeamHubResult<void>> {
+    this.decideCalls.push({ decisionId, body });
+    return this.decideResult;
   }
 
   async *events(
@@ -2576,6 +2594,223 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
           handoffId: "handoff_h3",
         });
       });
+    } finally {
+      await bridge.stop("quit");
+      await coordinator.stop("quit");
+    }
+  });
+
+  it("submits direct /v0/decisions/:id approvals for hidden-room decision cards and fences prompts against Global Brake", async () => {
+    const bus = new EventBus();
+    const daemon = new FakeDaemon();
+    const skydive = new FakeSkydive();
+    const teamhub = new FakeHybridTeamHub();
+    const coordinator = new HybridCuaCoordinatorModule({
+      backgroundSyncDebounceMs: 0,
+      daemon,
+      skydive,
+    });
+
+    const prompted: PendingDecisionPrompt[] = [];
+    const promptResponses: Array<
+      DecisionPromptChoice | (() => Promise<DecisionPromptChoice>)
+    > = [];
+    const bridge = new HybridTeamHubBridgeModule({
+      teamhub,
+      coordinator,
+      skydive,
+      sseReconnectBaseMs: 5,
+      promptDecision: async (prompt) => {
+        prompted.push(prompt);
+        const next = promptResponses.shift();
+        if (typeof next === "function") return await next();
+        return next ?? "deny";
+      },
+    });
+    const ctx = makeFakeContext(bus);
+    await coordinator.start(ctx);
+    await bridge.start(ctx);
+
+    try {
+      teamhub.latestSeq = 500;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_dec_src" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_dec_1",
+          handoffId: "handoff_dec_1",
+          goal: "Run background deployment check",
+        }),
+      );
+      await vi.waitFor(() => expect(teamhub.eventsCalls).toHaveLength(1));
+
+      // 1) runtime_permission approve -> POST /v0/decisions/dec_perm_1
+      promptResponses.push("approve");
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 501,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_dec_card_1",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_perm_1",
+                version: 2,
+                kind: "runtime_permission",
+                title: "Allow running git status",
+                decision_owner: { id: "human_1" },
+                runtime_permission: {
+                  kind: "code",
+                  title: "Allow running git status",
+                  rationale: "Check workspace status",
+                  tool: "bash",
+                  input: "git status",
+                },
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => expect(teamhub.decideCalls).toHaveLength(1));
+      expect(teamhub.decideCalls[0]).toEqual({
+        decisionId: "dec_perm_1",
+        body: { expected_version: 2, decision: "approve" },
+      });
+      expect(prompted[0]).toMatchObject({
+        decisionId: "dec_perm_1",
+        mode: "approve_deny",
+        detail: "bash: Check workspace status",
+      });
+
+      // 2) room_creation deny includes required non-empty comment, and
+      // browser_connection use_builtin maps to decision: "skipped".
+      promptResponses.push("deny", "use_builtin");
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 502,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_dec_card_2",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_room_2",
+                version: 1,
+                kind: "room_creation",
+                title: "Create project room?",
+                decision_owner: { id: "human_1" },
+              },
+            },
+          },
+        }),
+      });
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 503,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_dec_card_3",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_browser_3",
+                version: 3,
+                kind: "browser_connection",
+                title: "Connect Chrome browser?",
+                decision_owner: { id: "human_1" },
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => expect(teamhub.decideCalls).toHaveLength(3));
+      expect(teamhub.decideCalls[1]).toEqual({
+        decisionId: "dec_room_2",
+        body: {
+          expected_version: 1,
+          decision: "deny",
+          comment: "Declined by user.",
+        },
+      });
+      expect(teamhub.decideCalls[2]).toEqual({
+        decisionId: "dec_browser_3",
+        body: { expected_version: 3, decision: "skipped" },
+      });
+
+      // 3) Card owned by a different actor is never prompted.
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 504,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_dec_foreign",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_foreign",
+                version: 1,
+                kind: "runtime_permission",
+                title: "Foreign owner card",
+                decision_owner: { id: "actor_other" },
+              },
+            },
+          },
+        }),
+      });
+
+      // 4) Global Brake firing while a prompt is open suppresses decide() submission.
+      let resolveOpenPrompt!: (choice: DecisionPromptChoice) => void;
+      promptResponses.push(
+        () =>
+          new Promise<DecisionPromptChoice>((resolve) => {
+            resolveOpenPrompt = resolve;
+          }),
+      );
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 505,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_dec_card_4",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_braked_4",
+                version: 1,
+                kind: "connector_write",
+                title: "Send Slack message",
+                decision_owner: { id: "human_1" },
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => expect(resolveOpenPrompt).toBeDefined());
+
+      await coordinator.triggerDesktopGlobalBrake();
+      resolveOpenPrompt("approve");
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        teamhub.decideCalls.some((c) => c.decisionId === "dec_braked_4"),
+      ).toBe(false);
+      expect(prompted.some((p) => p.decisionId === "dec_foreign")).toBe(false);
     } finally {
       await bridge.stop("quit");
       await coordinator.stop("quit");

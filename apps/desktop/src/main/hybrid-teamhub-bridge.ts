@@ -17,14 +17,21 @@ import {
   type ParsedDelegationRequest,
   type TrackedHandoff,
 } from "./hybrid-delegation-protocol.js";
+import {
+  buildDecisionRequest,
+  extractPendingDecisionPrompt,
+  type DecisionPromptChoice,
+  type PendingDecisionPrompt,
+} from "./hybrid-decision-approval.js";
 import { HybridTeamHubSseWatcher } from "./hybrid-teamhub-sse.js";
-import type { HybridTeamHub } from "./imessage-teamhub.js";
+import type { HybridTeamHub, TeamHubMessage } from "./imessage-teamhub.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
 import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 
 export type { HandoffPacketV1 } from "./hybrid-delegation-protocol.js";
 
 const MAX_CANCELED_RUN_IDS = 64;
+const MAX_PROMPTED_DECISIONS = 128;
 
 type ResolveRoomOutcome =
   | {
@@ -48,6 +55,9 @@ export interface HybridTeamHubBridgeOptions {
     | "requestBackgroundStateSync"
   >;
   readonly skydive?: HybridSkydiveControl;
+  readonly promptDecision?: (
+    prompt: PendingDecisionPrompt,
+  ) => Promise<DecisionPromptChoice>;
   readonly nowMs?: () => number;
   readonly sseReconnectBaseMs?: number;
 }
@@ -98,6 +108,8 @@ export class HybridTeamHubBridgeModule implements Module {
   readonly #activeRunIds = new Set<string>();
   readonly #canceledRunIds = new Set<string>();
   readonly #pendingDecisionMessageIds = new Set<string>();
+  readonly #promptedDecisionMessageIds = new Set<string>();
+  #decisionPromptChain: Promise<void> = Promise.resolve();
   readonly #unsubscribe: Array<() => void> = [];
   readonly #sse: HybridTeamHubSseWatcher;
 
@@ -124,6 +136,9 @@ export class HybridTeamHubBridgeModule implements Module {
       onSessionReset: () => this.#resetRoomSession(),
       onStateChanged: (immediate) => {
         this.#coordinator?.requestBackgroundStateSync(immediate);
+      },
+      onPendingDecisionCard: (message) => {
+        this.#enqueueDecisionPrompt(message);
       },
       injectNote: (payload) => this.#injectNote(payload),
       ...(options.sseReconnectBaseMs !== undefined
@@ -182,6 +197,7 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#activeRunIds.clear();
     this.#canceledRunIds.clear();
     this.#pendingDecisionMessageIds.clear();
+    this.#promptedDecisionMessageIds.clear();
   }
 
   #resetRoomSession(): void {
@@ -206,6 +222,80 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#activeRunIds.clear();
     this.#canceledRunIds.clear();
     this.#pendingDecisionMessageIds.clear();
+    this.#promptedDecisionMessageIds.clear();
+  }
+
+  #rememberPromptedDecision(messageId: string): void {
+    this.#promptedDecisionMessageIds.add(messageId);
+    while (this.#promptedDecisionMessageIds.size > MAX_PROMPTED_DECISIONS) {
+      const oldest = this.#promptedDecisionMessageIds.values().next().value;
+      if (oldest === undefined) break;
+      this.#promptedDecisionMessageIds.delete(oldest);
+    }
+  }
+
+  #enqueueDecisionPrompt(message: TeamHubMessage): void {
+    const promptDecision = this.#options.promptDecision;
+    if (!promptDecision || this.#stopped) return;
+    const prompt = extractPendingDecisionPrompt(message, this.#boundActorId);
+    if (!prompt || prompt.mode === "unsupported") return;
+    if (this.#promptedDecisionMessageIds.has(prompt.messageId)) return;
+    this.#rememberPromptedDecision(prompt.messageId);
+
+    const sessionEpoch = this.#sessionEpoch;
+    const bindingEpoch = this.#roomBindingEpoch;
+    const brakeEpoch = this.#brakeEpoch;
+    const isCurrent = (): boolean =>
+      !this.#stopped &&
+      this.#sessionEpoch === sessionEpoch &&
+      this.#roomBindingEpoch === bindingEpoch &&
+      this.#brakeEpoch === brakeEpoch &&
+      this.#pendingDecisionMessageIds.has(prompt.messageId);
+
+    this.#decisionPromptChain = this.#decisionPromptChain
+      .catch(() => {})
+      .then(async () => {
+        if (!isCurrent()) return;
+        let choice: DecisionPromptChoice;
+        try {
+          choice = await promptDecision(prompt);
+        } catch (error) {
+          this.#ctx?.log.warn("hybrid_teamhub.decision_prompt_failed", {
+            decision_id: prompt.decisionId,
+            error: String(error),
+          });
+          return;
+        }
+        if (!isCurrent()) return;
+        const body = buildDecisionRequest(prompt, choice);
+        if (!body) return;
+        const res = await this.#options.teamhub.decide(prompt.decisionId, body);
+        if (
+          this.#stopped ||
+          this.#sessionEpoch !== sessionEpoch ||
+          this.#roomBindingEpoch !== bindingEpoch
+        ) {
+          return;
+        }
+        if (res.ok) {
+          this.#ctx?.log.info("hybrid_teamhub.decision_submitted", {
+            decision_id: prompt.decisionId,
+            kind: prompt.kind,
+            decision: body.decision,
+          });
+          return;
+        }
+        if (res.status === 401 || res.status === 403) {
+          this.#resetRoomSession();
+          return;
+        }
+        this.#ctx?.log.warn("hybrid_teamhub.decision_submit_failed", {
+          decision_id: prompt.decisionId,
+          kind: prompt.kind,
+          status: res.status,
+          ...(res.code ? { code: res.code } : {}),
+        });
+      });
   }
 
   #hasActiveTrackedOrRunState(): boolean {

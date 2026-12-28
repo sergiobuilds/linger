@@ -54,4 +54,10 @@ export const dialogMessages = defineMessages("dialogs", {
     "Skydive needs a running vision model before it can operate your screen. A local vision model is installed on this computer — open Linger and load it in Settings › Models, or configure a BYOK API key.",
   skydiveOpenLinger: "Open Linger",
   ok: "OK",
+  backgroundApprovalTitle: "Allow background action?",
+  backgroundApprove: "Approve",
+  backgroundDeny: "Deny",
+  backgroundUseBuiltinBrowser: "Use Built-in Browser",
+  backgroundSetupRequiredDetail:
+    "This action requires completing setup in Linger Settings first.",
 });
