@@ -28,6 +28,7 @@ export interface HybridSseWatcherHost {
   readonly setRoomSeq: (seq: number) => void;
   readonly trackedHandoffs: Map<string, TrackedHandoff>;
   readonly activeRunIds: Set<string>;
+  readonly canceledRunIds: Set<string>;
   readonly pendingDecisionMessageIds: Set<string>;
   readonly hasActiveWork: () => boolean;
   readonly onSessionReset: () => void;
@@ -61,11 +62,7 @@ export class HybridTeamHubSseWatcher {
     const sessionEpoch = this.#host.sessionEpoch();
     const bindingEpoch = this.#host.roomBindingEpoch();
     this.#abort = abort;
-    void this.#runLoop(abort, sessionEpoch, bindingEpoch).finally(() => {
-      if (this.#abort === abort) {
-        this.#abort = undefined;
-      }
-    });
+    void this.#runLoop(abort, sessionEpoch, bindingEpoch);
   }
 
   stop(): void {
@@ -109,83 +106,94 @@ export class HybridTeamHubSseWatcher {
   ): Promise<void> {
     const signal = abort.signal;
     let backoffMs = this.#reconnectBaseMs;
-    while (
-      !this.#isStale(sessionEpoch, bindingEpoch, signal) &&
-      this.#host.roomId()
-    ) {
-      const roomId = this.#host.roomId()!;
-      try {
-        for await (const rawEvent of this.#host.teamhub.events(
-          roomId,
-          this.#host.roomSeq(),
-          signal,
-        )) {
-          if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
-          backoffMs = this.#reconnectBaseMs;
-          if (rawEvent.event === "session.expired") {
-            this.#host.log()?.warn("hybrid_teamhub.sse_session_expired");
-            this.#host.onSessionReset();
-            return;
-          }
-          if (rawEvent.event === "room.resync") {
-            await this.#reconcileResync(
+    try {
+      while (
+        !this.#isStale(sessionEpoch, bindingEpoch, signal) &&
+        this.#host.roomId()
+      ) {
+        const roomId = this.#host.roomId()!;
+        try {
+          for await (const rawEvent of this.#host.teamhub.events(
+            roomId,
+            this.#host.roomSeq(),
+            signal,
+          )) {
+            if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
+            backoffMs = this.#reconnectBaseMs;
+            if (rawEvent.event === "session.expired") {
+              this.#host.log()?.warn("hybrid_teamhub.sse_session_expired");
+              this.#host.onSessionReset();
+              return;
+            }
+            if (rawEvent.event === "room.resync") {
+              await this.#reconcileResync(
+                roomId,
+                sessionEpoch,
+                bindingEpoch,
+                signal,
+                rawEvent.data,
+              );
+              continue;
+            }
+            // Ignore non-room.event frames (e.g. resource.invalidated for other
+            // Rooms) so foreign room_seq values never corrupt this Room's cursor.
+            if (rawEvent.event !== "room.event") {
+              continue;
+            }
+            await this.#handleRoomEvent(
               roomId,
               sessionEpoch,
               bindingEpoch,
               signal,
               rawEvent.data,
             );
-            continue;
           }
-          // Ignore non-room.event frames (e.g. resource.invalidated for other
-          // Rooms) so foreign room_seq values never corrupt this Room's cursor.
-          if (rawEvent.event !== "room.event") {
-            continue;
+        } catch (error) {
+          if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
+          if (
+            error instanceof TeamHubStreamError &&
+            (error.status === 401 ||
+              error.status === 403 ||
+              error.status === 404)
+          ) {
+            this.#host.log()?.warn("hybrid_teamhub.sse_auth_stopped", {
+              status: error.status,
+            });
+            this.#host.onSessionReset();
+            return;
           }
-          await this.#handleRoomEvent(
-            roomId,
-            sessionEpoch,
-            bindingEpoch,
-            signal,
-            rawEvent.data,
-          );
-        }
-      } catch (error) {
-        if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
-        if (
-          error instanceof TeamHubStreamError &&
-          (error.status === 401 || error.status === 403 || error.status === 404)
-        ) {
-          this.#host.log()?.warn("hybrid_teamhub.sse_auth_stopped", {
-            status: error.status,
+          this.#host.log()?.warn("hybrid_teamhub.sse_error", {
+            error: error instanceof Error ? error.message : String(error),
           });
-          this.#host.onSessionReset();
+        }
+        if (
+          !this.#host.hasActiveWork() &&
+          this.#host.pendingDecisionMessageIds.size === 0
+        ) {
           return;
         }
-        this.#host.log()?.warn("hybrid_teamhub.sse_error", {
-          error: error instanceof Error ? error.message : String(error),
+        if (signal.aborted) return;
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, backoffMs);
+          timer.unref?.();
+          signal.addEventListener("abort", onAbort, { once: true });
         });
+        backoffMs = Math.min(SSE_RECONNECT_MAX_MS, backoffMs * 2);
       }
-      if (
-        !this.#host.hasActiveWork() &&
-        this.#host.pendingDecisionMessageIds.size === 0
-      ) {
-        return;
+    } finally {
+      // Clear #abort synchronously on loop exit before the returned promise
+      // settles, so a concurrent postMessage microtask calling ensureRunning()
+      // immediately observes that the idle stream has ended and opens a new one.
+      if (this.#abort === abort) {
+        this.#abort = undefined;
       }
-      if (signal.aborted) return;
-      await new Promise<void>((resolve) => {
-        const onAbort = () => {
-          clearTimeout(timer);
-          resolve();
-        };
-        const timer = setTimeout(() => {
-          signal.removeEventListener("abort", onAbort);
-          resolve();
-        }, backoffMs);
-        timer.unref?.();
-        signal.addEventListener("abort", onAbort, { once: true });
-      });
-      backoffMs = Math.min(SSE_RECONNECT_MAX_MS, backoffMs * 2);
     }
   }
 
@@ -250,6 +258,9 @@ export class HybridTeamHubSseWatcher {
           : Number.POSITIVE_INFINITY;
       let sawRecentAborted = false;
       for (const run of runsRes.value.items) {
+        if (run.run_id && this.#host.canceledRunIds.has(run.run_id)) {
+          continue;
+        }
         if (run.status === "active" && run.run_id) {
           this.#host.activeRunIds.add(run.run_id);
         } else if (run.status === "aborted") {
@@ -372,7 +383,13 @@ export class HybridTeamHubSseWatcher {
     this.#host.setRoomSeq(env.room_seq);
 
     if (env.event_type === "agent_run.status_changed") {
-      await this.#handleRunStatusChanged(env.payload);
+      await this.#handleRunStatusChanged(
+        roomId,
+        sessionEpoch,
+        bindingEpoch,
+        signal,
+        env.payload,
+      );
       return;
     }
     if (env.event_type === "message.created") {
@@ -390,12 +407,25 @@ export class HybridTeamHubSseWatcher {
     }
   }
 
-  async #handleRunStatusChanged(rawPayload: unknown): Promise<void> {
+  async #handleRunStatusChanged(
+    roomId: string,
+    sessionEpoch: number,
+    bindingEpoch: number,
+    signal: AbortSignal,
+    rawPayload: unknown,
+  ): Promise<void> {
     const payload = rawPayload as {
       run?: { run_id?: string; status?: string; stop_reason?: string };
     };
     const run = payload?.run;
     if (!run?.run_id) return;
+
+    // Ignore late presentation/abort events from runs already canceled by
+    // Global Brake so they can never re-enter activeRunIds or kill a newer
+    // post-brake delegation.
+    if (this.#host.canceledRunIds.has(run.run_id)) {
+      return;
+    }
 
     if (run.status === "active") {
       this.#host.activeRunIds.add(run.run_id);
@@ -403,14 +433,24 @@ export class HybridTeamHubSseWatcher {
       return;
     }
 
-    this.#host.activeRunIds.delete(run.run_id);
+    const wasTracked = this.#host.activeRunIds.delete(run.run_id);
     if (run.status === "aborted") {
+      if (!wasTracked) return;
       const summary = run.stop_reason
         ? `Background task stopped (${run.stop_reason}).`
         : "Background task was cancelled.";
+      if (this.#host.activeRunIds.size === 0) {
+        const synced = await this.#syncLiveActiveRuns(
+          roomId,
+          sessionEpoch,
+          bindingEpoch,
+          signal,
+        );
+        if (synced === "stale") return;
+      }
       // TeamHub batches concurrent Direct Room messages into one run: when an
-      // abort drains activeRunIds to 0, fail every remaining active handoff so
-      // none stay stranded in "running" or "awaiting_approval".
+      // abort drains activeRunIds to 0 (verified against live/queued runs),
+      // fail every remaining active handoff so none stay stranded.
       const targets =
         this.#host.activeRunIds.size === 0
           ? this.#activeHandoffs()
@@ -422,19 +462,56 @@ export class HybridTeamHubSseWatcher {
       run.status === "completed" &&
       this.#host.activeRunIds.size === 0
     ) {
-      // Reconcile any still-running handoff whose run finished cleanly without
-      // a plain-text conversation reply (e.g. card-only or silent completion),
-      // and notify Skydive so it is not left waiting.
-      const silent = this.#activeHandoffs().filter(
+      // Before silently completing remaining active handoffs (e.g. card-only
+      // completion), verify with TeamHub that no queued back-to-back run is
+      // already waiting for a newer delegation.
+      const silentCandidates = this.#activeHandoffs().filter(
         (h) => h.status === "running",
       );
-      await this.#completeSilentHandoffs(silent);
+      if (silentCandidates.length > 0) {
+        const synced = await this.#syncLiveActiveRuns(
+          roomId,
+          sessionEpoch,
+          bindingEpoch,
+          signal,
+        );
+        if (synced !== "ok") return;
+        if (this.#host.activeRunIds.size === 0) {
+          const stillSilent = this.#activeHandoffs().filter(
+            (h) => h.status === "running",
+          );
+          await this.#completeSilentHandoffs(stillSilent);
+        }
+      }
     }
 
     if (this.#host.activeRunIds.size === 0 && !this.#host.hasActiveWork()) {
       this.#host.pendingDecisionMessageIds.clear();
     }
     this.#host.onStateChanged(this.#host.activeRunIds.size === 0);
+  }
+
+  async #syncLiveActiveRuns(
+    roomId: string,
+    sessionEpoch: number,
+    bindingEpoch: number,
+    signal: AbortSignal,
+  ): Promise<"ok" | "error" | "stale"> {
+    const liveRuns = await this.#host.teamhub
+      .listRoomRunStatuses(roomId)
+      .catch(() => undefined);
+    if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return "stale";
+    if (!liveRuns?.ok) return "error";
+    for (const r of liveRuns.value.items) {
+      if (
+        r.status === "active" &&
+        r.run_id &&
+        !this.#host.canceledRunIds.has(r.run_id)
+      ) {
+        this.#host.activeRunIds.add(r.run_id);
+      }
+    }
+    return "ok";
   }
 
   async #handleMessageCreated(rawPayload: unknown): Promise<void> {

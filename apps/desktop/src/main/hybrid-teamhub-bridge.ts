@@ -22,10 +22,9 @@ import type { HybridTeamHub } from "./imessage-teamhub.js";
 import type { Module, ModuleContext, StopReason } from "./modules.js";
 import type { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 
-export type {
-  HandoffPacketV1,
-  HandoffReceiptV1,
-} from "./hybrid-delegation-protocol.js";
+export type { HandoffPacketV1 } from "./hybrid-delegation-protocol.js";
+
+const MAX_CANCELED_RUN_IDS = 64;
 
 type ResolveRoomOutcome =
   | {
@@ -95,6 +94,7 @@ export class HybridTeamHubBridgeModule implements Module {
   readonly #inFlightHandoffs = new Map<string, Promise<DelegationOutcome>>();
   readonly #trackedHandoffs = new Map<string, TrackedHandoff>();
   readonly #activeRunIds = new Set<string>();
+  readonly #canceledRunIds = new Set<string>();
   readonly #pendingDecisionMessageIds = new Set<string>();
   readonly #unsubscribe: Array<() => void> = [];
   readonly #sse: HybridTeamHubSseWatcher;
@@ -115,6 +115,7 @@ export class HybridTeamHubBridgeModule implements Module {
       },
       trackedHandoffs: this.#trackedHandoffs,
       activeRunIds: this.#activeRunIds,
+      canceledRunIds: this.#canceledRunIds,
       pendingDecisionMessageIds: this.#pendingDecisionMessageIds,
       hasActiveWork: () => this.#hasActiveWork(),
       onSessionReset: () => this.#resetRoomSession(),
@@ -174,6 +175,7 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#inFlightHandoffs.clear();
     this.#trackedHandoffs.clear();
     this.#activeRunIds.clear();
+    this.#canceledRunIds.clear();
     this.#pendingDecisionMessageIds.clear();
   }
 
@@ -195,6 +197,7 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#roomSeq = 0;
     this.#trackedHandoffs.clear();
     this.#activeRunIds.clear();
+    this.#canceledRunIds.clear();
     this.#pendingDecisionMessageIds.clear();
   }
 
@@ -303,7 +306,19 @@ export class HybridTeamHubBridgeModule implements Module {
                 "Host session changed while reading background room cursor.",
             };
           }
-          if (seqRes.ok && seqRes.value > this.#roomSeq) {
+          if (!seqRes.ok) {
+            return {
+              ok: false,
+              rejectionCode:
+                seqRes.status === 401 ||
+                seqRes.status === 403 ||
+                seqRes.status === 0
+                  ? "HOST_OFFLINE_OR_UNAUTHENTICATED"
+                  : "CHANNEL_ROOM_UNAVAILABLE",
+              error: `Could not read Skydive background room cursor (status=${String(seqRes.status)}).`,
+            };
+          }
+          if (seqRes.value > this.#roomSeq) {
             this.#roomSeq = seqRes.value;
           }
         }
@@ -361,10 +376,22 @@ export class HybridTeamHubBridgeModule implements Module {
           error: "Host session changed while reading background room cursor.",
         };
       }
+      if (!seqRes.ok) {
+        return {
+          ok: false,
+          rejectionCode:
+            seqRes.status === 401 ||
+            seqRes.status === 403 ||
+            seqRes.status === 0
+              ? "HOST_OFFLINE_OR_UNAUTHENTICATED"
+              : "CHANNEL_ROOM_UNAVAILABLE",
+          error: `Could not read Skydive background room cursor (status=${String(seqRes.status)}).`,
+        };
+      }
       this.#boundActorId = actorId;
       this.#boundTenantId = tenantId;
       this.#roomId = opened.value.roomId;
-      this.#roomSeq = seqRes.ok ? seqRes.value : 0;
+      this.#roomSeq = seqRes.value;
       return {
         ok: true,
         roomId: this.#roomId,
@@ -652,10 +679,22 @@ export class HybridTeamHubBridgeModule implements Module {
       .catch(() => {});
   }
 
+  #rememberCanceledRunId(runId: string): void {
+    this.#canceledRunIds.add(runId);
+    while (this.#canceledRunIds.size > MAX_CANCELED_RUN_IDS) {
+      const oldest = this.#canceledRunIds.values().next().value;
+      if (oldest === undefined) break;
+      this.#canceledRunIds.delete(oldest);
+    }
+  }
+
   async #handleGlobalBrake(): Promise<void> {
     this.#brakeEpoch += 1;
     const roomId = this.#roomId;
     const runIdsToCancel = new Set<string>(this.#activeRunIds);
+    for (const runId of runIdsToCancel) {
+      this.#rememberCanceledRunId(runId);
+    }
     this.#activeRunIds.clear();
     this.#pendingDecisionMessageIds.clear();
     for (const h of this.#trackedHandoffs.values()) {
@@ -685,6 +724,9 @@ export class HybridTeamHubBridgeModule implements Module {
       }
     }
     if (runIdsToCancel.size === 0) return;
+    for (const runId of runIdsToCancel) {
+      this.#rememberCanceledRunId(runId);
+    }
 
     const results = await Promise.allSettled(
       [...runIdsToCancel].map((runId) =>

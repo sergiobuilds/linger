@@ -7,13 +7,6 @@ export const MAX_HANDOFF_DEPTH = 1;
 
 const TEAMHUB_IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
 
-export interface HandoffReceiptV1 {
-  readonly step: number;
-  readonly actionSummary: string;
-  readonly timestampMs: number;
-  readonly irreversible?: boolean;
-}
-
 export interface HandoffPacketV1 {
   readonly schemaVersion: 1;
   readonly handoffId: string;
@@ -21,8 +14,6 @@ export interface HandoffPacketV1 {
   readonly handoffDepth: number;
   readonly goal: string;
   readonly targetAppOrUrl?: string;
-  readonly completedReceipts: readonly HandoffReceiptV1[];
-  readonly sideEffectWarning?: string;
   readonly createdAtMs: number;
 }
 
@@ -113,7 +104,6 @@ export function parseDelegationRequest(
     return undefined;
   }
   const targetAppOrUrl = sanitizeSingleLine(p.targetAppOrUrl, 1_024);
-  const sideEffectWarning = sanitizeSingleLine(p.sideEffectWarning, 2_000);
   const createdAtMs =
     typeof p.createdAtMs === "number" && Number.isFinite(p.createdAtMs)
       ? Math.max(0, Math.trunc(p.createdAtMs))
@@ -128,8 +118,6 @@ export function parseDelegationRequest(
       handoffDepth,
       goal,
       ...(targetAppOrUrl ? { targetAppOrUrl } : {}),
-      completedReceipts: [],
-      ...(sideEffectWarning ? { sideEffectWarning } : {}),
       createdAtMs,
     },
   };
