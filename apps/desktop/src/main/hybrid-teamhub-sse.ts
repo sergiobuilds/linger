@@ -433,54 +433,33 @@ export class HybridTeamHubSseWatcher {
       return;
     }
 
-    const wasTracked = this.#host.activeRunIds.delete(run.run_id);
-    if (run.status === "aborted") {
-      if (!wasTracked) return;
-      const summary = run.stop_reason
-        ? `Background task stopped (${run.stop_reason}).`
-        : "Background task was cancelled.";
-      if (this.#host.activeRunIds.size === 0) {
-        const synced = await this.#syncLiveActiveRuns(
-          roomId,
-          sessionEpoch,
-          bindingEpoch,
-          signal,
-        );
-        if (synced === "stale") return;
-      }
-      // TeamHub batches concurrent Direct Room messages into one run: when an
-      // abort drains activeRunIds to 0 (verified against live/queued runs),
-      // fail every remaining active handoff so none stay stranded.
-      const targets =
-        this.#host.activeRunIds.size === 0
+    this.#host.activeRunIds.delete(run.run_id);
+    if (run.status === "aborted" || run.status === "completed") {
+      const candidates =
+        run.status === "aborted"
           ? this.#activeHandoffs()
-          : this.#oldestActiveHandoff()
-            ? [this.#oldestActiveHandoff()!]
-            : [];
-      await this.#failHandoffs(targets, summary);
-    } else if (
-      run.status === "completed" &&
-      this.#host.activeRunIds.size === 0
-    ) {
-      // Before silently completing remaining active handoffs (e.g. card-only
-      // completion), verify with TeamHub that no queued back-to-back run is
-      // already waiting for a newer delegation.
-      const silentCandidates = this.#activeHandoffs().filter(
-        (h) => h.status === "running",
-      );
-      if (silentCandidates.length > 0) {
-        const synced = await this.#syncLiveActiveRuns(
+          : this.#activeHandoffs().filter((h) => h.status === "running");
+
+      if (candidates.length > 0) {
+        const matched = await this.#resolveHandoffsOwnedByTerminalRun(
           roomId,
+          run.run_id,
+          run.status,
+          candidates,
           sessionEpoch,
           bindingEpoch,
           signal,
         );
-        if (synced !== "ok") return;
-        if (this.#host.activeRunIds.size === 0) {
-          const stillSilent = this.#activeHandoffs().filter(
-            (h) => h.status === "running",
-          );
-          await this.#completeSilentHandoffs(stillSilent);
+        if (matched === undefined) return;
+        if (matched.length > 0) {
+          if (run.status === "aborted") {
+            const summary = run.stop_reason
+              ? `Background task stopped (${run.stop_reason}).`
+              : "Background task was cancelled.";
+            await this.#failHandoffs(matched, summary);
+          } else {
+            await this.#completeSilentHandoffs(matched);
+          }
         }
       }
     }
@@ -491,27 +470,79 @@ export class HybridTeamHubSseWatcher {
     this.#host.onStateChanged(this.#host.activeRunIds.size === 0);
   }
 
-  async #syncLiveActiveRuns(
+  // Uses TeamHub's GET /v0/rooms/:roomId/runtime-presentation-runs?message_id=
+  // contract: unfinished runs always appear, whereas a terminal run appears if
+  // and only if the queried message_id is a source or published message of that
+  // exact run. This resolves exact run <-> handoff ownership without mis-failing
+  // or prematurely completing newer back-to-back / steering / queued handoffs.
+  async #resolveHandoffsOwnedByTerminalRun(
     roomId: string,
+    terminalRunId: string,
+    terminalStatus: "aborted" | "completed",
+    candidates: readonly TrackedHandoff[],
     sessionEpoch: number,
     bindingEpoch: number,
     signal: AbortSignal,
-  ): Promise<"ok" | "error" | "stale"> {
-    const liveRuns = await this.#host.teamhub
-      .listRoomRunStatuses(roomId)
-      .catch(() => undefined);
-    if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return "stale";
-    if (!liveRuns?.ok) return "error";
-    for (const r of liveRuns.value.items) {
-      if (
-        r.status === "active" &&
-        r.run_id &&
-        !this.#host.canceledRunIds.has(r.run_id)
-      ) {
-        this.#host.activeRunIds.add(r.run_id);
+  ): Promise<TrackedHandoff[] | undefined> {
+    const withMessageId = candidates.filter((h) => Boolean(h.messageId));
+    const withoutMessageId = candidates.filter((h) => !h.messageId);
+    const matched: TrackedHandoff[] = [];
+
+    if (withMessageId.length > 0) {
+      const results = await Promise.all(
+        withMessageId.map(async (handoff) => ({
+          handoff,
+          res: await this.#host.teamhub
+            .listRoomRuntimePresentationRuns(roomId, {
+              messageIds: [handoff.messageId!],
+            })
+            .catch(() => undefined),
+        })),
+      );
+      if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return undefined;
+      for (const { handoff, res } of results) {
+        if (!res?.ok) continue;
+        for (const item of res.value.items) {
+          if (
+            item.status === "active" &&
+            item.run_id &&
+            !this.#host.canceledRunIds.has(item.run_id)
+          ) {
+            this.#host.activeRunIds.add(item.run_id);
+          }
+        }
+        const linked = res.value.items.some(
+          (item) =>
+            item.run_id === terminalRunId && item.status === terminalStatus,
+        );
+        if (linked) {
+          matched.push(handoff);
+        }
       }
     }
-    return "ok";
+
+    if (withoutMessageId.length > 0 && this.#host.activeRunIds.size === 0) {
+      const liveRuns = await this.#host.teamhub
+        .listRoomRuntimePresentationRuns(roomId)
+        .catch(() => undefined);
+      if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return undefined;
+      if (liveRuns?.ok) {
+        for (const item of liveRuns.value.items) {
+          if (
+            item.status === "active" &&
+            item.run_id &&
+            !this.#host.canceledRunIds.has(item.run_id)
+          ) {
+            this.#host.activeRunIds.add(item.run_id);
+          }
+        }
+        if (this.#host.activeRunIds.size === 0) {
+          matched.push(...withoutMessageId);
+        }
+      }
+    }
+
+    return matched;
   }
 
   async #handleMessageCreated(rawPayload: unknown): Promise<void> {

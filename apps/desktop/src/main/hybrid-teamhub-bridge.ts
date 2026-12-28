@@ -82,6 +82,7 @@ export class HybridTeamHubBridgeModule implements Module {
   #sessionEpoch = 0;
   #roomBindingEpoch = 0;
   #brakeEpoch = 0;
+  #lastBrakeAtMs = 0;
   #activePosts = 0;
   #boundTenantId: string | undefined;
   #boundActorId: string | undefined;
@@ -307,22 +308,36 @@ export class HybridTeamHubBridgeModule implements Module {
             };
           }
           if (!seqRes.ok) {
-            return {
-              ok: false,
-              rejectionCode:
-                seqRes.status === 401 ||
-                seqRes.status === 403 ||
-                seqRes.status === 0
-                  ? "HOST_OFFLINE_OR_UNAUTHENTICATED"
-                  : "CHANNEL_ROOM_UNAVAILABLE",
-              error: `Could not read Skydive background room cursor (status=${String(seqRes.status)}).`,
-            };
+            if (seqRes.status === 404) {
+              // The cached Channel Room was deleted while idle: clear bound
+              // state and fall through to openChannelRoom below.
+              this.#clearBoundRoomState();
+              this.#coordinator?.requestBackgroundStateSync(true);
+            } else {
+              if (seqRes.status === 401 || seqRes.status === 403) {
+                this.#clearBoundRoomState();
+                this.#coordinator?.requestBackgroundStateSync(true);
+              }
+              return {
+                ok: false,
+                rejectionCode:
+                  seqRes.status === 401 ||
+                  seqRes.status === 403 ||
+                  seqRes.status === 0
+                    ? "HOST_OFFLINE_OR_UNAUTHENTICATED"
+                    : "CHANNEL_ROOM_UNAVAILABLE",
+                error: `Could not read Skydive background room cursor (status=${String(seqRes.status)}).`,
+              };
+            }
+          } else {
+            if (seqRes.value > this.#roomSeq) {
+              this.#roomSeq = seqRes.value;
+            }
+            return { ok: true, roomId: cachedRoomId, bindingEpoch };
           }
-          if (seqRes.value > this.#roomSeq) {
-            this.#roomSeq = seqRes.value;
-          }
+        } else {
+          return { ok: true, roomId: cachedRoomId, bindingEpoch };
         }
-        return { ok: true, roomId: cachedRoomId, bindingEpoch };
       }
 
       if (this.#roomId) {
@@ -590,8 +605,26 @@ export class HybridTeamHubBridgeModule implements Module {
     }
 
     if (this.#brakeEpoch !== brakeEpochAtStart) {
-      if (posted.ok) {
-        void this.#cancelLiveRoomRuns(roomId, new Set<string>());
+      if (
+        posted.ok &&
+        !this.#stopped &&
+        this.#sessionEpoch === sessionEpochAtStart &&
+        this.#roomBindingEpoch === bindingEpoch &&
+        this.#roomId === roomId
+      ) {
+        const postedMessageId =
+          posted.value && typeof posted.value === "object"
+            ? posted.value.messageId
+            : undefined;
+        void this.#cancelLiveRoomRuns(roomId, {
+          knownRunIds: new Set<string>(),
+          sessionEpoch: sessionEpochAtStart,
+          bindingEpoch,
+          brakeAtMs: this.#lastBrakeAtMs,
+          ...(postedMessageId
+            ? { latePreBrakeMessageId: postedMessageId }
+            : {}),
+        });
       }
       return {
         ok: false,
@@ -690,6 +723,10 @@ export class HybridTeamHubBridgeModule implements Module {
 
   async #handleGlobalBrake(): Promise<void> {
     this.#brakeEpoch += 1;
+    const brakeAtMs = this.#nowMs();
+    this.#lastBrakeAtMs = brakeAtMs;
+    const sessionEpoch = this.#sessionEpoch;
+    const bindingEpoch = this.#roomBindingEpoch;
     const roomId = this.#roomId;
     const runIdsToCancel = new Set<string>(this.#activeRunIds);
     for (const runId of runIdsToCancel) {
@@ -705,22 +742,66 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#coordinator?.requestBackgroundStateSync(true);
 
     if (!roomId) return;
-    await this.#cancelLiveRoomRuns(roomId, runIdsToCancel);
+    await this.#cancelLiveRoomRuns(roomId, {
+      knownRunIds: runIdsToCancel,
+      sessionEpoch,
+      bindingEpoch,
+      brakeAtMs,
+    });
   }
 
   async #cancelLiveRoomRuns(
     roomId: string,
-    knownRunIds: Set<string>,
+    fence: {
+      readonly knownRunIds: Set<string>;
+      readonly sessionEpoch: number;
+      readonly bindingEpoch: number;
+      readonly brakeAtMs: number;
+      readonly latePreBrakeMessageId?: string;
+    },
   ): Promise<void> {
-    const runIdsToCancel = new Set<string>(knownRunIds);
-    const liveStatuses = await this.#options.teamhub
-      .listRoomRunStatuses(roomId)
-      .catch(() => undefined);
+    const runIdsToCancel = new Set<string>(fence.knownRunIds);
+    const liveStatuses = fence.latePreBrakeMessageId
+      ? await this.#options.teamhub
+          .listRoomRuntimePresentationRuns(roomId, {
+            messageIds: [fence.latePreBrakeMessageId],
+          })
+          .catch(() => undefined)
+      : await this.#options.teamhub
+          .listRoomRunStatuses(roomId)
+          .catch(() => undefined);
+
+    // Fence against session reset or tenant/account rebind while awaiting:
+    // never mutate #canceledRunIds or cancel runs belonging to a newer room.
+    if (
+      this.#stopped ||
+      this.#sessionEpoch !== fence.sessionEpoch ||
+      this.#roomBindingEpoch !== fence.bindingEpoch ||
+      this.#roomId !== roomId
+    ) {
+      return;
+    }
+
+    const postBrakeWorkActive =
+      this.#hasActiveTrackedOrRunState() || this.#activePosts > 0;
     if (liveStatuses?.ok) {
       for (const run of liveStatuses.value.items) {
-        if (run.status === "active" && run.run_id) {
+        if (run.status !== "active" || !run.run_id) continue;
+        if (fence.knownRunIds.has(run.run_id)) {
           runIdsToCancel.add(run.run_id);
+          continue;
         }
+        if (postBrakeWorkActive) {
+          // A fresh post-brake delegation is already active or posting: never
+          // sweep or suppress runs created after the brake timestamp.
+          const createdTs = run.created_at
+            ? Date.parse(run.created_at)
+            : Number.NaN;
+          if (!Number.isFinite(createdTs) || createdTs > fence.brakeAtMs) {
+            continue;
+          }
+        }
+        runIdsToCancel.add(run.run_id);
       }
     }
     if (runIdsToCancel.size === 0) return;

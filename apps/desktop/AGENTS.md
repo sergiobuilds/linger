@@ -1228,7 +1228,8 @@ Gateway and runs Agents. The daemon exits with the app.
   Skydive forward background delegation (`event.delegate_background_task` ->
   `host.resolve_delegation`) to TeamHub's built-in `"skydive"` Channel Room
   using the shared authenticated `IMessageTeamHubClient` (`src/main/imessage-teamhub.ts`,
-  extended with `getMessage`, `listRoomRunStatuses`, and `cancelRoomRun`).
+  extended with `getMessage`, `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`,
+  and `cancelRoomRun`).
   Binds the cached Room to `(tenantId, actorId)` via live `me()` verification,
   deduplicates concurrent in-flight `handoffId` retries against the real outcome
   without falsely accepting terminal failed/completed handoffs, watches room

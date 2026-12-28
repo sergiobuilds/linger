@@ -182,6 +182,15 @@ class FakeHybridTeamHub implements HybridTeamHub {
     ok: true,
     value: { items: [] } as TeamHubRoomRunStatuses,
   };
+  runtimePresentationRunsByMessageId = new Map<
+    string,
+    TeamHubRoomRunStatuses["items"]
+  >();
+  runtimePresentationRunsCalls: Array<{
+    roomId: string;
+    messageIds?: readonly string[];
+    runId?: string;
+  }> = [];
   listMessagesResult: TeamHubResult<readonly TeamHubMessage[]> = {
     ok: true,
     value: [],
@@ -269,6 +278,29 @@ class FakeHybridTeamHub implements HybridTeamHub {
   }
 
   async listRoomRunStatuses(): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
+    return this.runStatusesResult;
+  }
+
+  async listRoomRuntimePresentationRuns(
+    roomId: string,
+    options?: {
+      readonly messageIds?: readonly string[];
+      readonly runId?: string;
+    },
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
+    this.runtimePresentationRunsCalls.push({
+      roomId,
+      ...(options?.messageIds ? { messageIds: options.messageIds } : {}),
+      ...(options?.runId ? { runId: options.runId } : {}),
+    });
+    if (options?.messageIds && options.messageIds.length > 0) {
+      const items: TeamHubRoomRunStatuses["items"] = [];
+      for (const id of options.messageIds) {
+        const mapped = this.runtimePresentationRunsByMessageId.get(id);
+        if (mapped) items.push(...mapped);
+      }
+      return { ok: true, value: { items } };
+    }
     return this.runStatusesResult;
   }
 
@@ -807,6 +839,22 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
       });
 
       skydive.rpcCalls.length = 0;
+      const batchedAbortedRun = {
+        run_id: "run_batched",
+        room_id: "room_skydive_1",
+        status: "aborted" as const,
+        replied: false,
+        event_ordinal: 1,
+        created_at: "2026-12-28T10:01:00Z",
+        updated_at: "2026-12-28T10:01:05Z",
+        agent: { id: "a1", kind: "agent" as const, display_name: "Another Me" },
+      };
+      teamhub.runtimePresentationRunsByMessageId.set("msg_u2", [
+        batchedAbortedRun,
+      ]);
+      teamhub.runtimePresentationRunsByMessageId.set("msg_u3", [
+        batchedAbortedRun,
+      ]);
       teamhub.pushSse({
         event: "room.event",
         data: JSON.stringify({
@@ -845,6 +893,19 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
 
       // Case 3: Card-only completion emits completed note when run finishes with no plain-text reply
       skydive.rpcCalls.length = 0;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_u4" } };
+      teamhub.runtimePresentationRunsByMessageId.set("msg_u4", [
+        {
+          run_id: "run_card",
+          room_id: "room_skydive_1",
+          status: "completed",
+          replied: true,
+          event_ordinal: 2,
+          created_at: "2026-12-28T10:02:00Z",
+          updated_at: "2026-12-28T10:02:05Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
       skydive.emitHybridEvent(
         "event.delegate_background_task",
         delegationPayload({
@@ -1070,7 +1131,10 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
             headers: { "content-type": "application/json" },
           });
         }
-        if (url.endsWith("/run-statuses")) {
+        if (
+          url.endsWith("/run-statuses") ||
+          url.includes("/runtime-presentation-runs")
+        ) {
           return new Response(
             JSON.stringify({ items: [{ run_id: "r1", status: "active" }] }),
             { status: 200, headers: { "content-type": "application/json" } },
@@ -1097,6 +1161,14 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
       value: { items: [{ run_id: "r1", status: "active" }] },
     });
 
+    const presRuns = await client.listRoomRuntimePresentationRuns("room_1", {
+      messageIds: ["msg_1"],
+    });
+    expect(presRuns.ok).toBe(true);
+    expect(calls[2]!.url).toBe(
+      "https://teamhub.local/v0/rooms/room_1/runtime-presentation-runs?message_id=msg_1",
+    );
+
     const cancelled = await client.cancelRoomRun("room_1", "r1", "req_cancel");
     expect(cancelled).toEqual({
       ok: true,
@@ -1107,7 +1179,7 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         status: "canceled",
       },
     });
-    expect(calls[2]).toEqual({
+    expect(calls[3]).toEqual({
       url: "https://teamhub.local/v0/rooms/room_1/runs/r1/cancel",
       method: "POST",
       body: JSON.stringify({ request_id: "req_cancel" }),
@@ -1423,33 +1495,18 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         ).toBe(true);
       });
 
-      // Dispatch handoff_2 while run_1 hasn't emitted terminal completed yet,
-      // and TeamHub reports run_2 as queued (status: "active", queued: true).
-      teamhub.runStatusesResult = {
-        ok: true,
-        value: {
-          items: [
-            {
-              run_id: "run_2",
-              room_id: "room_skydive_1",
-              status: "active",
-              queued: true,
-              replied: false,
-              event_ordinal: 0,
-              created_at: "2026-12-28T12:00:00Z",
-              updated_at: "2026-12-28T12:00:00Z",
-              agent: { id: "a1", kind: "agent", display_name: "Another Me" },
-            },
-          ],
-        } as TeamHubRoomRunStatuses,
-      };
+      // Dispatch handoff_2 while run_1 hasn't emitted terminal completed yet
+      // (steering window: run_2 does not even exist yet, and msg_b2b_2 is NOT
+      // linked to run_1 in runtime-presentation-runs).
+      teamhub.postResult = { ok: true, value: { messageId: "msg_b2b_2" } };
+      teamhub.runtimePresentationRunsByMessageId.set("msg_b2b_2", []);
       skydive.rpcCalls.length = 0;
       skydive.emitHybridEvent(
         "event.delegate_background_task",
         delegationPayload({
           requestId: "req_b2b_2",
           handoffId: "handoff_b2b_2",
-          goal: "Second queued task",
+          goal: "Second steering task",
         }),
       );
       await vi.waitFor(() => {
@@ -1463,7 +1520,11 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         ).toBe(true);
       });
 
-      // run_1 finishes -> listRoomRunStatuses reveals queued run_2, so handoff_2 stays running
+      // run_1 finishes -> runtime-presentation-runs?message_id=msg_b2b_2 does
+      // NOT contain run_1, so handoff_b2b_2 stays running (deterministically
+      // verified after the lookup settles and via duplicate retry -> accepted: true).
+      const callsBeforeRun1Complete =
+        teamhub.runtimePresentationRunsCalls.length;
       teamhub.pushSse({
         event: "room.event",
         data: JSON.stringify({
@@ -1474,25 +1535,119 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         }),
       });
       await vi.waitFor(() => {
-        // Retry handoff_2 -> still "running" (accepted: true), zero premature completed note
+        expect(teamhub.runtimePresentationRunsCalls.length).toBeGreaterThan(
+          callsBeforeRun1Complete,
+        );
+      });
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_b2b_2_dup",
+          handoffId: "handoff_b2b_2",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find((c) => c.params.requestId === "req_b2b_2_dup")
+            ?.params,
+        ).toMatchObject({
+          ok: true,
+          accepted: true,
+          handoffId: "handoff_b2b_2",
+        });
+      });
+      expect(
+        skydive.rpcCalls.some(
+          (c) =>
+            c.method === "session.inject_background_note" &&
+            c.params.handoffId === "handoff_b2b_2",
+        ),
+      ).toBe(false);
+
+      // 3) Queued-run abort with NO prior `active` SSE event must still fail
+      // its linked handoff (msg_b2b_2 linked to run_queued_2).
+      teamhub.runtimePresentationRunsByMessageId.set("msg_b2b_2", [
+        {
+          run_id: "run_queued_2",
+          room_id: "room_skydive_1",
+          status: "aborted",
+          replied: false,
+          event_ordinal: 0,
+          created_at: "2026-12-28T12:00:00Z",
+          updated_at: "2026-12-28T12:00:01Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 104,
+          event_type: "agent_run.status_changed",
+          payload: {
+            run: {
+              run_id: "run_queued_2",
+              status: "aborted",
+              stop_reason: "canceled",
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
         expect(
           skydive.rpcCalls.some(
             (c) =>
               c.method === "session.inject_background_note" &&
-              c.params.handoffId === "handoff_b2b_2",
+              c.params.handoffId === "handoff_b2b_2" &&
+              c.params.kind === "failed",
           ),
-        ).toBe(false);
+        ).toBe(true);
       });
 
-      // 3) Post-brake delayed events from canceled run_2 and untracked run_unknown
-      // must NOT fail a fresh post-brake handoff_3.
-      await coordinator.triggerDesktopGlobalBrake();
-      expect(teamhub.cancelCalls.some((c) => c.runId === "run_2")).toBe(true);
+      // 4) Post-brake delayed events from braked run_2, AND a slow pre-brake
+      // postMessage resolving after a new post-brake delegation started, must
+      // NOT cancel or suppress the post-brake run_post_3.
+      let finishSlowPreBrake!: (
+        res: TeamHubResult<{ readonly messageId?: string }>,
+      ) => void;
+      teamhub.postHook = () =>
+        new Promise((resolve) => {
+          finishSlowPreBrake = resolve;
+        });
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_slow_pre",
+          handoffId: "handoff_slow_pre",
+          goal: "Slow pre-brake task",
+        }),
+      );
+      await vi.waitFor(() => expect(finishSlowPreBrake).toBeDefined());
 
       teamhub.runStatusesResult = {
         ok: true,
-        value: { items: [] } as TeamHubRoomRunStatuses,
+        value: {
+          items: [
+            {
+              run_id: "run_2",
+              room_id: "room_skydive_1",
+              status: "active",
+              replied: false,
+              event_ordinal: 0,
+              created_at: "2026-12-28T11:59:00Z",
+              updated_at: "2026-12-28T11:59:00Z",
+              agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+            },
+          ],
+        } as TeamHubRoomRunStatuses,
       };
+      await coordinator.triggerDesktopGlobalBrake();
+      expect(teamhub.cancelCalls.some((c) => c.runId === "run_2")).toBe(true);
+
+      // Start fresh post-brake handoff_post_brake_3 -> run_post_3 created AFTER brake
+      teamhub.postHook = undefined;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_post_3" } };
+      teamhub.cancelCalls.length = 0;
       skydive.rpcCalls.length = 0;
       skydive.emitHybridEvent(
         "event.delegate_background_task",
@@ -1513,12 +1668,43 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         ).toBe(true);
       });
 
-      // Delayed active + aborted events from braked run_2 and untracked run_unknown
+      // Slow pre-brake postMessage now resolves while run_post_3 (created AFTER brake)
+      // is active: must NOT cancel or suppress run_post_3!
+      const futureIso = new Date(Date.now() + 60_000).toISOString();
+      teamhub.runtimePresentationRunsByMessageId.set("msg_slow_pre", [
+        {
+          run_id: "run_post_3",
+          room_id: "room_skydive_1",
+          status: "active",
+          replied: false,
+          event_ordinal: 0,
+          created_at: futureIso,
+          updated_at: futureIso,
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      finishSlowPreBrake({ ok: true, value: { messageId: "msg_slow_pre" } });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_slow_pre" &&
+              c.params.rejectionCode === "GLOBAL_BRAKE_ABORTED",
+          ),
+        ).toBe(true);
+      });
+      expect(teamhub.cancelCalls.some((c) => c.runId === "run_post_3")).toBe(
+        false,
+      );
+
+      // Delayed active + aborted events from braked run_2 and unrelated run_unknown
+      teamhub.runtimePresentationRunsByMessageId.set("msg_post_3", []);
       teamhub.pushSse({
         event: "room.event",
         data: JSON.stringify({
           room_id: "room_skydive_1",
-          room_seq: 104,
+          room_seq: 105,
           event_type: "agent_run.status_changed",
           payload: { run: { run_id: "run_2", status: "active" } },
         }),
@@ -1527,7 +1713,7 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         event: "room.event",
         data: JSON.stringify({
           room_id: "room_skydive_1",
-          room_seq: 105,
+          room_seq: 106,
           event_type: "agent_run.status_changed",
           payload: { run: { run_id: "run_2", status: "aborted" } },
         }),
@@ -1536,17 +1722,16 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         event: "room.event",
         data: JSON.stringify({
           room_id: "room_skydive_1",
-          room_seq: 106,
+          room_seq: 107,
           event_type: "agent_run.status_changed",
           payload: { run: { run_id: "run_unknown", status: "aborted" } },
         }),
       });
-      // Real completion for handoff_post_brake_3 arrives cleanly
       teamhub.pushSse({
         event: "room.event",
         data: JSON.stringify({
           room_id: "room_skydive_1",
-          room_seq: 107,
+          room_seq: 108,
           event_type: "message.created",
           payload: {
             message: {
@@ -1576,6 +1761,42 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
             c.params.kind === "failed",
         ),
       ).toBe(false);
+
+      // 5) Idle cached room returning 404 on latestRoomSeq must clear bound
+      // state and automatically reopen the skydive Channel Room cleanly.
+      teamhub.endSseStream();
+      await vi.waitFor(() => expect(teamhub.sseRunning).toBe(false));
+      let seqAttempts = 0;
+      const origLatestSeq = teamhub.latestRoomSeq.bind(teamhub);
+      teamhub.latestRoomSeq = async () => {
+        seqAttempts += 1;
+        if (seqAttempts === 1) return { ok: false, status: 404 };
+        return await origLatestSeq();
+      };
+      teamhub.openRoomResults.set("tenant_1", {
+        ok: true,
+        value: { roomId: "room_skydive_reopened" },
+      });
+      teamhub.latestSeq = 200;
+      skydive.rpcCalls.length = 0;
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_reopen_404",
+          handoffId: "handoff_reopen_404",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find((c) => c.params.requestId === "req_reopen_404")
+            ?.params,
+        ).toMatchObject({
+          ok: true,
+          accepted: true,
+          handoffId: "handoff_reopen_404",
+        });
+      });
+      expect(teamhub.postCalls.at(-1)?.roomId).toBe("room_skydive_reopened");
     } finally {
       await bridge.stop("quit");
       await coordinator.stop("quit");

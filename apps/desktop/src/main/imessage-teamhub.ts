@@ -119,6 +119,13 @@ export interface HybridTeamHub {
   listRoomRunStatuses(
     roomId: string,
   ): Promise<TeamHubResult<TeamHubRoomRunStatuses>>;
+  listRoomRuntimePresentationRuns(
+    roomId: string,
+    options?: {
+      readonly messageIds?: readonly string[];
+      readonly runId?: string;
+    },
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>>;
   cancelRoomRun(
     roomId: string,
     runId: string,
@@ -365,6 +372,28 @@ export class IMessageTeamHubClient implements IMessageTeamHub, HybridTeamHub {
   ): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
     return await this.#json<TeamHubRoomRunStatuses>(
       `/v0/rooms/${encodeURIComponent(roomId)}/run-statuses`,
+    );
+  }
+
+  async listRoomRuntimePresentationRuns(
+    roomId: string,
+    options?: {
+      readonly messageIds?: readonly string[];
+      readonly runId?: string;
+    },
+  ): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
+    const params = new URLSearchParams();
+    if (options?.runId) {
+      params.set("run_id", options.runId);
+    }
+    if (options?.messageIds) {
+      for (const messageId of options.messageIds) {
+        if (messageId) params.append("message_id", messageId);
+      }
+    }
+    const qs = params.toString();
+    return await this.#json<TeamHubRoomRunStatuses>(
+      `/v0/rooms/${encodeURIComponent(roomId)}/runtime-presentation-runs${qs ? `?${qs}` : ""}`,
     );
   }
 
