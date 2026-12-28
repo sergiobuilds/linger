@@ -1,4 +1,5 @@
 import type {
+  SkydiveModelRequiredEvent,
   SkydivePermissionAction,
   SkydivePermissionName,
   SkydivePermissionsStatus,
@@ -24,6 +25,9 @@ export interface SkydiveHostSupervisorOptions {
   readonly openExternal?: (url: string) => Promise<void>;
   readonly restartBaseDelayMs?: number;
   readonly skipCompanionLaunch?: boolean;
+  readonly onModelNotConfigured?: (
+    event: SkydiveModelRequiredEvent,
+  ) => void | Promise<void>;
 }
 
 export function extractPermissionBlockedUpdate(data: unknown): {

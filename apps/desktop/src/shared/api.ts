@@ -412,6 +412,10 @@ export interface SkydivePreferencesPatch {
   readonly customInstructions?: string;
 }
 
+export interface SkydiveModelRequiredEvent {
+  readonly localVisionInstalled: boolean;
+}
+
 export interface SkydiveStatus {
   readonly available: boolean;
   readonly enabled: boolean;
@@ -691,6 +695,9 @@ export interface LingerDesktopApi {
   readonly skydive?: {
     getStatus(): Promise<SkydiveStatus>;
     onStatus(callback: (status: SkydiveStatus) => void): () => void;
+    onModelRequired?(
+      callback: (event: SkydiveModelRequiredEvent) => void,
+    ): () => void;
     setEnabled(enabled: boolean): Promise<SkydiveStatus>;
     updatePreferences(patch: SkydivePreferencesPatch): Promise<SkydiveStatus>;
     requestPermission(
@@ -790,6 +797,8 @@ export const IPC = {
   setupTelemetryRespond: "setup-telemetry.respond",
   skydiveStatus: "skydive.status",
   skydiveStatusEvent: "skydive.status.event",
+  skydiveModelRequired: "skydive.model-required",
+  skydiveModelRequiredSubscribe: "skydive.model-required.subscribe",
   skydiveSetEnabled: "skydive.set-enabled",
   skydiveUpdatePreferences: "skydive.update-preferences",
   skydiveRequestPermission: "skydive.request-permission",

@@ -1,4 +1,10 @@
-import { app, ipcMain, type IpcMainInvokeEvent } from "electron";
+import {
+  app,
+  ipcMain,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+  type WebContents,
+} from "electron";
 import { LOCAL_MODEL_ID_PATTERN } from "@linger/service-kit/local-model-id";
 import { z } from "zod";
 
@@ -229,6 +235,14 @@ export class DesktopIpcModule implements Module {
   readonly #changelog: ChangelogReader | undefined;
   readonly #setupTelemetry: SetupTelemetryHost | undefined;
   readonly #unsubscribe: (() => void)[] = [];
+  #skydiveModelRequiredTarget:
+    | {
+        readonly contents: WebContents;
+        count: number;
+        readonly cleanup: () => void;
+      }
+    | undefined;
+  #skydiveModelRequiredCheck: (() => boolean) | undefined;
 
   constructor(options: {
     defaultDisplayName: string;
@@ -764,9 +778,93 @@ export class DesktopIpcModule implements Module {
       handleMainFrame(IPC.skydiveHide, () => skydive.hide());
       handleMainFrame(IPC.skydiveStop, () => skydive.stopSession());
       handleMainFrame(IPC.skydiveClearMemory, () => skydive.clearMemory());
+      const clearModelRequiredTarget = (): void => {
+        this.#skydiveModelRequiredTarget?.cleanup();
+        this.#skydiveModelRequiredTarget = undefined;
+      };
+      const isModelRequiredTargetLive = (): boolean => {
+        const target = this.#skydiveModelRequiredTarget;
+        const contents = windows.webContents();
+        const serverUrl = ctx.config.get().serverUrl;
+        return Boolean(
+          target &&
+          target.count > 0 &&
+          contents &&
+          target.contents === contents &&
+          !contents.isDestroyed() &&
+          serverUrl &&
+          sameOrigin(contents.getURL(), serverUrl),
+        );
+      };
+      this.#skydiveModelRequiredCheck = isModelRequiredTargetLive;
+      const onModelRequiredSubscribe = (
+        event: IpcMainEvent,
+        subscribed: unknown,
+      ): void => {
+        if (typeof subscribed !== "boolean") return;
+        const serverUrl = ctx.config.get().serverUrl;
+        const origin = event.senderFrame?.origin;
+        const contents = windows.webContents();
+        if (
+          !serverUrl ||
+          !origin ||
+          !sameOrigin(origin, serverUrl) ||
+          !contents ||
+          contents.isDestroyed() ||
+          !contents.mainFrame ||
+          event.sender !== contents ||
+          event.senderFrame !== contents.mainFrame
+        ) {
+          return;
+        }
+        if (subscribed) {
+          if (this.#skydiveModelRequiredTarget?.contents !== contents) {
+            clearModelRequiredTarget();
+            const onGone = (): void => clearModelRequiredTarget();
+            contents.on("did-navigate", onGone);
+            contents.on("render-process-gone", onGone);
+            contents.on("destroyed", onGone);
+            this.#skydiveModelRequiredTarget = {
+              contents,
+              count: 1,
+              cleanup: () => {
+                if (!contents.isDestroyed()) {
+                  contents.off("did-navigate", onGone);
+                  contents.off("render-process-gone", onGone);
+                  contents.off("destroyed", onGone);
+                }
+              },
+            };
+          } else {
+            this.#skydiveModelRequiredTarget.count += 1;
+          }
+        } else if (this.#skydiveModelRequiredTarget?.contents === contents) {
+          this.#skydiveModelRequiredTarget.count = Math.max(
+            0,
+            this.#skydiveModelRequiredTarget.count - 1,
+          );
+          if (this.#skydiveModelRequiredTarget.count === 0) {
+            clearModelRequiredTarget();
+          }
+        }
+      };
+      ipcMain.on(IPC.skydiveModelRequiredSubscribe, onModelRequiredSubscribe);
       this.#unsubscribe.push(
+        () => {
+          ipcMain.off(
+            IPC.skydiveModelRequiredSubscribe,
+            onModelRequiredSubscribe,
+          );
+          clearModelRequiredTarget();
+          this.#skydiveModelRequiredCheck = undefined;
+        },
         ctx.bus.on("skydive.changed", (next) => {
           windows.webContents()?.send(IPC.skydiveStatusEvent, next);
+        }),
+        ctx.bus.on("skydive.model_required", (info) => {
+          if (isModelRequiredTargetLive()) {
+            windows.webContents()?.send(IPC.skydiveModelRequired, info);
+          }
         }),
       );
     }
@@ -840,6 +938,10 @@ export class DesktopIpcModule implements Module {
           ]
         : []),
     );
+  }
+
+  hasSkydiveModelRequiredListener(): boolean {
+    return this.#skydiveModelRequiredCheck?.() ?? false;
   }
 
   async stop(): Promise<void> {

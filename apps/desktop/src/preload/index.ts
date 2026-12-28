@@ -11,6 +11,7 @@ import {
   type IMessageStatus,
   type LingerDesktopApi,
   type PreviewViewState,
+  type SkydiveModelRequiredEvent,
   type SkydivePermissionAction,
   type SkydivePermissionName,
   type SkydivePreferencesPatch,
@@ -201,6 +202,21 @@ const api: LingerDesktopApi = {
       ipcRenderer.on(IPC.skydiveStatusEvent, listener);
       return () => {
         ipcRenderer.off(IPC.skydiveStatusEvent, listener);
+      };
+    },
+    onModelRequired: (callback) => {
+      let disposed = false;
+      const listener = (
+        _event: unknown,
+        event: SkydiveModelRequiredEvent,
+      ): void => callback(event);
+      ipcRenderer.on(IPC.skydiveModelRequired, listener);
+      ipcRenderer.send(IPC.skydiveModelRequiredSubscribe, true);
+      return () => {
+        if (disposed) return;
+        disposed = true;
+        ipcRenderer.off(IPC.skydiveModelRequired, listener);
+        ipcRenderer.send(IPC.skydiveModelRequiredSubscribe, false);
       };
     },
     setEnabled: (enabled: boolean) =>

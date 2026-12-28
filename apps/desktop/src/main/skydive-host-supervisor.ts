@@ -5,6 +5,7 @@ import path from "node:path";
 import { privateDirectory } from "@linger/local-installation/private-files";
 
 import type {
+  SkydiveModelRequiredEvent,
   SkydivePermissionAction,
   SkydivePermissionName,
   SkydivePermissionsStatus,
@@ -89,6 +90,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #lastEmittedStatusJson: string | undefined;
   #lastError: string | undefined;
   #lastPermissionPromptAt = 0;
+  #lastModelPromptAt = 0;
   #childStartedAt = 0;
   #startGeneration = 0;
   #startInFlight: Promise<void> | undefined;
@@ -360,6 +362,12 @@ export class SkydiveHostSupervisorModule implements Module {
   async openTrigger(): Promise<SkydiveStatus> {
     const ready = await this.#enqueueLifecycle(async () => {
       if (this.#stopped || !this.#available) return false;
+      const resolved = this.#resolveProvision();
+      if (resolved.modelStatus === "MODEL_NOT_CONFIGURED") {
+        this.#notifyModelNotConfigured(Boolean(resolved.inventory.localVision));
+        this.#emitStatusChanged();
+        return false;
+      }
       if (!this.#prefs.enabled) {
         await this.#setEnabledLocked(true);
       } else if (!this.#running) {
@@ -384,7 +392,7 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   async hide(): Promise<SkydiveStatus> {
-    if (this.#running) await this.#callStatusRpc("session.hide");
+    if (this.#ipc.connected) await this.#callStatusRpc("session.hide");
     return this.getStatus();
   }
 
@@ -645,6 +653,9 @@ export class SkydiveHostSupervisorModule implements Module {
         throw new SkydiveStartupCancelledError();
       }
       this.#running = true;
+      if (this.#lastChildStatus?.state === "visible") {
+        this.#guardVisibleWithoutModel();
+      }
       this.#emitStatusChanged();
     } catch (error) {
       if (this.#child === child) {
@@ -702,6 +713,9 @@ export class SkydiveHostSupervisorModule implements Module {
       relaunchHost: () => this.#options.relaunchHost?.(),
       onStatusChanged: (status) => {
         this.#lastChildStatus = status;
+        if (status.state === "visible") {
+          this.#guardVisibleWithoutModel();
+        }
         this.#emitStatusChanged();
       },
       onRelaunchRequested: () => {
@@ -742,6 +756,38 @@ export class SkydiveHostSupervisorModule implements Module {
         this.#emitStatusChanged();
       },
     });
+  }
+
+  #guardVisibleWithoutModel(): void {
+    if (this.#stopped || !this.#prefs.enabled) return;
+    const resolved = this.#resolveProvision();
+    if (resolved.modelStatus !== "MODEL_NOT_CONFIGURED") return;
+    if (this.#ipc.connected) {
+      void this.#callStatusRpc("session.hide").catch(() => undefined);
+    }
+    this.#notifyModelNotConfigured(Boolean(resolved.inventory.localVision));
+  }
+
+  #notifyModelNotConfigured(localVisionInstalled: boolean): void {
+    if (this.#stopped) return;
+    const now = Date.now();
+    if (now - this.#lastModelPromptAt < 1_500) return;
+    this.#lastModelPromptAt = now;
+    const event: SkydiveModelRequiredEvent = { localVisionInstalled };
+    this.#ctx?.log.info("skydive.thin_host.open_blocked_model_not_configured", {
+      localVisionInstalled,
+    });
+    this.#ctx?.bus.emit("skydive.model_required", event);
+    if (this.#options.onModelNotConfigured) {
+      void Promise.resolve(this.#options.onModelNotConfigured(event)).catch(
+        (error) => {
+          this.#ctx?.log.warn(
+            "skydive.thin_host.model_required_handler_failed",
+            { error: String(error) },
+          );
+        },
+      );
+    }
   }
 
   async #stopChild(): Promise<void> {

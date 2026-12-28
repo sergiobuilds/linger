@@ -55,6 +55,24 @@ function makeEnabledUserData(prefix: string): string {
   return dir;
 }
 
+function makeConfiguredHomeDir(prefix: string): string {
+  const home = makeTempDir(prefix);
+  const stateDir = path.join(home, "runtime", "localmodels", "state");
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(
+    path.join(stateDir, "byok.json"),
+    JSON.stringify({
+      protocol: "openai-chat",
+      base_url: "http://127.0.0.1:11435",
+      path: "/v1",
+      api_key: "test-byok-key",
+      model_id: "vision-test-model",
+    }),
+    "utf8",
+  );
+  return home;
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -324,7 +342,7 @@ process.stdin.on("end", () => {
     const registerShortcut = vi.fn(() => true);
     const supervisor = new SkydiveHostSupervisorModule({
       userData: makeTempDir("linger-skydive-defoff-ud-"),
-      lingerHomeDir: makeTempDir("linger-skydive-defoff-home-"),
+      lingerHomeDir: makeConfiguredHomeDir("linger-skydive-defoff-home-"),
       isPackaged: false,
       mainDir: import.meta.dirname,
       bundleDirOverride: bundleDir,
@@ -2276,7 +2294,7 @@ process.stdin.on("end", () => {
     const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const supervisor = new SkydiveHostSupervisorModule({
       userData: makeEnabledUserData("linger-skydive-race-ud-"),
-      lingerHomeDir: makeTempDir("linger-skydive-race-home-"),
+      lingerHomeDir: makeConfiguredHomeDir("linger-skydive-race-home-"),
       isPackaged: false,
       mainDir: import.meta.dirname,
       bundleDirOverride: bundleDir,
@@ -2668,5 +2686,225 @@ process.stdin.on("end", () => {
     const afterStop = await supervisor.openTrigger();
     expect(afterStop.running).toBe(false);
     expect(afterStop.lastError).toBeUndefined();
+  });
+
+  it("blocks openTrigger() without spawning child when neither BYOK nor local vision is configured, and distinguishes installed-but-unloaded local vision", async () => {
+    const bundleDir = makeTempDir("linger-skydive-nomodel-bundle-");
+    mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
+    const spawnMarker = path.join(bundleDir, "spawned.marker");
+    writeFileSync(
+      path.join(bundleDir, "runtime", "linger-skydive.mjs"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(spawnMarker)}, "1");`,
+      "utf8",
+    );
+
+    // Case 1: Neither BYOK nor local vision model exists.
+    const bus1 = new EventBus();
+    const busEvents1: Array<{ localVisionInstalled: boolean }> = [];
+    bus1.on("skydive.model_required", (ev) => busEvents1.push(ev));
+    const onModelNotConfigured1 = vi.fn();
+    const supervisor1 = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-nomodel-ud1-"),
+      lingerHomeDir: makeTempDir("linger-skydive-nomodel-home1-"),
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "darwin",
+      skipCompanionLaunch: true,
+      onModelNotConfigured: onModelNotConfigured1,
+    });
+    await supervisor1.start({
+      bus: bus1,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+    try {
+      const status1 = await supervisor1.openTrigger();
+      expect(status1.modelStatus).toBe("MODEL_NOT_CONFIGURED");
+      expect(status1.enabled).toBe(false);
+      expect(status1.running).toBe(false);
+      expect(existsSync(spawnMarker)).toBe(false);
+      expect(busEvents1).toEqual([{ localVisionInstalled: false }]);
+      expect(onModelNotConfigured1).toHaveBeenCalledTimes(1);
+      expect(onModelNotConfigured1).toHaveBeenCalledWith({
+        localVisionInstalled: false,
+      });
+    } finally {
+      await supervisor1.stop("quit");
+    }
+
+    // Case 2: A local vision model is installed (in runtime-index) but not loaded.
+    const home2 = makeTempDir("linger-skydive-nomodel-home2-");
+    const stateDir2 = path.join(home2, "runtime", "localmodels", "state");
+    mkdirSync(stateDir2, { recursive: true });
+    writeFileSync(
+      path.join(stateDir2, "runtime-index.json"),
+      JSON.stringify({
+        models: [
+          {
+            id: "qwen4-local-unloaded",
+            base_url: "http://127.0.0.1:11435",
+            supports_vision: true,
+            state: "stopped",
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const bus2 = new EventBus();
+    const busEvents2: Array<{ localVisionInstalled: boolean }> = [];
+    bus2.on("skydive.model_required", (ev) => busEvents2.push(ev));
+    const onModelNotConfigured2 = vi.fn();
+    const supervisor2 = new SkydiveHostSupervisorModule({
+      userData: makeTempDir("linger-skydive-nomodel-ud2-"),
+      lingerHomeDir: home2,
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "darwin",
+      skipCompanionLaunch: true,
+      onModelNotConfigured: onModelNotConfigured2,
+    });
+    await supervisor2.start({
+      bus: bus2,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+    try {
+      const status2 = await supervisor2.openTrigger();
+      expect(status2.modelStatus).toBe("MODEL_NOT_CONFIGURED");
+      expect(status2.localVisionAvailable).toBe(true);
+      expect(status2.running).toBe(false);
+      expect(existsSync(spawnMarker)).toBe(false);
+      expect(busEvents2).toEqual([{ localVisionInstalled: true }]);
+      expect(onModelNotConfigured2).toHaveBeenCalledTimes(1);
+      expect(onModelNotConfigured2).toHaveBeenCalledWith({
+        localVisionInstalled: true,
+      });
+    } finally {
+      await supervisor2.stop("quit");
+    }
+  });
+
+  it("auto-hides native capsule and debounces onModelNotConfigured when running child becomes visible without a configured model", async () => {
+    const bundleDir = makeTempDir("linger-skydive-autohide-bundle-");
+    mkdirSync(path.join(bundleDir, "runtime"), { recursive: true });
+    const sockPath =
+      process.platform === "win32"
+        ? `\\\\.\\pipe\\sk-ah-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+        : path.join(
+            os.tmpdir(),
+            `sk-ah-${process.pid}-${Math.random().toString(36).slice(2, 8)}.sock`,
+          );
+    const rpcsFile = path.join(bundleDir, "rpcs.json");
+    if (process.platform !== "win32") tempDirs.push(sockPath);
+
+    writeFileSync(
+      path.join(bundleDir, "runtime", "linger-skydive.mjs"),
+      `import fs from "node:fs";
+import net from "node:net";
+const sockPath = ${JSON.stringify(sockPath)};
+const rpcsFile = ${JSON.stringify(rpcsFile)};
+const token = "ah-token";
+const rpcs = [];
+const save = () => fs.writeFileSync(rpcsFile, JSON.stringify(rpcs));
+save();
+process.stdin.resume();
+process.stdin.on("end", () => {
+  try { fs.unlinkSync(sockPath); } catch {}
+  const server = net.createServer((conn) => {
+    conn.setEncoding("utf8");
+    let authed = false;
+    let buf = "";
+    conn.on("data", (chunk) => {
+      buf += chunk;
+      while (true) {
+        const nl = buf.indexOf("\\n");
+        if (nl < 0) break;
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        if (!authed) { authed = line === token; continue; }
+        const msg = JSON.parse(line);
+        rpcs.push(msg.method);
+        save();
+        if (msg.method === "host.get_status") {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true } }) + "\\n");
+          setTimeout(() => {
+            conn.write(JSON.stringify({ event: "event.status_changed", data: { state: "visible", companionConnected: true } }) + "\\n");
+            conn.write(JSON.stringify({ event: "event.status_changed", data: { state: "visible", companionConnected: true } }) + "\\n");
+          }, 40);
+        } else if (msg.method === "session.hide") {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true } }) + "\\n");
+        } else if (msg.method === "host.shutdown") {
+          conn.end(JSON.stringify({ id: msg.id, ok: true, result: {} }) + "\\n", () => {
+            server.close(() => process.exit(0));
+          });
+        } else {
+          conn.write(JSON.stringify({ id: msg.id, ok: true, result: { state: "idle", companionConnected: true } }) + "\\n");
+        }
+      }
+    });
+  });
+  server.listen(sockPath, () => {
+    process.stdout.write(JSON.stringify({ event: "ready", host_ipc_socket: sockPath, host_ipc_token: token }) + "\\n");
+  });
+});
+`,
+      "utf8",
+    );
+
+    const bus = new EventBus();
+    const busEvents: Array<{ localVisionInstalled: boolean }> = [];
+    bus.on("skydive.model_required", (ev) => busEvents.push(ev));
+    const onModelNotConfigured = vi.fn();
+
+    const supervisor = new SkydiveHostSupervisorModule({
+      userData: makeEnabledUserData("linger-skydive-autohide-ud-"),
+      lingerHomeDir: makeTempDir("linger-skydive-autohide-home-"),
+      isPackaged: false,
+      mainDir: import.meta.dirname,
+      bundleDirOverride: bundleDir,
+      electronExecPath: process.execPath,
+      platform: "darwin",
+      skipCompanionLaunch: true,
+      onModelNotConfigured,
+    });
+    await supervisor.start({
+      bus,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      config: {} as ModuleContext["config"],
+      get: (() => {
+        throw new Error("unused");
+      }) as ModuleContext["get"],
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        if (existsSync(rpcsFile)) {
+          const seen = JSON.parse(readFileSync(rpcsFile, "utf8")) as string[];
+          if (seen.includes("session.hide")) break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const seen = JSON.parse(readFileSync(rpcsFile, "utf8")) as string[];
+      expect(seen).toContain("session.hide");
+      expect(onModelNotConfigured).toHaveBeenCalledTimes(1);
+      expect(onModelNotConfigured).toHaveBeenCalledWith({
+        localVisionInstalled: false,
+      });
+      expect(busEvents).toEqual([{ localVisionInstalled: false }]);
+      expect(supervisor.getStatus().state).toBe("idle");
+    } finally {
+      await supervisor.stop("quit");
+    }
   });
 });

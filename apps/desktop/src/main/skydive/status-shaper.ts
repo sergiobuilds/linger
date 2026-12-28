@@ -33,7 +33,7 @@ export function clearOfflineSkydiveMemory(storageDir: string): void {
 }
 
 // Machine error codes emitted directly on `HostIpcStatusSnapshot.lastError` by
-// the pinned `linger-skydive` runtime (`v0.3.5` carries `lastError?: string`
+// the pinned `linger-skydive` runtime (`v0.3.6` carries `lastError?: string`
 // only). Standby local-voice codes are suppressed only when host speech is off;
 // non-model runtime/permission codes stay visible even when no vision model is
 // configured, while the startup unconfigured-adapter error is superseded by the
