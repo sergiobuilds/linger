@@ -139,6 +139,12 @@ export interface ForegroundLeaseAcquireOptions {
   readonly deferLocalUnifiedMemory?: boolean;
 }
 
+export interface ForegroundLeaseAckResult {
+  readonly ok: boolean;
+  readonly lease?: ExternalForegroundLeaseStatus;
+  readonly error?: string;
+}
+
 export interface ApplyUnifiedLocalmodelsRequest {
   readonly appManifestRaw: string;
   readonly appManifestSignature: string;
@@ -396,6 +402,7 @@ export class ComputerDaemonModule implements Module {
   #connection = "disconnected";
   #running = 0;
   #modelInvokes = 0;
+  #activeBrowserOps = 0;
   #computerUseApps: readonly ComputerUseApp[] = [];
   #foregroundLease: ExternalForegroundLeaseStatus | undefined;
   #failures = 0;
@@ -416,6 +423,13 @@ export class ComputerDaemonModule implements Module {
     string,
     {
       readonly resolve: (result: ApplyUnifiedLocalmodelsResult) => void;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
+  readonly #pendingForegroundLeaseAcks = new Map<
+    string,
+    {
+      readonly resolve: (result: ForegroundLeaseAckResult) => void;
       readonly timer: NodeJS.Timeout;
     }
   >();
@@ -448,6 +462,11 @@ export class ComputerDaemonModule implements Module {
   // Desktop applications currently operated by active Computer Use tasks.
   computerUseApps(): readonly ComputerUseApp[] {
     return this.#computerUseApps;
+  }
+
+  // Count of active Operations currently executing Browser-Use tool calls.
+  activeBrowserOps(): number {
+    return this.#activeBrowserOps;
   }
 
   // Ask the daemon to stop ScreenCaptureKit overlays and cancel active tasks
@@ -491,6 +510,66 @@ export class ComputerDaemonModule implements Module {
         ? { ttl_ms: Math.max(0, Math.trunc(options.ttlMs)) }
         : {}),
       defer_local_unified_memory: options.deferLocalUnifiedMemory === true,
+    });
+  }
+
+  // Acquire or renew an external foreground lease and await the daemon's
+  // immediate synchronous `desktop.foreground_lease_result` ACK (<5ms) rather
+  // than waiting up to 500ms for the periodic status ticker.
+  acquireForegroundLeaseAsync(
+    options: ForegroundLeaseAcquireOptions,
+    timeoutMs = 600,
+  ): Promise<ForegroundLeaseAckResult> {
+    const child = this.#child;
+    const holderId = options.holderId.trim();
+    if (!child || this.#stopping) {
+      return Promise.resolve({
+        ok: false,
+        error: "Local computer daemon is not running",
+      });
+    }
+    if (!holderId) {
+      return Promise.resolve({
+        ok: false,
+        error: "Foreground lease holderId is required",
+      });
+    }
+    const id = randomUUID();
+    const boundedTimeout =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : 600;
+    return new Promise<ForegroundLeaseAckResult>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.#pendingForegroundLeaseAcks.delete(id)) return;
+        resolve({
+          ok: false,
+          error: `Timed out waiting ${boundedTimeout}ms for foreground lease ACK`,
+        });
+      }, boundedTimeout);
+      timer.unref?.();
+      this.#pendingForegroundLeaseAcks.set(id, { resolve, timer });
+      const sent = this.#send(child, {
+        type: "desktop.foreground_lease",
+        id,
+        action: "acquire",
+        holder_id: holderId,
+        owner_kind: options.ownerKind?.trim() || "skydive",
+        mode: options.mode ?? "drive",
+        ...(options.ttlMs !== undefined && Number.isFinite(options.ttlMs)
+          ? { ttl_ms: Math.max(0, Math.trunc(options.ttlMs)) }
+          : {}),
+        defer_local_unified_memory: options.deferLocalUnifiedMemory === true,
+      });
+      if (!sent) {
+        const pending = this.#pendingForegroundLeaseAcks.get(id);
+        if (pending) {
+          this.#pendingForegroundLeaseAcks.delete(id);
+          clearTimeout(pending.timer);
+          pending.resolve({
+            ok: false,
+            error: "Failed to write foreground lease request to daemon stdin",
+          });
+        }
+      }
     });
   }
 
@@ -612,6 +691,14 @@ export class ComputerDaemonModule implements Module {
       this.#pendingLocalmodelsApplies.delete(id);
       clearTimeout(pending.timer);
       pending.resolve({ ok: false, errorCode, error });
+    }
+  }
+
+  #failPendingForegroundLeaseAcks(error: string): void {
+    for (const [id, pending] of this.#pendingForegroundLeaseAcks) {
+      this.#pendingForegroundLeaseAcks.delete(id);
+      clearTimeout(pending.timer);
+      pending.resolve({ ok: false, error });
     }
   }
 
@@ -1024,12 +1111,34 @@ export class ComputerDaemonModule implements Module {
         gateway_state?: unknown;
         active_operations?: unknown;
         active_model_invokes?: unknown;
+        active_browser_ops?: unknown;
         computer_use_apps?: unknown;
         foreground_lease?: unknown;
       };
       try {
         status = JSON.parse(line) as typeof status;
       } catch {
+        return;
+      }
+      if (status.type === "desktop.foreground_lease_result") {
+        const lease = parseForegroundLease(status.foreground_lease);
+        if (lease) {
+          this.#setForegroundLease(lease);
+        }
+        if (typeof status.id === "string") {
+          const pending = this.#pendingForegroundLeaseAcks.get(status.id);
+          if (pending) {
+            this.#pendingForegroundLeaseAcks.delete(status.id);
+            clearTimeout(pending.timer);
+            pending.resolve({
+              ok: status.ok === true,
+              ...(lease ? { lease } : {}),
+              ...(typeof status.error === "string" && status.error
+                ? { error: status.error }
+                : {}),
+            });
+          }
+        }
         return;
       }
       if (status.type === "localmodels.apply_unified_result") {
@@ -1095,6 +1204,13 @@ export class ComputerDaemonModule implements Module {
         this.#setRunning(status.active_operations);
       if (typeof status.active_model_invokes === "number")
         this.#setModelInvokes(status.active_model_invokes);
+      this.#setActiveBrowserOps(
+        typeof status.active_browser_ops === "number" &&
+          Number.isFinite(status.active_browser_ops) &&
+          status.active_browser_ops > 0
+          ? Math.trunc(status.active_browser_ops)
+          : 0,
+      );
       this.#setComputerUseApps(parseComputerUseApps(status.computer_use_apps));
       this.#setForegroundLease(parseForegroundLease(status.foreground_lease));
     });
@@ -1105,9 +1221,13 @@ export class ComputerDaemonModule implements Module {
         "daemon_exited",
         reason ?? `Local computer daemon exited (${String(code)})`,
       );
+      this.#failPendingForegroundLeaseAcks(
+        reason ?? `Local computer daemon exited (${String(code)})`,
+      );
       void this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
+      this.#setActiveBrowserOps(0);
       this.#setComputerUseApps([]);
       this.#setForegroundLease(undefined);
       this.#setConnection("disconnected");
@@ -1129,12 +1249,13 @@ export class ComputerDaemonModule implements Module {
 
   // Requests run independently; each writes its own complete response line.
   async #answer(child: DaemonChild, request: PermissionRequest): Promise<void> {
-    const respond = (body: object): void =>
+    const respond = (body: object): void => {
       this.#send(child, {
         type: "permission.response",
         id: request.id,
         ...body,
       });
+    };
     const permissions = this.#options.permissions;
     if (!permissions) return respond({ ok: false, error: "unsupported" });
     const id = SYSTEM_PERMISSION_IDS.find((p) => p === request.permission);
@@ -1173,13 +1294,15 @@ export class ComputerDaemonModule implements Module {
     if (request.op === "relaunch") this.#options.relaunch!();
   }
 
-  #send(child: DaemonChild, message: object): void {
+  #send(child: DaemonChild, message: object): boolean {
     try {
       child.write(JSON.stringify(message));
+      return true;
     } catch (error) {
       this.#ctx?.log.warn("computer_daemon.write_failed", {
         error: String(error),
       });
+      return false;
     }
   }
 
@@ -1191,12 +1314,16 @@ export class ComputerDaemonModule implements Module {
       "daemon_restarting",
       "Local computer daemon was terminated",
     );
+    this.#failPendingForegroundLeaseAcks(
+      "Local computer daemon was terminated",
+    );
     const closingDriver = this.#closeDriver();
     const child = this.#child;
     if (!child) return closingDriver;
     this.#child = undefined;
     this.#setRunning(0);
     this.#setModelInvokes(0);
+    this.#setActiveBrowserOps(0);
     this.#setComputerUseApps([]);
     this.#setForegroundLease(undefined);
     this.#setConnection("disconnected");
@@ -1274,6 +1401,12 @@ export class ComputerDaemonModule implements Module {
     if (sameComputerUseApps(this.#computerUseApps, apps)) return;
     this.#computerUseApps = apps;
     this.#ctx?.bus.emit("computer_use.changed", apps);
+  }
+
+  #setActiveBrowserOps(count: number): void {
+    if (this.#activeBrowserOps === count) return;
+    this.#activeBrowserOps = count;
+    this.#ctx?.bus.emit("computer_use.browser_changed", count);
   }
 
   #setForegroundLease(lease: ExternalForegroundLeaseStatus | undefined): void {

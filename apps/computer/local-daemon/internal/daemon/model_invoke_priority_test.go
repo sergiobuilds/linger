@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/linger/localtools"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/localmodels"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/provider/native"
@@ -141,6 +142,106 @@ func TestApplyPiBindingSetsForegroundPriorityForManagedKits(t *testing.T) {
 			applyPiBinding(&spec, localmodels.PiModelBinding{})
 			if spec.InferencePriority != tc.want {
 				t.Fatalf("InferencePriority = %q, want %q", spec.InferencePriority, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyLocalModelPiProfileDowngradesToBackgroundWhenForegroundLeaseHeld(t *testing.T) {
+	tools, err := localtools.New(localtools.Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatalf("localtools.New: %v", err)
+	}
+	t.Cleanup(func() { _ = tools.Close() })
+
+	d := &Daemon{localTools: tools}
+	specIdle := provider.OperationSpec{
+		Provider: "pi",
+		Model:    "localmodels-lib-qwen/qwen3.5-35b",
+	}
+	d.applyLocalModelPiProfile(&specIdle)
+	if specIdle.InferencePriority != native.SkydivePriorityForeground {
+		t.Fatalf("without foreground lease: InferencePriority = %q, want foreground", specIdle.InferencePriority)
+	}
+
+	if _, err := d.AcquireExternalForegroundLease(localtools.ExternalForegroundLeaseRequest{
+		Action:    "acquire",
+		HolderID:  "skydive:1:1",
+		OwnerKind: "skydive",
+		Mode:      "drive",
+		TTLMS:     15_000,
+	}); err != nil {
+		t.Fatalf("AcquireExternalForegroundLease: %v", err)
+	}
+
+	specYielded := provider.OperationSpec{
+		Provider: "pi",
+		Model:    "localmodels-lib-qwen/qwen3.5-35b",
+	}
+	d.applyLocalModelPiProfile(&specYielded)
+	if specYielded.InferencePriority != native.SkydivePriorityBackground {
+		t.Fatalf("with active foreground lease: InferencePriority = %q, want background", specYielded.InferencePriority)
+	}
+
+	// Direct applyPiBindingWithLease (used by operation_start_prepare.go run.start)
+	// must also downgrade managed kits to background while keeping BYOK empty.
+	specRunStart := provider.OperationSpec{
+		Provider: "pi",
+		Model:    "localmodels-lib-qwen/qwen3.5-35b",
+	}
+	d.applyPiBindingWithLease(&specRunStart, localmodels.PiModelBinding{})
+	if specRunStart.InferencePriority != native.SkydivePriorityBackground {
+		t.Fatalf("run.start applyPiBindingWithLease with active lease: InferencePriority = %q, want background", specRunStart.InferencePriority)
+	}
+
+	// BYOK models still never receive X-Skydive-Priority even when lease is held.
+	specByok := provider.OperationSpec{
+		Provider: "pi",
+		Model:    "localmodels-byok/demo",
+	}
+	d.applyLocalModelPiProfile(&specByok)
+	if specByok.InferencePriority != "" {
+		t.Fatalf("BYOK with active foreground lease: InferencePriority = %q, want empty", specByok.InferencePriority)
+	}
+
+	// handleModelInvoke streaming & pinned turns must also yield to background
+	// under an active foreground lease while keeping BYOK priority empty.
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{
+			name:    "streaming_managed_kit_downgraded",
+			payload: map[string]any{"model": "localmodels-lib-qwen/qwen3.5-35b", "stream_deltas": true},
+			want:    native.SkydivePriorityBackground,
+		},
+		{
+			name:    "pinned_managed_kit_downgraded",
+			payload: map[string]any{"model": "localmodels-lib-qwen/qwen3.5-35b", "session_key": "voice:1", "expected_session_instance_id": "inst-1"},
+			want:    native.SkydivePriorityBackground,
+		},
+		{
+			name:    "byok_stays_empty_under_lease",
+			payload: map[string]any{"model": "localmodels-byok/demo", "stream_deltas": true},
+			want:    "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invoker := newFakeModelInvoker()
+			invokeDaemon, stream := modelInvokeFixture(t, invoker)
+			invokeDaemon.localTools = tools
+			invokeID := "invoke-" + tc.name
+			cmd := modelInvokeCommand(invokeID, tc.payload)
+			cmd.RuntimeType = "pi"
+			if err := invokeDaemon.handleModelInvoke(context.Background(), stream, cmd); err != nil {
+				t.Fatal(err)
+			}
+			req := <-invoker.started
+			close(invoker.release)
+			_ = waitForModelInvoked(t, stream, invokeID)
+			if req.InferencePriority != tc.want {
+				t.Fatalf("InferencePriority = %q, want %q", req.InferencePriority, tc.want)
 			}
 		})
 	}

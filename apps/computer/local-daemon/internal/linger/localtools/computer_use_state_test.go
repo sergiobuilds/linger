@@ -70,3 +70,57 @@ func TestCuaCursorThemeDirDetection(t *testing.T) {
 		t.Fatalf("cuaCursorThemeDir = %q, want %q", got, themeDir)
 	}
 }
+
+func TestManagerBrowserUseTrackingAndStopAllComputerUse(t *testing.T) {
+	m, err := New(Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cancelledBrowser atomic.Bool
+	opBrowser := &operation{manager: m, cancel: func() { cancelledBrowser.Store(true) }}
+
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("initial ActiveBrowserUseCount = %d, want 0", got)
+	}
+	m.recordBrowserUseStart(opBrowser)
+	m.recordBrowserUseStart(opBrowser)
+	if got := m.ActiveBrowserUseCount(); got != 1 {
+		t.Fatalf("dedup ActiveBrowserUseCount = %d, want 1", got)
+	}
+	m.recordBrowserUseEnd(opBrowser)
+	if got := m.ActiveBrowserUseCount(); got != 1 {
+		t.Fatalf("refcounted ActiveBrowserUseCount = %d, want 1", got)
+	}
+
+	m.StopAllComputerUse()
+	if !cancelledBrowser.Load() {
+		t.Fatal("active Browser-Use operation was not cancelled by StopAllComputerUse")
+	}
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("ActiveBrowserUseCount after StopAllComputerUse = %d, want 0", got)
+	}
+
+	// Task Operations (!live) retain browser registration across inter-step LLM
+	// gaps even if CUA session closes, until op.close() or StopAllComputerUse().
+	var cancelledTask atomic.Bool
+	opTask := &operation{manager: m, cancel: func() { cancelledTask.Store(true) }}
+	m.recordBrowserUseOperation(opTask)
+	m.clearComputerUseOperation(opTask)
+	if got := m.ActiveBrowserUseCount(); got != 1 {
+		t.Fatalf("task Operation lost browser tracking on clearComputerUseOperation: got %d, want 1", got)
+	}
+	m.StopAllComputerUse()
+	if !cancelledTask.Load() {
+		t.Fatal("task Browser-Use operation was not cancelled during inter-step gap by StopAllComputerUse")
+	}
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("ActiveBrowserUseCount after task StopAllComputerUse = %d, want 0", got)
+	}
+
+	// op.close() path calls clearBrowserUseOperation cleanly.
+	m.recordBrowserUseOperation(opTask)
+	m.clearBrowserUseOperation(opTask)
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("ActiveBrowserUseCount after clearBrowserUseOperation = %d, want 0", got)
+	}
+}

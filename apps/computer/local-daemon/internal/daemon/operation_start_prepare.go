@@ -177,9 +177,9 @@ func (d *Daemon) startAcceptedOperation(ctx context.Context, command protocol.Co
 		}
 		if err == nil {
 			if !resolved {
-				binding = d.resolvePiModel(spec.Provider, spec.Model)
+				binding = d.resolvePiModel(spec.Provider, managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel))
 			}
-			applyPiBinding(&spec, binding)
+			d.applyPiBindingWithLease(&spec, binding)
 			spec.OnSessionStarted = markWarm
 			if coldPromptTokens > coldCacheRotatePromptTokens {
 				d.recordColdCacheRotatedSession(spec.ResumeSessionID)

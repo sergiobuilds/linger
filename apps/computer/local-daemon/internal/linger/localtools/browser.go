@@ -68,6 +68,14 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	reused := false
 	isUserChrome := false
 	var timing browserCallTiming
+	if op.manager != nil {
+		if op.live {
+			op.manager.recordBrowserUseStart(op)
+			defer op.manager.recordBrowserUseEnd(op)
+		} else {
+			op.manager.recordBrowserUseOperation(op)
+		}
+	}
 	defer func() {
 		slog.Info("browser.call.timing",
 			"tool", name,

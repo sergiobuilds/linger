@@ -98,6 +98,71 @@ func (m *Manager) clearComputerUseOperation(op *operation) {
 	m.computerUseMu.Unlock()
 }
 
+func (m *Manager) clearBrowserUseOperation(op *operation) {
+	if m == nil || op == nil {
+		return
+	}
+	m.computerUseMu.Lock()
+	delete(m.browserUseOps, op)
+	m.computerUseMu.Unlock()
+}
+
+// recordBrowserUseOperation retains a task Operation in browserUseOps across
+// inter-step LLM gaps until op.close() or StopAllComputerUse(), preventing
+// polling flicker and Global Brake blind spots between Playwright calls.
+func (m *Manager) recordBrowserUseOperation(op *operation) {
+	if m == nil || op == nil {
+		return
+	}
+	m.computerUseMu.Lock()
+	if m.browserUseOps == nil {
+		m.browserUseOps = map[*operation]int{}
+	}
+	if m.browserUseOps[op] < 1 {
+		m.browserUseOps[op] = 1
+	}
+	m.computerUseMu.Unlock()
+}
+
+func (m *Manager) recordBrowserUseStart(op *operation) {
+	if m == nil || op == nil {
+		return
+	}
+	m.computerUseMu.Lock()
+	if m.browserUseOps == nil {
+		m.browserUseOps = map[*operation]int{}
+	}
+	m.browserUseOps[op]++
+	m.computerUseMu.Unlock()
+}
+
+func (m *Manager) recordBrowserUseEnd(op *operation) {
+	if m == nil || op == nil {
+		return
+	}
+	m.computerUseMu.Lock()
+	if m.browserUseOps != nil {
+		if count := m.browserUseOps[op]; count <= 1 {
+			delete(m.browserUseOps, op)
+		} else {
+			m.browserUseOps[op] = count - 1
+		}
+	}
+	m.computerUseMu.Unlock()
+}
+
+// ActiveBrowserUseCount returns the number of active Operations currently
+// executing Browser-Use tool calls.
+func (m *Manager) ActiveBrowserUseCount() int {
+	if m == nil {
+		return 0
+	}
+	m.computerUseMu.Lock()
+	count := len(m.browserUseOps)
+	m.computerUseMu.Unlock()
+	return count
+}
+
 // ActiveComputerUseApps returns the deduplicated list of desktop applications
 // currently operated by active Computer Use Operations.
 func (m *Manager) ActiveComputerUseApps() []ComputerUseApp {
@@ -231,18 +296,27 @@ func (m *Manager) StopComputerUseApp(bundleID string, pid int) {
 }
 
 // StopAllComputerUse stops all active ScreenCaptureKit overlays and cancels all
-// active Computer Use Operations.
+// active desktop Computer Use and Browser-Use Operations.
 func (m *Manager) StopAllComputerUse() {
 	if m == nil {
 		return
 	}
 	m.takeover.revoke()
 	m.computerUseMu.Lock()
-	matchedOps := make([]*operation, 0, len(m.computerUseWindows))
+	seen := make(map[*operation]struct{}, len(m.computerUseWindows)+len(m.browserUseOps))
+	matchedOps := make([]*operation, 0, len(m.computerUseWindows)+len(m.browserUseOps))
 	for op := range m.computerUseWindows {
+		seen[op] = struct{}{}
 		matchedOps = append(matchedOps, op)
 	}
+	for op := range m.browserUseOps {
+		if _, exists := seen[op]; !exists {
+			seen[op] = struct{}{}
+			matchedOps = append(matchedOps, op)
+		}
+	}
 	clear(m.computerUseWindows)
+	clear(m.browserUseOps)
 	m.computerUseMu.Unlock()
 	if shared := m.sharedWindowShareIfStarted(); shared != nil {
 		shared.stopAll()

@@ -289,7 +289,9 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 	}
 	var inferencePriority string
 	if command.RuntimeType == "pi" && native.IsManagedLocalKitModel(model) {
-		if request.StreamDeltas || request.ExpectedSessionInstanceID != "" {
+		if d.ExternalForegroundLeaseStatus().Active {
+			inferencePriority = native.SkydivePriorityBackground
+		} else if request.StreamDeltas || request.ExpectedSessionInstanceID != "" {
 			inferencePriority = native.SkydivePriorityForeground
 		} else {
 			inferencePriority = native.SkydivePriorityBackground

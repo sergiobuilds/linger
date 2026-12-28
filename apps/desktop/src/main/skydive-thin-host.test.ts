@@ -27,6 +27,7 @@ vi.mock("electron", () => ({
 import { excludedFromDiagnostics } from "./diagnostics.js";
 import { EventBus, type ModuleContext } from "./modules.js";
 import { normalizeLoopbackV1Url } from "./skydive/fs-helpers.js";
+import { spawnSkydiveChild } from "./skydive/child-process.js";
 import { SkydiveHostIpcClient } from "./skydive/ipc-client.js";
 import {
   discoverLocalModelsInventory,
@@ -2918,6 +2919,74 @@ process.stdin.on("end", () => {
       expect(supervisor.getStatus().state).toBe("idle");
     } finally {
       await supervisor.stop("quit");
+    }
+  });
+
+  it("spawns standalone nodeExecPath without ELECTRON_RUN_AS_NODE and falls back to Electron with ELECTRON_RUN_AS_NODE=1", async () => {
+    const dir = makeTempDir("linger-skydive-nodeexec-");
+    const entryPath = path.join(dir, "cli.mjs");
+    writeFileSync(
+      entryPath,
+      `process.stdout.write(JSON.stringify({ execPath: process.execPath, envFlag: process.env.ELECTRON_RUN_AS_NODE ?? null }) + "\\n");\n`,
+      "utf8",
+    );
+    const paths = {
+      bundleDir: dir,
+      runtimeEntry: entryPath,
+      version: "0.3.6",
+    };
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+    const runCase = async (opts: {
+      nodeExecPath?: string;
+      electronExecPath?: string;
+    }): Promise<{ execPath: string; envFlag: string | null }> => {
+      let stdout = "";
+      await new Promise<void>((resolve) => {
+        const child = spawnSkydiveChild({
+          paths,
+          skipCompanionLaunch: true,
+          ...(opts.nodeExecPath ? { nodeExecPath: opts.nodeExecPath } : {}),
+          ...(opts.electronExecPath
+            ? { electronExecPath: opts.electronExecPath }
+            : {}),
+          log,
+          onExit: () => {},
+        });
+        child.stdout?.setEncoding("utf8");
+        child.stdout?.on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.once("close", () => resolve());
+      });
+      return JSON.parse(stdout.trim()) as {
+        execPath: string;
+        envFlag: string | null;
+      };
+    };
+
+    const prevEnv = process.env.ELECTRON_RUN_AS_NODE;
+    process.env.ELECTRON_RUN_AS_NODE = "1";
+    try {
+      // Standalone nodeExecPath strips ELECTRON_RUN_AS_NODE
+      const standalone = await runCase({ nodeExecPath: process.execPath });
+      expect(standalone.envFlag).toBeNull();
+
+      // Missing nodeExecPath falls back to Electron with ELECTRON_RUN_AS_NODE=1
+      const fallback = await runCase({
+        nodeExecPath: path.join(dir, "does-not-exist-node"),
+      });
+      expect(fallback.envFlag).toBe("1");
+
+      // Explicit electronExecPath takes precedence and sets ELECTRON_RUN_AS_NODE=1
+      const explicitElectron = await runCase({
+        nodeExecPath: process.execPath,
+        electronExecPath: process.execPath,
+      });
+      expect(explicitElectron.envFlag).toBe("1");
+    } finally {
+      if (prevEnv === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
+      else process.env.ELECTRON_RUN_AS_NODE = prevEnv;
     }
   });
 });

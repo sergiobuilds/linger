@@ -611,4 +611,55 @@ func TestDesktopStatusForegroundLeaseDeduplicatesVolatileRemainingMS(t *testing.
 	if desktopStatusEqual(a, c) {
 		t.Fatal("desktopStatusEqual missed renewed ExpiresAt")
 	}
+	d := a
+	d.ActiveBrowserOps = 1
+	if desktopStatusEqual(a, d) {
+		t.Fatal("desktopStatusEqual missed ActiveBrowserOps transition")
+	}
+}
+
+func TestDesktopChannelForegroundLeaseSyncAck(t *testing.T) {
+	manager, err := localtools.New(localtools.Options{StateDirectory: t.TempDir()})
+	if err != nil {
+		t.Fatalf("localtools.New: %v", err)
+	}
+	t.Cleanup(func() { _ = manager.Close() })
+
+	desktop := startFakeDesktop(t, time.Second)
+	desktop.channel.onForegroundLeaseWithResult = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
+		switch req.Action {
+		case "acquire", "renew":
+			return manager.AcquireExternalForegroundLease(req)
+		case "release":
+			return manager.ReleaseExternalForegroundLease(req.HolderID), nil
+		default:
+			manager.ReleaseAllExternalForegroundLeases()
+			return manager.ExternalForegroundLeaseStatus(), nil
+		}
+	}
+
+	desktop.send(t, `{"type":"desktop.foreground_lease","id":"lease-ack-1","action":"acquire","holder_id":"skydive:123:1","owner_kind":"skydive","mode":"drive","ttl_ms":15000,"defer_local_unified_memory":true}`)
+	select {
+	case line := <-desktop.lines:
+		if line["type"] != "desktop.foreground_lease_result" || line["id"] != "lease-ack-1" || line["ok"] != true {
+			t.Fatalf("sync lease ack = %+v", line)
+		}
+		lease, _ := line["foreground_lease"].(map[string]any)
+		if lease["holder_id"] != "skydive:123:1" || lease["active"] != true {
+			t.Fatalf("foreground_lease payload = %+v", lease)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for synchronous desktop.foreground_lease_result")
+	}
+
+	// Conflicting holder must immediately return ok=false with error.
+	desktop.send(t, `{"type":"desktop.foreground_lease","id":"lease-ack-2","action":"acquire","holder_id":"other:999:1","owner_kind":"skydive","mode":"drive","ttl_ms":15000}`)
+	select {
+	case line := <-desktop.lines:
+		if line["type"] != "desktop.foreground_lease_result" || line["id"] != "lease-ack-2" || line["ok"] != false {
+			t.Fatalf("conflict ack = %+v", line)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for conflict desktop.foreground_lease_result")
+	}
 }

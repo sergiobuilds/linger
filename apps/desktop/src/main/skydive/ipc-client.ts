@@ -18,6 +18,8 @@ interface HostIpcPendingRequest {
 }
 
 export interface HostIpcStatusFromChild {
+  readonly hostIpcProtocolVersion?: number;
+  readonly hostIpcFeatures?: readonly string[];
   readonly state?: string;
   readonly buddyState?: string;
   readonly enabled?: boolean;
@@ -32,6 +34,11 @@ export interface HostIpcStatusFromChild {
     readonly model: string;
   };
   readonly capabilities?: readonly string[];
+  readonly backgroundState?: {
+    readonly activeCount: number;
+    readonly summary?: string;
+    readonly awaitingApprovalCount?: number;
+  };
   readonly speechEnabled?: boolean;
   readonly speechReady?: boolean;
   readonly permissions?: SkydivePermissionsStatus;
@@ -246,17 +253,23 @@ export class SkydiveHostIpcClient {
     });
   }
 
-  callRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
+  callRpc(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number = RPC_TIMEOUT_MS,
+  ): Promise<unknown> {
     const sock = this.#socket;
     if (!this.#connected || !sock || sock.destroyed) {
       return Promise.reject(new Error("Skydive Host IPC is not connected"));
     }
     const id = `rpc-${++this.#rpcSeq}`;
+    const effectiveTimeoutMs =
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : RPC_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pendingRpc.delete(id);
         reject(new Error(`Skydive RPC timed out: ${method}`));
-      }, RPC_TIMEOUT_MS);
+      }, effectiveTimeoutMs);
       this.#pendingRpc.set(id, { resolve, reject, timer });
       sock.write(`${JSON.stringify({ id, method, params })}\n`);
     });

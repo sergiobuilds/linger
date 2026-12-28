@@ -23,6 +23,7 @@ export interface SkydiveIpcEventSink {
       readonly action: SkydivePermissionAction;
     },
   ) => void;
+  readonly onHybridEvent?: (event: string, data: unknown) => void;
 }
 
 export function routeSkydiveIpcEvent(
@@ -41,6 +42,14 @@ export function routeSkydiveIpcEvent(
     } else {
       sink.onRelaunchRequested();
     }
+    return;
+  }
+  if (
+    event === "event.global_brake" ||
+    event === "event.request_foreground_lease" ||
+    event === "event.delegate_background_task"
+  ) {
+    sink.onHybridEvent?.(event, data);
     return;
   }
   if (event === "event.permission_blocked" && data) {
