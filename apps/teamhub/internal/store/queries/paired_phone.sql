@@ -138,4 +138,5 @@ FROM room_events e
 JOIN messages m ON m.id = e.resource_id
 JOIN actors author ON author.id = m.author_actor_id
 JOIN rooms r ON r.id = e.room_id
-WHERE e.event_id = $1 AND e.event_type = 'message.created' AND r.deleted_at IS NULL;
+WHERE e.event_id = $1 AND e.event_type = 'message.created' AND r.deleted_at IS NULL
+  AND coalesce(r.channel_kind,'')<>'skydive';

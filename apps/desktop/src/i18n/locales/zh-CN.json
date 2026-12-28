@@ -494,7 +494,9 @@
     "backgroundApprove": "同意",
     "backgroundDeny": "拒绝",
     "backgroundUseBuiltinBrowser": "使用内置浏览器",
-    "backgroundSetupRequiredDetail": "该操作需要先在 Linger 设置中完成授权或配置。"
+    "backgroundSkipQuestion": "跳过问题",
+    "backgroundQuestionTitle": "后台任务需要确认",
+    "backgroundSetupRequiredDetail": "该操作需要先在 Linger 设置中完成授权或配置；拒绝后将通知后台任务继续或结束。"
   },
   "imessage": {
     "pairedGreeting": "已连接到 Linger，现在可以直接发消息和 Linger 对话了。",

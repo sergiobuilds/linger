@@ -1222,8 +1222,8 @@ Gateway and runs Agents. The daemon exits with the app.
   fallback brake shortcut (`Command+Shift+Escape` on macOS,
   `Control+Alt+Shift+Escape` on Windows/Linux) whenever background tasks run
   while Skydive is idle or legacy v1.
-- `src/main/hybrid-teamhub-bridge.ts`, `src/main/hybrid-teamhub-sse.ts`,
-  `src/main/hybrid-delegation-protocol.ts`,
+- `src/main/hybrid-teamhub-bridge.ts`, `src/main/hybrid-room-session.ts`,
+  `src/main/hybrid-teamhub-sse.ts`, `src/main/hybrid-delegation-protocol.ts`,
   `src/main/hybrid-decision-approval.ts`: `HybridTeamHubBridgeModule`
   (depends on `ComputerDaemon`, `Skydive`, and `HybridCuaCoordinator`). Bridges
   Skydive forward background delegation (`event.delegate_background_task` ->
@@ -1232,17 +1232,23 @@ Gateway and runs Agents. The daemon exits with the app.
   (`src/main/imessage-teamhub.ts`, extended with `getMessage`,
   `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`, `cancelRoomRun`,
   and `decide`).
-  Binds the cached Room to `(tenantId, actorId)` via live `me()` verification,
-  deduplicates concurrent in-flight `handoffId` retries against the real outcome
-  without falsely accepting terminal failed/completed handoffs, watches full-replay
-  room SSE events (`events(roomId, roomSeq)` cursor continuity, exact terminal
-  run↔handoff ownership via `listRoomRuntimePresentationRuns`, and completion
-  notes even for card-only runs) to push `session.inject_background_note`,
-  resolves hidden-room `decision_requested` cards directly via a serialized
-  native Desktop prompt + `POST /v0/decisions/:decisionId` (fail-safe to Deny,
-  fenced against Global Brake and stale sessions), and aborts in-flight posts +
-  serializes post-brake delegations behind live TeamHub run cancellation on
-  3-way Global Brake.
+  `HybridRoomSession` (`src/main/hybrid-room-session.ts`) owns `(tenantId,
+actorId)` room binding via live `me()` verification, single-flight idle cursor
+  refresh with 404 recovery, and serialized 3-way Global Brake run cancellation;
+  `HybridTeamHubSseWatcher` (`src/main/hybrid-teamhub-sse.ts`) watches
+  full-replay room SSE events (`events(roomId, roomSeq)`, exact terminal
+  run↔handoff ownership via `listRoomRuntimePresentationRuns`, ignoring
+  non-blocking `search_key` tip / `profile_setup_*` cards, settling non-waking
+  `room_creation` denials cleanly, and emitting completion notes even for
+  card-only runs) to push `session.inject_background_note`; and
+  `HybridDecisionPromptQueue` + `presentNativeDecisionDialog`
+  (`src/main/hybrid-decision-approval.ts`) surface structured action payload
+  summaries (`connector_write` recipients/subject/body/fields/input,
+  `runtime_permission` tool/command/URL/script/app, `agent_change` diffs,
+  `web_site_auth` URL, `room_creation` description, `question` radio options or
+  skip-submit, and non-dead-end setup declines) and submit `POST
+/v0/decisions/:decisionId` (resetting the session only on `401`, never on
+  `403 CARD_FORBIDDEN`).
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child

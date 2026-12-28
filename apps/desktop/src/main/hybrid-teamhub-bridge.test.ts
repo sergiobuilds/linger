@@ -2683,7 +2683,7 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
       expect(prompted[0]).toMatchObject({
         decisionId: "dec_perm_1",
         mode: "approve_deny",
-        detail: "bash: Check workspace status",
+        detail: "bash: Check workspace status\nCommand / Input: git status",
       });
 
       // 2) room_creation deny includes required non-empty comment, and
@@ -2811,6 +2811,336 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         teamhub.decideCalls.some((c) => c.decisionId === "dec_braked_4"),
       ).toBe(false);
       expect(prompted.some((p) => p.decisionId === "dec_foreign")).toBe(false);
+    } finally {
+      await bridge.stop("quit");
+      await coordinator.stop("quit");
+    }
+  });
+
+  it("ignores non-blocking search_key tips, settles room_creation denial, handles question cards, and preserves session on 403 CARD_FORBIDDEN", async () => {
+    const bus = new EventBus();
+    const daemon = new FakeDaemon();
+    const skydive = new FakeSkydive();
+    const teamhub = new FakeHybridTeamHub();
+    const coordinator = new HybridCuaCoordinatorModule({
+      backgroundSyncDebounceMs: 0,
+      daemon,
+      skydive,
+    });
+
+    const prompted: PendingDecisionPrompt[] = [];
+    const promptResponses: DecisionPromptChoice[] = [];
+    const bridge = new HybridTeamHubBridgeModule({
+      teamhub,
+      coordinator,
+      skydive,
+      sseReconnectBaseMs: 5,
+      promptDecision: async (prompt) => {
+        prompted.push(prompt);
+        return promptResponses.shift() ?? "deny";
+      },
+    });
+    const ctx = makeFakeContext(bus);
+    await coordinator.start(ctx);
+    await bridge.start(ctx);
+
+    try {
+      // 1) Non-blocking search_key setup_tip / quota_tip and profile_setup_apps
+      // must NOT block handoff, emit approval_needed, or open a prompt.
+      teamhub.latestSeq = 600;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_tip_src" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_tip_1",
+          handoffId: "handoff_tip_1",
+          goal: "Research topic",
+        }),
+      );
+      await vi.waitFor(() => expect(teamhub.eventsCalls).toHaveLength(1));
+
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 601,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_search_tip",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_search_tip",
+                version: 1,
+                kind: "search_key",
+                title: "Add a search API key for faster results",
+                decision_owner: { id: "human_1" },
+                search_key: {
+                  backend: "tavily",
+                  origin: "suggested",
+                  reason: "setup_tip",
+                },
+              },
+            },
+          },
+        }),
+      });
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 602,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_profile_tip",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_profile_tip",
+                version: 1,
+                kind: "profile_setup_apps",
+                title: "Connect your apps",
+                decision_owner: { id: "human_1" },
+                profile_setup: { apps: ["gmail"] },
+              },
+            },
+          },
+        }),
+      });
+
+      // Silent completion immediately succeeds (proving handoff stayed "running").
+      teamhub.runtimePresentationRunsByMessageId.set("msg_tip_src", [
+        {
+          run_id: "run_tip_1",
+          room_id: "room_skydive_1",
+          status: "completed",
+          replied: false,
+          event_ordinal: 1,
+          created_at: "2026-12-28T15:00:00Z",
+          updated_at: "2026-12-28T15:00:05Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 603,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_tip_1", status: "completed" } },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_tip_1" &&
+              c.params.kind === "completed",
+          ),
+        ).toBe(true);
+      });
+      expect(prompted).toHaveLength(0);
+      expect(
+        skydive.rpcCalls.some(
+          (c) =>
+            c.method === "session.inject_background_note" &&
+            c.params.kind === "approval_needed",
+        ),
+      ).toBe(false);
+
+      // 2) room_creation denial settles the handoff as "failed" (never stuck "running").
+      teamhub.postResult = { ok: true, value: { messageId: "msg_rc_src" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_rc_1",
+          handoffId: "handoff_rc_1",
+          goal: "Create collaboration room",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_rc_1" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+
+      promptResponses.push("deny");
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 604,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_rc_card",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_rc_1",
+                version: 1,
+                kind: "room_creation",
+                title: "Create Q4 Launch room?",
+                decision_owner: { id: "human_1" },
+                room_creation: {
+                  name: "Q4 Launch",
+                  description: "Coordinate launch checklist",
+                  member_ids: ["a1", "h1"],
+                  origin_room_id: "room_skydive_1",
+                  initial_message_segments: [],
+                },
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => expect(teamhub.decideCalls).toHaveLength(1));
+
+      teamhub.messagesById.set("msg_rc_card", {
+        id: "msg_rc_card",
+        card: {
+          intent: "decision_requested",
+          status: "denied",
+          kind: "room_creation",
+          title: "Create Q4 Launch room?",
+        },
+      } as TeamHubMessage);
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 605,
+          event_type: "card.changed",
+          payload: { message_id: "msg_rc_card" },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_rc_1" &&
+              c.params.kind === "failed",
+          ),
+        ).toBe(true);
+      });
+      // Confirm handoff_rc_1 settled as failed (not stuck running).
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_rc_check",
+          handoffId: "handoff_rc_1",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find((c) => c.params.requestId === "req_rc_check")
+            ?.params,
+        ).toMatchObject({
+          ok: false,
+          accepted: false,
+          rejectionCode: "HANDOFF_ALREADY_FAILED",
+        });
+      });
+
+      // 3) question card submits chosen radio option, and 403 CARD_FORBIDDEN
+      // on decide() does NOT tear down SSE or wipe tracked handoffs.
+      teamhub.postResult = { ok: true, value: { messageId: "msg_q_src" } };
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_q_1",
+          handoffId: "handoff_q_1",
+          goal: "Book team dinner",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "host.resolve_delegation" &&
+              c.params.requestId === "req_q_1" &&
+              c.params.accepted === true,
+          ),
+        ).toBe(true);
+      });
+
+      teamhub.decideResult = {
+        ok: false,
+        status: 403,
+        code: "CARD_FORBIDDEN",
+      };
+      promptResponses.push({ type: "question_option", optionId: "opt_hotpot" });
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 606,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_q_card",
+              card: {
+                intent: "decision_requested",
+                status: "pending",
+                decision_id: "dec_q_1",
+                version: 1,
+                kind: "question",
+                title: "Dinner choice",
+                decision_owner: { id: "human_1" },
+                question: {
+                  questions: [
+                    {
+                      id: "q_food",
+                      prompt: "Which restaurant?",
+                      input: "radio",
+                      options: [
+                        { id: "opt_hotpot", label: "Hotpot" },
+                        { id: "opt_sushi", label: "Sushi" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => expect(teamhub.decideCalls).toHaveLength(2));
+      expect(teamhub.decideCalls[1]).toEqual({
+        decisionId: "dec_q_1",
+        body: {
+          expected_version: 1,
+          decision: "submit",
+          answers: { q_food: "opt_hotpot" },
+        },
+      });
+      // SSE remained running and handoff_q_1 stayed tracked after 403!
+      expect(teamhub.sseRunning).toBe(true);
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_q_still_active",
+          handoffId: "handoff_q_1",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find(
+            (c) => c.params.requestId === "req_q_still_active",
+          )?.params,
+        ).toMatchObject({ ok: true, accepted: true, handoffId: "handoff_q_1" });
+      });
     } finally {
       await bridge.stop("quit");
       await coordinator.stop("quit");

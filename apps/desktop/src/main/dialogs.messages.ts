@@ -58,6 +58,8 @@ export const dialogMessages = defineMessages("dialogs", {
   backgroundApprove: "Approve",
   backgroundDeny: "Deny",
   backgroundUseBuiltinBrowser: "Use Built-in Browser",
+  backgroundSkipQuestion: "Skip Question",
+  backgroundQuestionTitle: "Background task question",
   backgroundSetupRequiredDetail:
-    "This action requires completing setup in Linger Settings first.",
+    "This action requires completing setup in Linger Settings first. Declining unblocks the background task.",
 });

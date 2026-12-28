@@ -1,3 +1,4 @@
+import { isNonBlockingDecisionCard } from "./hybrid-decision-approval.js";
 import {
   extractHandoffIdTag,
   summarizeAgentMessage,
@@ -434,6 +435,9 @@ export class HybridTeamHubSseWatcher {
       message.card?.intent === "decision_requested" &&
       message.card.status === "pending"
     ) {
+      if (isNonBlockingDecisionCard(message.card)) {
+        return;
+      }
       await this.#handlePendingDecisionCard(message);
       return;
     }
@@ -545,13 +549,18 @@ export class HybridTeamHubSseWatcher {
     ) {
       return;
     }
+    const resolvedCard =
+      fetched.ok && fetched.value.card?.intent === "decision_requested"
+        ? fetched.value.card
+        : undefined;
     const resolved =
-      (fetched.ok &&
-        fetched.value.card?.intent === "decision_requested" &&
-        fetched.value.card.status !== "pending") ||
+      (resolvedCard !== undefined && resolvedCard.status !== "pending") ||
       (!fetched.ok && fetched.status === 404);
     if (resolved) {
       this.#host.pendingDecisionMessageIds.delete(messageId);
+      const isNonWakingDenial =
+        resolvedCard?.kind === "room_creation" &&
+        resolvedCard.status === "denied";
       const ownerHandoffId = this.#decisionCardHandoffs.get(messageId);
       if (ownerHandoffId) {
         let ownerHasOtherPendingCard = false;
@@ -564,6 +573,19 @@ export class HybridTeamHubSseWatcher {
         if (!ownerHasOtherPendingCard) {
           const owner = this.#host.trackedHandoffs.get(ownerHandoffId);
           if (owner?.status === "awaiting_approval") {
+            if (isNonWakingDenial && this.#host.activeRunIds.size === 0) {
+              // TeamHub never wakes an Agent on room_creation denial; settle
+              // the handoff cleanly instead of stranding it in "running".
+              owner.status = "failed";
+              this.#host.onStateChanged(true);
+              await this.#host.injectNote({
+                handoffId: owner.handoffId,
+                kind: "failed",
+                summary: "Background room creation was declined.",
+                speak: false,
+              });
+              return;
+            }
             owner.status = "running";
           }
         }

@@ -60,6 +60,7 @@ import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
 import { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
+import { presentNativeDecisionDialog } from "./hybrid-decision-approval.js";
 import { HybridTeamHubBridgeModule } from "./hybrid-teamhub-bridge.js";
 import { IMessageModule } from "./imessage.js";
 import { IMessageChannel } from "./imessage-channel.js";
@@ -799,56 +800,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       cookie: webSessionCookie,
       fetch: outboundFetch,
     }),
-    promptDecision: async (prompt) => {
-      const t = language.t;
-      if (prompt.mode === "approve_deny") {
-        const { response } = await dialog.showMessageBox({
-          type: "question",
-          noLink: true,
-          message: t(dialogMessages.backgroundApprovalTitle),
-          detail: prompt.detail
-            ? `${prompt.title}\n\n${prompt.detail}`
-            : prompt.title,
-          buttons: [
-            t(dialogMessages.backgroundDeny),
-            t(dialogMessages.backgroundApprove),
-          ],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        return response === 1 ? "approve" : "deny";
-      }
-      if (prompt.mode === "skip_deny") {
-        const { response } = await dialog.showMessageBox({
-          type: "question",
-          noLink: true,
-          message: t(dialogMessages.backgroundApprovalTitle),
-          detail: prompt.detail
-            ? `${prompt.title}\n\n${prompt.detail}`
-            : prompt.title,
-          buttons: [
-            t(dialogMessages.backgroundDeny),
-            t(dialogMessages.backgroundUseBuiltinBrowser),
-          ],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        return response === 1 ? "use_builtin" : "deny";
-      }
-      if (prompt.mode === "deny_only") {
-        const { response } = await dialog.showMessageBox({
-          type: "info",
-          noLink: true,
-          message: prompt.title,
-          detail: t(dialogMessages.backgroundSetupRequiredDetail),
-          buttons: [t(dialogMessages.cancel), t(dialogMessages.backgroundDeny)],
-          defaultId: 0,
-          cancelId: 0,
-        });
-        return response === 1 ? "deny" : "dismiss";
-      }
-      return "dismiss";
-    },
+    promptDecision: (prompt) =>
+      presentNativeDecisionDialog(prompt, language.t, (options) =>
+        dialog.showMessageBox(options),
+      ),
   });
 
   const releaseOrchestrator = new ReleaseOrchestratorModule({

@@ -140,7 +140,8 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   package tests: `collaboration` (Human Rooms, Messages, and built-in Another Me
   Channel Rooms including `"imessage"` and hidden internal `"skydive"` ->
   `"Skydive Background"`, which is excluded from user-facing room lists,
-  message search, voice room pickers, and tenant room activity indicators),
+  message search, voice room pickers, tenant room activity indicators, and
+  paired-phone mobile push notifications),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
   credentials via `secretbox`, server plugin manifests from the channels
