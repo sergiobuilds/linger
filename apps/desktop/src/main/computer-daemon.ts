@@ -141,6 +141,23 @@ export interface ComputerUseApp {
   readonly windowIds: readonly number[];
 }
 
+export interface ExternalForegroundLeaseStatus {
+  readonly active: boolean;
+  readonly holderId: string;
+  readonly ownerKind: string;
+  readonly mode: string;
+  readonly deferLocalUnifiedMemory: boolean;
+  readonly expiresAt?: string;
+}
+
+export interface ForegroundLeaseAcquireOptions {
+  readonly holderId: string;
+  readonly ownerKind?: string;
+  readonly mode?: "drive";
+  readonly ttlMs?: number;
+  readonly deferLocalUnifiedMemory?: boolean;
+}
+
 export interface ApplyUnifiedLocalmodelsRequest {
   readonly appManifestRaw: string;
   readonly appManifestSignature: string;
@@ -209,6 +226,54 @@ function sameComputerUseApps(
     }
   }
   return true;
+}
+
+function parseForegroundLease(
+  raw: unknown,
+): ExternalForegroundLeaseStatus | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const record = raw as Record<string, unknown>;
+  if (record.active !== true) return undefined;
+  const holderId =
+    typeof record.holder_id === "string" ? record.holder_id.trim() : "";
+  if (!holderId) return undefined;
+  const ownerKind =
+    typeof record.owner_kind === "string" && record.owner_kind.trim()
+      ? record.owner_kind.trim()
+      : "skydive";
+  const mode =
+    typeof record.mode === "string" && record.mode.trim()
+      ? record.mode.trim()
+      : "drive";
+  const deferLocalUnifiedMemory = record.defer_local_unified_memory === true;
+  const expiresAt =
+    typeof record.expires_at === "string" && record.expires_at.trim()
+      ? record.expires_at.trim()
+      : undefined;
+  return {
+    active: true,
+    holderId,
+    ownerKind,
+    mode,
+    deferLocalUnifiedMemory,
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+}
+
+function sameForegroundLease(
+  left: ExternalForegroundLeaseStatus | undefined,
+  right: ExternalForegroundLeaseStatus | undefined,
+): boolean {
+  if (!left && !right) return true;
+  if (!left || !right) return false;
+  return (
+    left.active === right.active &&
+    left.holderId === right.holderId &&
+    left.ownerKind === right.ownerKind &&
+    left.mode === right.mode &&
+    left.deferLocalUnifiedMemory === right.deferLocalUnifiedMemory &&
+    left.expiresAt === right.expiresAt
+  );
 }
 
 interface PermissionRequest {
@@ -352,6 +417,7 @@ export class ComputerDaemonModule implements Module {
   #running = 0;
   #modelInvokes = 0;
   #computerUseApps: readonly ComputerUseApp[] = [];
+  #foregroundLease: ExternalForegroundLeaseStatus | undefined;
   #failures = 0;
   #startedAt = 0;
   #retry: NodeJS.Timeout | undefined;
@@ -421,6 +487,54 @@ export class ComputerDaemonModule implements Module {
     const child = this.#child;
     if (!child) return;
     this.#send(child, { type: "computer_use.stop_all" });
+  }
+
+  // Current external foreground physical desktop lease reported by the daemon.
+  foregroundLease(): ExternalForegroundLeaseStatus | undefined {
+    return this.#foregroundLease;
+  }
+
+  // Acquire or renew an external foreground physical desktop lease (drive mode
+  // only) so physical CUA inputs yield cleanly while headless/background AX
+  // tasks continue concurrently.
+  acquireForegroundLease(options: ForegroundLeaseAcquireOptions): void {
+    const child = this.#child;
+    const holderId = options.holderId.trim();
+    if (!child || !holderId) return;
+    this.#send(child, {
+      type: "desktop.foreground_lease",
+      action: "acquire",
+      holder_id: holderId,
+      owner_kind: options.ownerKind?.trim() || "skydive",
+      mode: options.mode ?? "drive",
+      ...(options.ttlMs !== undefined && Number.isFinite(options.ttlMs)
+        ? { ttl_ms: Math.max(0, Math.trunc(options.ttlMs)) }
+        : {}),
+      defer_local_unified_memory: options.deferLocalUnifiedMemory === true,
+    });
+  }
+
+  // Release the external foreground lease held by holderId, or all holders when
+  // holderId is omitted (undefined). Explicit empty/whitespace holderIds are a
+  // strict no-op so uninitialized caller teardowns never revoke another
+  // holder's active lease.
+  releaseForegroundLease(holderId?: string): void {
+    const child = this.#child;
+    if (!child) return;
+    if (holderId !== undefined) {
+      const trimmed = holderId.trim();
+      if (!trimmed) return;
+      this.#send(child, {
+        type: "desktop.foreground_lease",
+        action: "release",
+        holder_id: trimmed,
+      });
+      return;
+    }
+    this.#send(child, {
+      type: "desktop.foreground_lease",
+      action: "release_all",
+    });
   }
 
   // Waits boundedly for the daemon to reach "ready" (e.g. immediately after
@@ -984,6 +1098,7 @@ export class ComputerDaemonModule implements Module {
         active_operations?: unknown;
         active_model_invokes?: unknown;
         computer_use_apps?: unknown;
+        foreground_lease?: unknown;
       };
       try {
         status = JSON.parse(line) as typeof status;
@@ -1054,6 +1169,7 @@ export class ComputerDaemonModule implements Module {
       if (typeof status.active_model_invokes === "number")
         this.#setModelInvokes(status.active_model_invokes);
       this.#setComputerUseApps(parseComputerUseApps(status.computer_use_apps));
+      this.#setForegroundLease(parseForegroundLease(status.foreground_lease));
     });
     child.onExit((code, reason) => {
       if (this.#child !== child) return;
@@ -1066,6 +1182,7 @@ export class ComputerDaemonModule implements Module {
       this.#setRunning(0);
       this.#setModelInvokes(0);
       this.#setComputerUseApps([]);
+      this.#setForegroundLease(undefined);
       this.#setConnection("disconnected");
       if (this.#stopping) return;
       if (Date.now() - this.#startedAt >= HEALTHY_AFTER_MS) this.#failures = 0;
@@ -1154,6 +1271,7 @@ export class ComputerDaemonModule implements Module {
     this.#setRunning(0);
     this.#setModelInvokes(0);
     this.#setComputerUseApps([]);
+    this.#setForegroundLease(undefined);
     this.#setConnection("disconnected");
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
@@ -1229,6 +1347,12 @@ export class ComputerDaemonModule implements Module {
     if (sameComputerUseApps(this.#computerUseApps, apps)) return;
     this.#computerUseApps = apps;
     this.#ctx?.bus.emit("computer_use.changed", apps);
+  }
+
+  #setForegroundLease(lease: ExternalForegroundLeaseStatus | undefined): void {
+    if (sameForegroundLease(this.#foregroundLease, lease)) return;
+    this.#foregroundLease = lease;
+    this.#ctx?.bus.emit("foreground_lease.changed", lease);
   }
 
   #setConnection(connection: string): void {

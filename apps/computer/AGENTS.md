@@ -97,6 +97,22 @@
     jobs and shut down engines and voice, then closes the supervised child.
     Only installations without `localmodels.model_lifecycle` use legacy
     Daemon recovery and shutdown. A failed operation cannot switch paths.
+  - External foreground physical desktop leases (`externalForegroundLease`,
+    configured via `ExternalForegroundLeaseRequest` / `ExternalForegroundLeaseSnapshot`,
+    drive mode only, 15s default / 60s max TTL) are coordinated over owner-only
+    `control.Server` (`GET/POST /desktop/foreground-lease`, `POST /desktop/stop-all`)
+    and FIFO Desktop stdio (`desktop.foreground_lease`, auto-released on stdin
+    EOF). While a lease is active, focused physical CUA inputs fail closed
+    (`COMPUTER_FOREGROUND_LEASE_HELD`, `errNotSent`, clamped `retry_after_ms`,
+    and structured `escalation_hint` preserved across `toolServer` and QuickJS
+    `fatalAutoContextCodes`) while headless browsers and eligible non-focus
+    macOS background AX clicks, scrolls, and `AXValue` `type_text` calls
+    continue concurrently (falling back to `holdFocusedInput` only if AX typing
+    becomes ineligible). On macOS (`darwin`), `PrefixWarmupRunner` and
+    non-streaming background `model_invoke` calls targeting a managed local
+    loopback Kit defer lock-free up to 8s (exiting immediately on `ctx.Done()`)
+    when `defer_local_unified_memory` is set; remote Kits, BYOK, and
+    non-`darwin` hosts never defer.
   - Headless `linger-computer daemon stop` and self-updates default to
     `stop_localmodels: false` (keeping loaded models warm); pass `--stop-models`
     to unload them. Desktop `before-quit` explicitly stops local models before
@@ -574,6 +590,19 @@
 - A failed resident Pi model call logs only allowlisted assistant stop reasons,
   token counts and reuse state alongside sanitized failure diagnostics. Never
   log the prompt, reply, raw provider errors or arbitrary stop reason strings.
+- Managed local and remote Kit Pi requests (`localmodels-lib-*`, `openai-completions`)
+  accept an opt-in `X-Skydive-Priority` HTTP header (`foreground` or `background`)
+  forwarded via `LINGER_PI_SKYDIVE_PRIORITY` (consumed once on extension load)
+  without mutating JSON request bodies: interactive managed-Kit Runs (`run.start`
+  and `provider.prepare` via `applyPiBinding`), streaming (`stream_deltas`), and
+  pinned-session (`expected_session_instance_id`) `model_invoke` calls send
+  `foreground`, prefix warm-ups (`WarmupPiPrefixWithResult`) and non-streaming
+  stateless or background `session_key` `model_invoke` calls (such as
+  `memory-agent`) send `background`, `pi-mcp.mjs` demotes non-foreground
+  `CacheWarmer` and idle compaction requests within `foreground` Runs to
+  `background`, and both `pi-mcp.mjs` and `pi_structured_output.mjs` strip
+  stray `X-Skydive-Priority` headers and leave BYOK (`localmodels-byok*`) and
+  cloud endpoints untouched.
 - For legacy callers that omit `model`, a Pi background model call runs on
   whatever model Pi's profile selects by default (refused when no library model
   is loaded), and a Codex call runs the model its `config.toml` selects or the
