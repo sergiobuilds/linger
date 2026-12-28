@@ -2,7 +2,6 @@
 // loops (staged alongside extensions/pi-mcp.mjs).
 
 import {
-  THINKING_BUDGET_FIELD_PATTERN,
   estimateContentCharsAndImages,
   extractUiExecObservationMeta,
   isPlainRecord,
@@ -56,7 +55,7 @@ export function registerThinkingBudgetGears(pi, opts = {}, deps = {}) {
   const budget = opts.budget ?? deps.budget;
   if (
     typeof budget?.field !== "string" ||
-    !THINKING_BUDGET_FIELD_PATTERN.test(budget.field) ||
+    !/^[a-z][a-z0-9_]{0,40}_budget(_tokens)?$/.test(budget.field) ||
     typeof budget.model !== "string" ||
     typeof deps.bindManagedOption !== "function"
   )

@@ -783,51 +783,43 @@
 - Managed local Pi models (`isLocalManagedModel`, excluding cloud,
   `localmodels-byok`, and self-hosted `localmodels-byok-*` endpoints) use a
   hardened compaction path split across
-  `tools/pi-local-compaction.mjs` (policy, payload overrides, Group B
-  preparation selection, shared text/Markdown helpers, and Group D emergency
-  fallback) and `tools/pi-local-prefix-compaction.mjs` (Group C hot-KV prefix
-  tracking, eligibility, instruction building, and 6-section validation), wired
-  into `registerCompactionGuard`. Prefer intact inputs, then soft clipping.
-  Single-turn splits already use one pass. For two-part splits, consolidate
-  when possible and prefer an admitted original split on a size or output-cap
-  retry. Rebuild local retries from the original input. After level-1 clipping,
-  scale the retry budget to the first request's estimated size. Level 1 keeps
-  clipped user messages in order and trims older tool and assistant messages.
-  A merged pass must fit both its prior history and at least one active-turn
-  message, even for turns without a user. Otherwise clip the original split
-  with separate budgets. If user text alone exceeds a separate budget, keep
-  the opening request and the most recent requests that fit.
-  Non-split inputs use level 1 after Tier-2 admission fails and keep the
-  Tier-1 emergency path above the context window.
-  Thinking is disabled via the model's explicit `thinkingLevelMap.off` string (or
-  `qwen-chat-template`/`qwen` controls) and stepped down to the lowest non-null
-  level when `thinkingLevelMap.off === null`, payload overrides strip
-  `reasoning_budget` and any matching Kit-declared `LINGER_PI_UI_BUDGET`
-  (`uiBudget.field`), and output is capped at
-  `max_tokens <= 2048`. For hot `threshold` compactions within the 180 s KV TTL
-  with sufficient context headroom, no post-assistant `context_edit`, and a
-  clean `assistant`/`toolResult` tail, it first attempts prefix-preserving
-  in-context compaction (reusing the live system prompt without duplicating
-  projected `role: "system"` messages, preserving the foreground `tools[]`
-  payload, and validating that all 6 requested handoff sections are present
-  with nonempty content and at least one section contains substantive content
-  beyond the `"None"` placeholder) before falling back to guarded summarization.
-  Both `threshold` and `overflow` require substantive text from each summary
-  pass before Pi joins the parts or appends file metadata. An empty or
-  placeholder-only response cancels compaction without a checkpoint or
-  automatic continuation. This includes quoted `"None"`, empty GFM task
-  boxes such as `- [x] (none)` / `- [ ] (none)`, and fenced placeholders.
-  Deterministic zero-LLM emergency compaction triggers only on an explicit
-  allowlist of context/output-limit failures (`unexecutable` `admission` on any
-  reason, `unexecutable` `too_long` on `overflow`, or `overflow` with
-  `length_exhausted`), so proactive `threshold` `too_long` (HTTP 413), transient
-  server outages, auth/missing-model errors, and unclassified stream/provider
-  errors cancel cleanly without aborting or writing a lossy checkpoint,
-  preserving intact conversation history (and a `post_run` local `threshold`
-  cancellation for `too_long`, `length_exhausted`, or an empty/placeholder
-  summary skips one immediately following pre-run `threshold` check on the same
-  unchanged branch tip and model). Cloud and BYOK models remain on the standard
-  path.
+  `tools/pi-local-compaction.mjs` (policy, Group C payload overrides, Group B
+  preparation selection, and language-agnostic Markdown/text helpers) and
+  `tools/pi-local-prefix-compaction.mjs` (Group C hot-KV prefix tracking,
+  eligibility, instruction building, and structural validation), wired into
+  `registerCompactionGuard`. Prefer intact inputs, then soft clipping, then
+  level-1 clipping for any unexecutable split or non-split input (including
+  Tier-1 oversized histories). Single-turn splits already use one pass. For
+  two-part splits, consolidate when possible and prefer an admitted original
+  split on a size or output-cap retry. Rebuild local retries from the original
+  input; when level-1 clipping ran up front (`alreadyClipped`), scale the retry
+  budget to the first request's estimated size. Level 1 keeps clipped user
+  messages in order and trims older tool and assistant messages. A merged pass
+  must fit both its prior history and at least one active-turn message, even
+  for turns without a user; otherwise clip the original split with separate
+  budgets. If user text alone exceeds a separate budget, keep the opening
+  request and the most recent requests that fit.
+  Thinking follows Pi's native model controls: disabled (`"off"`) unless
+  `thinkingLevelMap.off === null`, in which case it steps down to the lowest
+  non-null level. For hot `threshold` compactions within the 180 s KV TTL with
+  sufficient context headroom, no post-assistant `context_edit`, and a clean
+  `assistant`/`toolResult` tail, Group C first attempts prefix-preserving
+  in-context compaction capped at `max_tokens <= 2048` (reusing the live system
+  prompt without duplicating projected `role: "system"` messages, preserving
+  the foreground `tools[]` payload, and requiring at least 4 nonempty headed
+  Markdown sections with distinct normalized content across any language)
+  before falling back to Group B guarded summarization, which uses the model's
+  own `maxTokens` ceiling. Both `threshold` and `overflow` require substantive
+  language-agnostic text from each summary pass before Pi joins the parts or
+  appends file metadata; empty, heading-only, single-token placeholder, or
+  repeated identical placeholder responses cancel compaction without writing a
+  checkpoint. Local compaction writes no emergency checkpoint: failures cancel
+  cleanly through the phase-aware path to preserve intact history, while
+  proactive `threshold` cancellations for `too_long`, `length_exhausted`, or
+  empty/placeholder summaries suppress repeated mid-run/post-run threshold
+  retries until history shrinks or the turn/session resets (and skip one
+  immediately following pre-run `threshold` check on the same unchanged branch
+  tip and model). Cloud and BYOK models remain on the standard path.
 - The bundled sculpted purple `cua-driver` cursor theme lives at
   `apps/computer/assets/cursor-themes/com.heylinger.cursor.purple.cua-theme`
   and is deterministically regenerated via

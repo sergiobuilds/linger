@@ -1,26 +1,27 @@
-// Local Pi compaction hardening helpers: managed local-model detection,
-// split-turn consolidation, output/thinking payload overrides, Group B
-// preparation selection, shared Markdown/text/file-op helpers, and
-// context-blocked Group D emergency fallback (staged alongside
+// Local Pi compaction helpers: managed local-model detection, split-turn
+// consolidation, Group C payload overrides, Group B preparation selection, and
+// language-agnostic Markdown/text/file-op helpers (staged alongside
 // extensions/pi-mcp.mjs).
 
 import {
-  THINKING_BUDGET_FIELD_PATTERN,
   isLocalManagedModel,
   isPlainRecord,
-  nonNegativeSafeInt,
   positiveInt,
-  safeSlicePrefix,
-  safeSliceSuffix,
   serializeCompactionFileOps,
 } from "./pi-ui-obs-meta.mjs";
 
 export const LOCAL_COMPACTION_MAX_TOKENS = 2048;
 export const MIN_LOCAL_COMPACTION_SUMMARY_CHARS = 40;
-export const PREFIX_COMPACTION_PLACEHOLDER = "None";
+export const MIN_SUBSTANTIVE_SECTION_UTF8_BYTES = 8;
 
-const PREFIX_COMPACTION_PLACEHOLDER_LOWER =
-  PREFIX_COMPACTION_PLACEHOLDER.toLowerCase();
+const ENCLOSING_TEXT_FENCE_LANGS = new Set([
+  "",
+  "md",
+  "markdown",
+  "text",
+  "txt",
+  "plaintext",
+]);
 
 const EXISTING_MAX_TOKENS_FIELDS = [
   "max_output_tokens",
@@ -36,13 +37,6 @@ const LOCAL_THINKING_LEVEL_ORDER = [
   "xhigh",
   "max",
 ];
-
-const EMERGENCY_MAX_PREVIOUS_SUMMARY_CHARS = 1600;
-const EMERGENCY_MAX_USER_MESSAGES = 4;
-const EMERGENCY_MAX_USER_ITEM_CHARS = 400;
-const EMERGENCY_MAX_ASSISTANT_MESSAGES = 2;
-const EMERGENCY_MAX_ASSISTANT_ITEM_CHARS = 400;
-const EMERGENCY_MAX_TOOL_NAMES = 24;
 
 /**
  * Reports whether `model` uses the managed local Pi compaction path. Cloud,
@@ -100,7 +94,8 @@ export function resolveLocalCompactionThinkingLevel(model) {
 }
 
 /**
- * Resolves the bounded output-token ceiling for local compaction requests.
+ * Resolves the bounded output-token ceiling for Group C prefix compaction
+ * requests.
  */
 export function resolveLocalCompactionMaxTokens(model) {
   const modelMax = positiveInt(model?.maxTokens);
@@ -110,22 +105,14 @@ export function resolveLocalCompactionMaxTokens(model) {
 }
 
 /**
- * Applies local compaction request overrides (removing reasoning_budget and any
- * matching Kit-declared thinking budget field, capping or restoring exact
- * output tokens, disabling thinking where explicitly supported, and optionally
- * preserving an exact OpenAI `tools[]` array for KV prefix reuse) without
- * mutating `payload`.
+ * Applies Group C local compaction request overrides (capping or restoring
+ * exact output tokens and optionally preserving an exact OpenAI `tools[]`
+ * array for KV prefix reuse) without mutating `payload`.
  */
 export function applyLocalCompactionPayloadOverrides(
   payload,
   model,
-  {
-    maxTokens,
-    disableThinking = false,
-    preserveTools,
-    restoreExactMaxTokens = false,
-    stripBudgetField,
-  } = {},
+  { maxTokens, preserveTools, restoreExactMaxTokens = false } = {},
 ) {
   if (!isPlainRecord(payload)) {
     return payload;
@@ -137,18 +124,6 @@ export function applyLocalCompactionPayloadOverrides(
     }
     return clone;
   };
-
-  if (Object.hasOwn(payload, "reasoning_budget")) {
-    delete ensureClone().reasoning_budget;
-  }
-  if (
-    typeof stripBudgetField === "string" &&
-    stripBudgetField !== "reasoning_budget" &&
-    THINKING_BUDGET_FIELD_PATTERN.test(stripBudgetField) &&
-    Object.hasOwn(payload, stripBudgetField)
-  ) {
-    delete ensureClone()[stripBudgetField];
-  }
 
   const effectiveMaxTokens = positiveInt(maxTokens);
   if (effectiveMaxTokens !== undefined) {
@@ -174,93 +149,11 @@ export function applyLocalCompactionPayloadOverrides(
     }
   }
 
-  if (
-    disableThinking &&
-    model?.reasoning === true &&
-    model?.thinkingLevelMap?.off !== null
-  ) {
-    const thinkingFormat = model?.compat?.thinkingFormat;
-    if (thinkingFormat === "qwen-chat-template") {
-      const existingKwargs = isPlainRecord(payload.chat_template_kwargs)
-        ? payload.chat_template_kwargs
-        : {};
-      if (existingKwargs.enable_thinking !== false) {
-        ensureClone().chat_template_kwargs = {
-          ...existingKwargs,
-          enable_thinking: false,
-        };
-      }
-    } else if (thinkingFormat === "qwen") {
-      if (payload.enable_thinking !== false) {
-        ensureClone().enable_thinking = false;
-      }
-    } else if (
-      (!model?.api || model.api === "openai-completions") &&
-      (!thinkingFormat || thinkingFormat === "openai") &&
-      model?.compat?.supportsReasoningEffort !== false &&
-      payload.reasoning_effort === undefined
-    ) {
-      const offValue =
-        typeof model?.thinkingLevelMap?.off === "string"
-          ? model.thinkingLevelMap.off.trim()
-          : "";
-      if (offValue !== "") {
-        ensureClone().reasoning_effort = offValue;
-      }
-    }
-  }
-
   if (Array.isArray(preserveTools) && preserveTools.length > 0) {
     ensureClone().tools = preserveTools;
   }
 
   return clone ?? payload;
-}
-
-/**
- * Strips leading Markdown blockquote, list, and GFM task-box markers from a
- * trimmed line.
- */
-export function stripMarkdownBodyMarkers(line) {
-  let text = line.trim();
-  for (;;) {
-    const next = text
-      .replace(/^>\s*/, "")
-      .replace(/^(?:[-*+]|\d+\.)(?:\s+(?:\[[ xX]\](?:\s+|$))?|$)/, "")
-      .trim();
-    if (next === text) {
-      return text;
-    }
-    text = next;
-  }
-}
-
-/**
- * Reports whether `text` matches only the compaction template's explicit
- * placeholder token after stripping optional Markdown emphasis, paired quotes,
- * and punctuation.
- */
-export function isTemplatePlaceholderBody(text) {
-  let normalized = text.trim();
-  for (;;) {
-    let next = normalized
-      .replace(/^[(*_`]+/, "")
-      .replace(/[)*_`]+$/, "")
-      .replace(/[.;]+$/, "")
-      .trim();
-    if (
-      next.length >= 2 &&
-      ((next.startsWith('"') && next.endsWith('"')) ||
-        (next.startsWith("'") && next.endsWith("'")))
-    ) {
-      next = next.slice(1, -1).trim();
-    }
-    if (next === normalized) {
-      break;
-    }
-    normalized = next;
-  }
-  return normalized.toLowerCase() === PREFIX_COMPACTION_PLACEHOLDER_LOWER;
 }
 
 function matchFenceOpen(line) {
@@ -301,7 +194,7 @@ function unwrapSingleEnclosingMarkdownFence(trimmed) {
     return trimmed;
   }
   const lang = open.infoString.split(/\s+/u)[0]?.toLowerCase() ?? "";
-  if (lang !== "" && lang !== "md" && lang !== "markdown") {
+  if (!ENCLOSING_TEXT_FENCE_LANGS.has(lang)) {
     return trimmed;
   }
   if (
@@ -317,88 +210,82 @@ function unwrapSingleEnclosingMarkdownFence(trimmed) {
   return lines.slice(1, -1).join("\n");
 }
 
+function normalizeSectionBucket(lines) {
+  return lines
+    .map((line) =>
+      line
+        .replace(/^(?:>\s*)+/u, "")
+        .replace(/^(?:[-*+]|\d+\.)(?:\s+|$)/u, "")
+        .replace(/\[[ xX]\]/gu, ""),
+    )
+    .join(" ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
 /**
- * Walks non-blank Markdown content lines while tracking CommonMark code fences
- * and skipping outside-fence horizontal rules. Stops early if `visitor` returns
- * `true`.
+ * Splits Markdown text into language-agnostic normalized section bodies while
+ * tracking CommonMark code fences so `#` comments inside code blocks never
+ * create headings.
  */
-export function forEachMarkdownContentLine(text, visitor) {
-  if (typeof text !== "string" || typeof visitor !== "function") {
-    return;
+export function extractNormalizedMarkdownSections(text) {
+  if (typeof text !== "string") {
+    return { headedBodies: [], allBodies: [] };
   }
   const trimmed = text.trim();
   if (trimmed.length === 0) {
-    return;
+    return { headedBodies: [], allBodies: [] };
   }
 
+  const body = unwrapSingleEnclosingMarkdownFence(trimmed);
+  const leadLines = [];
+  const headedBuckets = [];
+  let currentLines = leadLines;
   let fenceChar = "";
   let fenceLen = 0;
 
-  for (const rawLine of trimmed.split(/\r?\n/u)) {
+  for (const rawLine of body.split(/\r?\n/u)) {
     const line = rawLine.trim();
-
     if (fenceChar) {
       if (isFenceClose(line, fenceChar, fenceLen)) {
         fenceChar = "";
         fenceLen = 0;
-        continue;
-      }
-      if (line.length === 0) {
-        continue;
-      }
-      if (
-        visitor({
-          line,
-          inFence: true,
-          headingLevel: 0,
-          headingBody: "",
-        }) === true
-      ) {
-        return;
+      } else if (line.length > 0) {
+        currentLines.push(line);
       }
       continue;
     }
-
     const openedFence = matchFenceOpen(line);
     if (openedFence) {
       fenceChar = openedFence.fenceChar;
       fenceLen = openedFence.fenceLen;
       continue;
     }
-
     if (line.length === 0 || /^(?:[-*_]\s*){3,}$/.test(line)) {
       continue;
     }
-
-    const headingMatch = line.match(/^(#{1,6})(?:\s+(.*?))?\s*$/);
-    if (headingMatch) {
-      if (
-        visitor({
-          line,
-          inFence: false,
-          headingLevel: headingMatch[1].length,
-          headingBody: headingMatch[2] ?? "",
-        }) === true
-      ) {
-        return;
-      }
+    if (/^#{1,6}(?:\s|$)/.test(line)) {
+      currentLines = [];
+      headedBuckets.push(currentLines);
       continue;
     }
-
-    if (
-      visitor({
-        line,
-        inFence: false,
-        headingLevel: 0,
-        headingBody: "",
-      }) === true
-    ) {
-      return;
-    }
+    currentLines.push(line);
   }
+
+  const headedBodies = headedBuckets
+    .map(normalizeSectionBucket)
+    .filter(Boolean);
+  const leadBody = normalizeSectionBucket(leadLines);
+  const allBodies = leadBody ? [leadBody, ...headedBodies] : headedBodies;
+  return { headedBodies, allBodies };
 }
 
-function extractContentText(content, { joiner, trimBlocks }) {
+/**
+ * Extracts and trims plain text blocks from an assistant model response.
+ */
+export function extractAssistantText(response) {
+  const content = response?.content;
   if (typeof content === "string") {
     return content.trim();
   }
@@ -407,60 +294,30 @@ function extractContentText(content, { joiner, trimBlocks }) {
   }
   const parts = [];
   for (const block of content) {
-    if (block?.type !== "text" || typeof block.text !== "string") {
-      continue;
-    }
-    if (trimBlocks) {
-      const text = block.text.trim();
-      if (text) {
-        parts.push(text);
-      }
-    } else {
+    if (block?.type === "text" && typeof block.text === "string") {
       parts.push(block.text);
     }
   }
-  const joined = parts.join(joiner);
-  return trimBlocks ? joined : joined.trim();
+  return parts.join("").trim();
 }
 
 /**
- * Extracts and trims plain text blocks from an assistant model response.
- */
-export function extractAssistantText(response) {
-  return extractContentText(response?.content, {
-    joiner: "",
-    trimBlocks: false,
-  });
-}
-
-/**
- * Reports whether compaction summary text contains at least one substantive
- * non-heading, non-divider line beyond the template placeholder.
+ * Reports whether compaction summary text contains substantive non-heading
+ * content in any language rather than an empty shell, single-token placeholder
+ * stub, or repeated identical placeholder template.
  */
 export function hasSubstantiveCompactionText(text) {
-  if (typeof text !== "string") {
+  const { allBodies } = extractNormalizedMarkdownSections(text);
+  if (allBodies.length === 0) {
     return false;
   }
-  const trimmed = text.trim();
-  if (trimmed.length === 0) {
+  if (allBodies.length >= 2 && new Set(allBodies).size === 1) {
     return false;
   }
-  let found = false;
-  forEachMarkdownContentLine(
-    unwrapSingleEnclosingMarkdownFence(trimmed),
-    ({ line, inFence, headingLevel }) => {
-      if (!inFence && headingLevel > 0) {
-        return false;
-      }
-      const body = stripMarkdownBodyMarkers(line);
-      if (body.length > 0 && !isTemplatePlaceholderBody(body)) {
-        found = true;
-        return true;
-      }
-      return false;
-    },
+  return allBodies.some(
+    (body) =>
+      Buffer.byteLength(body, "utf8") >= MIN_SUBSTANTIVE_SECTION_UTF8_BYTES,
   );
-  return found;
 }
 
 /**
@@ -480,168 +337,6 @@ export function formatCompactionFileOperations(fileOps) {
   }
   const suffix = sections.length === 0 ? "" : `\n\n${sections.join("\n\n")}`;
   return { readFiles, modifiedFiles, suffix };
-}
-
-function capBoundedText(raw, maxChars, { fromEnd = false } = {}) {
-  if (typeof raw !== "string") {
-    return "";
-  }
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length <= maxChars) {
-    return trimmed;
-  }
-  if (maxChars <= 3) {
-    return safeSlicePrefix(trimmed, maxChars);
-  }
-  if (fromEnd) {
-    return `...${safeSliceSuffix(trimmed, maxChars - 3).trimStart()}`;
-  }
-  return `${safeSlicePrefix(trimmed, maxChars - 3).trimEnd()}...`;
-}
-
-function extractMessagePlainText(content) {
-  return extractContentText(content, { joiner: "\n", trimBlocks: true });
-}
-
-/**
- * Deterministic zero-LLM emergency compaction fallback for local models when
- * context-blocked compaction fails without abort.
- */
-export function buildEmergencyLocalCompaction(preparation) {
-  if (
-    !isPlainRecord(preparation) ||
-    typeof preparation.firstKeptEntryId !== "string" ||
-    !preparation.firstKeptEntryId
-  ) {
-    return undefined;
-  }
-  const toSummarize = Array.isArray(preparation.messagesToSummarize)
-    ? preparation.messagesToSummarize
-    : [];
-  const turnPrefix =
-    preparation.isSplitTurn && Array.isArray(preparation.turnPrefixMessages)
-      ? preparation.turnPrefixMessages
-      : [];
-  const allMessages = [...toSummarize, ...turnPrefix];
-
-  const userRequests = [];
-  const assistantNotes = [];
-  const toolNames = [];
-  const seenTools = new Set();
-  const recordToolName = (rawName) => {
-    if (typeof rawName !== "string") {
-      return;
-    }
-    const name = rawName.trim();
-    if (
-      !name ||
-      seenTools.has(name) ||
-      toolNames.length >= EMERGENCY_MAX_TOOL_NAMES
-    ) {
-      return;
-    }
-    seenTools.add(name);
-    toolNames.push(name);
-  };
-
-  for (const msg of allMessages) {
-    if (!isPlainRecord(msg)) {
-      continue;
-    }
-    if (msg.role === "user") {
-      const text = capBoundedText(
-        extractMessagePlainText(msg.content),
-        EMERGENCY_MAX_USER_ITEM_CHARS,
-      );
-      if (text) {
-        userRequests.push(text);
-      }
-    } else if (msg.role === "assistant") {
-      const text = capBoundedText(
-        extractMessagePlainText(msg.content),
-        EMERGENCY_MAX_ASSISTANT_ITEM_CHARS,
-      );
-      if (text) {
-        assistantNotes.push(text);
-      }
-      if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          if (block?.type === "toolCall") {
-            recordToolName(block.name);
-          }
-        }
-      }
-    } else if (msg.role === "toolResult") {
-      recordToolName(msg.toolName);
-    }
-  }
-
-  const previousSummary = capBoundedText(
-    preparation.previousSummary,
-    EMERGENCY_MAX_PREVIOUS_SUMMARY_CHARS,
-    { fromEnd: true },
-  );
-  const recentUsers = userRequests.slice(-EMERGENCY_MAX_USER_MESSAGES);
-  const recentAssistants = assistantNotes.slice(
-    -EMERGENCY_MAX_ASSISTANT_MESSAGES,
-  );
-
-  const sections = [
-    "## Emergency Local Context Summary",
-    "Automated deterministic fallback summary generated after local model compaction failed.",
-  ];
-  if (previousSummary) {
-    sections.push("", "### Prior Summary", previousSummary);
-  }
-  if (recentUsers.length > 0) {
-    sections.push(
-      "",
-      "### Recent User Requests",
-      ...recentUsers.map((item) => `- ${item}`),
-    );
-  }
-  if (recentAssistants.length > 0) {
-    sections.push(
-      "",
-      "### Recent Assistant Progress",
-      ...recentAssistants.map((item) => `- ${item}`),
-    );
-  }
-  if (toolNames.length > 0) {
-    sections.push("", "### Tools Invoked", toolNames.join(", "));
-  }
-
-  const { readFiles, modifiedFiles, suffix } = formatCompactionFileOperations(
-    preparation.fileOps,
-  );
-  return {
-    summary: `${sections.join("\n")}${suffix}`,
-    firstKeptEntryId: preparation.firstKeptEntryId,
-    tokensBefore: nonNegativeSafeInt(preparation.tokensBefore) ?? 0,
-    details: {
-      readFiles,
-      modifiedFiles,
-    },
-  };
-}
-
-/**
- * Reports whether a failed guarded compaction on a managed local model should
- * fall back to deterministic zero-LLM emergency compaction rather than
- * cancelling and preserving intact conversation history.
- */
-export function shouldUseEmergencyLocalCompaction(result, reason) {
-  if (!isPlainRecord(result)) {
-    return false;
-  }
-  if (result.status === "unexecutable") {
-    return !(reason === "threshold" && result.failureKind === "too_long");
-  }
-  return (
-    reason === "overflow" &&
-    result.status === "failed" &&
-    result.failureKind === "length_exhausted"
-  );
 }
 
 /**
@@ -692,7 +387,7 @@ export function resolveLocalGroupBPreparation(
     customInstructions,
   );
   if (consolidatedAdmission.executable && consolidatedAdmission.tier === 3) {
-    return effectivePreparation;
+    return { preparation: effectivePreparation, alreadyClipped: false };
   }
   const originalAdmission = !merged
     ? consolidatedAdmission
@@ -702,24 +397,23 @@ export function resolveLocalGroupBPreparation(
         customInstructions,
       );
   if (originalAdmission.executable && originalAdmission.tier === 3) {
-    return preparation;
+    return { preparation, alreadyClipped: false };
   }
   if (consolidatedAdmission.executable) {
-    return effectivePreparation;
+    return { preparation: effectivePreparation, alreadyClipped: false };
   }
   if (originalAdmission.executable) {
-    return preparation;
+    return { preparation, alreadyClipped: false };
   }
-  if (!preparation.isSplitTurn && consolidatedAdmission.tier !== 2) {
-    return preparation;
-  }
-  return (
-    clipLocalCompactionPreparation(
-      effectivePreparation,
-      merged ? preparation : undefined,
-      consolidatedAdmission.safeLimit,
-      customInstructions,
-      clipCompactionPreparation,
-    ) ?? preparation
+  const clipped = clipLocalCompactionPreparation(
+    effectivePreparation,
+    merged ? preparation : undefined,
+    consolidatedAdmission.safeLimit,
+    customInstructions,
+    clipCompactionPreparation,
   );
+  if (clipped) {
+    return { preparation: clipped, alreadyClipped: true };
+  }
+  return { preparation, alreadyClipped: false };
 }

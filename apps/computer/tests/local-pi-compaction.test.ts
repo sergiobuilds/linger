@@ -85,7 +85,6 @@ interface StreamContext {
 interface PiLocalCompactionExports {
   LOCAL_COMPACTION_MAX_TOKENS: number;
   MIN_LOCAL_COMPACTION_SUMMARY_CHARS: number;
-  PREFIX_COMPACTION_PLACEHOLDER: string;
   isLocalCompactionModel: (model: unknown) => boolean;
   consolidateLocalCompactionPreparation: (
     preparation: CompactionPreparation,
@@ -100,12 +99,14 @@ interface PiLocalCompactionExports {
     model: unknown,
     options?: {
       maxTokens?: number;
-      disableThinking?: boolean;
       preserveTools?: unknown[];
       restoreExactMaxTokens?: boolean;
-      stripBudgetField?: string;
     },
   ) => Record<string, unknown>;
+  extractNormalizedMarkdownSections: (text: unknown) => {
+    headedBodies: string[];
+    allBodies: string[];
+  };
   extractAssistantText: (response: unknown) => string;
   hasSubstantiveCompactionText: (text: unknown) => boolean;
   formatCompactionFileOperations: (fileOps: unknown) => {
@@ -113,13 +114,6 @@ interface PiLocalCompactionExports {
     modifiedFiles: string[];
     suffix: string;
   };
-  buildEmergencyLocalCompaction: (
-    preparation: CompactionPreparation,
-  ) => CompactionPayload | undefined;
-  shouldUseEmergencyLocalCompaction: (
-    result: unknown,
-    reason?: string,
-  ) => boolean;
   resolveLocalGroupBPreparation: (
     input: {
       preparation: CompactionPreparation;
@@ -135,7 +129,10 @@ interface PiLocalCompactionExports {
       ) => { executable: boolean; tier: number; safeLimit: number };
       clipCompactionPreparation: PiMcpCompactionExports["clipCompactionPreparation"];
     },
-  ) => CompactionPreparation;
+  ) => {
+    preparation: CompactionPreparation;
+    alreadyClipped: boolean;
+  };
 }
 
 interface PiLocalPrefixCompactionExports {
@@ -183,13 +180,13 @@ interface PiMcpCompactionExports {
       compactFn?: (...args: unknown[]) => Promise<unknown>;
       retryDelayMs?: number;
       nowFn?: () => number;
-      budget?: { field?: string; model?: string };
     },
   ) => boolean;
   runGuardedCompaction: (options: {
     preparation: CompactionPreparation;
     fallbackPreparation?: CompactionPreparation;
     localRetryInput?: CompactionPreparation;
+    alreadyClipped?: boolean;
     contextWindow: number;
     modelMaxTokens?: number;
     customInstructions?: string;
@@ -284,6 +281,7 @@ function writeSseCompletion(
   options: {
     id: string;
     content: string;
+    reasoningContent?: string;
     model?: string;
     finishReason?: string;
     usage?: {
@@ -296,6 +294,26 @@ function writeSseCompletion(
 ): void {
   const model = options.model ?? "qwen4-24k";
   res.writeHead(200, { "Content-Type": "text/event-stream" });
+  if (options.reasoningContent) {
+    res.write(
+      `data: ${JSON.stringify({
+        id: options.id,
+        object: "chat.completion.chunk",
+        created: 1700000000,
+        model,
+        choices: [
+          {
+            index: 0,
+            delta: {
+              role: "assistant",
+              reasoning_content: options.reasoningContent,
+            },
+            finish_reason: null,
+          },
+        ],
+      })}\n\n`,
+    );
+  }
   res.write(
     `data: ${JSON.stringify({
       id: options.id,
@@ -343,6 +361,7 @@ async function withLocalWireModel(
     wireModel: Record<string, unknown>;
     tmpRoot: string;
   }) => Promise<void>,
+  modelOverrides: Record<string, unknown> = {},
 ): Promise<void> {
   const { ModelRegistry, ModelRuntime } = await loadPiBundle();
   const server: Server = createServer((req, res) => {
@@ -371,14 +390,16 @@ async function withLocalWireModel(
       allowModelNetwork: false,
     });
     const modelRegistry = new ModelRegistry(runtime);
+    const modelId =
+      typeof modelOverrides.id === "string" ? modelOverrides.id : "qwen4-24k";
     modelRegistry.registerProvider("localmodels-lib-qwen4", {
       baseUrl: `http://127.0.0.1:${addr.port}/v1`,
       apiKey: "local-fixture-key",
       api: "openai-completions",
       models: [
         {
-          id: "qwen4-24k",
-          name: "qwen4-24k",
+          id: modelId,
+          name: modelId,
           contextWindow: 24576,
           maxTokens: 8192,
           reasoning: true,
@@ -386,10 +407,11 @@ async function withLocalWireModel(
           thinkingLevelMap: { off: "none" },
           input: ["text"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          ...modelOverrides,
         },
       ],
     });
-    const wireModel = modelRegistry.find("localmodels-lib-qwen4", "qwen4-24k");
+    const wireModel = modelRegistry.find("localmodels-lib-qwen4", modelId);
     expect(wireModel).toBeTruthy();
     await run({ modelRegistry, wireModel: wireModel!, tmpRoot });
   } finally {
@@ -783,7 +805,7 @@ it("scopes local compaction strictly to managed local providers and keeps cloud/
   }
 
   // Loopback localmodels-byok proxy must stay on the unmodified cloud path:
-  // no Group C, no split consolidation, original thinkingLevel preserved, no Group D.
+  // no Group C, no split consolidation, original thinkingLevel preserved.
   const harness = createMockPi(["read"]);
   let nowMs = 1_500_000;
   let streamCalls = 0;
@@ -962,7 +984,6 @@ it("runs hot prefix-preserving Group C compaction on local threshold without cal
           {
             model: "qwen3-14b",
             max_tokens: 8192,
-            reasoning_budget: 96,
             tools: [{ type: "function", function: { name: "stale" } }],
           },
           model,
@@ -1016,7 +1037,6 @@ it("runs hot prefix-preserving Group C compaction on local threshold without cal
   expect(call.transformedPayload).toEqual({
     model: "qwen3-14b",
     max_tokens: 2048,
-    reasoning_effort: "none",
     tools: foregroundTools,
   });
   expect(result.compaction).toBeDefined();
@@ -1296,12 +1316,7 @@ it("falls back cleanly from Group C toolCall misfire, length truncation, short o
     expect(seenGroupB[0]?.prep.turnPrefixMessages).toEqual([]);
     expect(seenGroupB[0]?.prep.messagesToSummarize).toHaveLength(4);
     expect(seenGroupB[0]?.thinkingLevel).toBe("off");
-    expect(groupBTransformedPayload).toEqual({
-      model: "qwen3-14b",
-      max_tokens: 2048,
-      reasoning_effort: "none",
-    });
-    expect(groupBTransformedPayload?.tools).toBeUndefined();
+    expect(groupBTransformedPayload).toBeUndefined();
     expect(result.compaction?.summary).toBe("Group B fallback summary.");
   }
 });
@@ -1483,7 +1498,7 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
   const overridden = applyLocalCompactionPayloadOverrides(
     rawPayload,
     thinkingOnlyModel,
-    { maxTokens: 2048, disableThinking: true },
+    { maxTokens: 2048 },
   );
   expect(overridden).toEqual({
     model: "deepseek-r1-local",
@@ -1493,10 +1508,14 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
   expect(overridden.enable_thinking).toBeUndefined();
   expect(overridden.chat_template_kwargs).toBeUndefined();
 
-  // End-to-end Group C and Group B both step down from "high" to "low" and cap maxTokens <= 2048.
+  // End-to-end Group C caps output at 2048 and steps down from "high" to "low",
+  // while Group B steps down to "low" without imposing the 2048 ceiling.
   const harness = createMockPi(["read"]);
   let nowMs = 5_000_000;
   let capturedGroupBThinking: unknown;
+  let capturedGroupBPayload: Record<string, unknown> | undefined = {
+    sentinel: true,
+  };
   let capturedGroupCOptions: StreamOptions | undefined;
   let capturedGroupCPayload: Record<string, unknown> | undefined;
 
@@ -1505,14 +1524,22 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
     nowFn: () => nowMs,
     compactFn: async (
       prep,
-      _model,
+      model,
       _key,
       _headers,
       _instructions,
       _signal,
       thinkingLevel,
+      streamFn,
     ) => {
       capturedGroupBThinking = thinkingLevel;
+      const sf = streamFn as (
+        m: unknown,
+        c: unknown,
+        o: StreamOptions,
+      ) => Promise<{ result: () => Promise<unknown> }>;
+      const stream = await sf(model, {}, {});
+      await stream.result();
       return {
         summary: "Group B thinking-only summary.",
         firstKeptEntryId: (prep as CompactionPreparation).firstKeptEntryId,
@@ -1522,6 +1549,7 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
     },
   });
 
+  let streamCallCount = 0;
   const ctx = {
     model: thinkingOnlyModel,
     thinkingLevel: "high",
@@ -1532,8 +1560,23 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
         _context: StreamContext,
         options: StreamOptions,
       ) => {
-        capturedGroupCOptions = options;
-        capturedGroupCPayload = await options.onPayload?.(
+        streamCallCount += 1;
+        if (streamCallCount === 1) {
+          capturedGroupCOptions = options;
+          capturedGroupCPayload = await options.onPayload?.(
+            { model: "deepseek-r1-local", max_tokens: 8192 },
+            model,
+          );
+          return {
+            [Symbol.asyncIterator]: async function* () {},
+            result: async () => ({
+              role: "assistant",
+              stopReason: "length",
+              content: [{ type: "text", text: "truncated" }],
+            }),
+          };
+        }
+        capturedGroupBPayload = await options.onPayload?.(
           { model: "deepseek-r1-local", max_tokens: 8192 },
           model,
         );
@@ -1541,8 +1584,13 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
           [Symbol.asyncIterator]: async function* () {},
           result: async () => ({
             role: "assistant",
-            stopReason: "length",
-            content: [{ type: "text", text: "truncated" }],
+            stopReason: "stop",
+            content: [
+              {
+                type: "text",
+                text: "## Goal\nCompleted thinking-only Group B summary.",
+              },
+            ],
           }),
         };
       },
@@ -1567,65 +1615,89 @@ it("steps down thinking-only local models (thinkingLevelMap.off === null) to the
   expect(capturedGroupCOptions?.reasoning).toBe("low");
   expect(capturedGroupCOptions?.maxTokens).toBe(2048);
   expect(capturedGroupCPayload?.max_tokens).toBe(2048);
-  expect(capturedGroupCPayload?.reasoning_effort).toBeUndefined();
-  expect(capturedGroupCPayload?.enable_thinking).toBeUndefined();
   expect(capturedGroupBThinking).toBe("low");
+  expect(capturedGroupBPayload).toBeUndefined();
 });
 
-it("applies qwen-chat-template, qwen, and defensive token-cap payload overrides without mutating input", async () => {
+it("applies Group C max-token and tools payload overrides without mutating input", async () => {
   const { applyLocalCompactionPayloadOverrides } = await loadLocalCompaction();
 
-  const qwenChatTemplateModel = {
+  const completionsModel = {
     provider: "localmodels-lib-qwen",
     id: "qwen3-8b",
-    reasoning: true,
-    compat: {
-      thinkingFormat: "qwen-chat-template",
-      maxTokensField: "max_tokens",
-    },
+    api: "openai-completions",
   };
   const inputPayload = {
     model: "qwen3-8b",
     max_tokens: 8192,
-    reasoning_budget: 96,
-    chat_template_kwargs: { preserve_thinking: true },
   };
-  const qwenResult = applyLocalCompactionPayloadOverrides(
+  const tools = [
+    { type: "function", function: { name: "read", parameters: {} } },
+  ];
+  const capped = applyLocalCompactionPayloadOverrides(
     inputPayload,
-    qwenChatTemplateModel,
-    { maxTokens: 2048, disableThinking: true },
+    completionsModel,
+    { maxTokens: 2048, preserveTools: tools },
   );
-  expect(qwenResult).toEqual({
+  expect(capped).not.toBe(inputPayload);
+  expect(capped).toEqual({
     model: "qwen3-8b",
     max_tokens: 2048,
-    chat_template_kwargs: { preserve_thinking: true, enable_thinking: false },
+    tools,
   });
   expect(inputPayload.max_tokens).toBe(8192);
-  expect(inputPayload.reasoning_budget).toBe(96);
-  expect(inputPayload.chat_template_kwargs).toEqual({
-    preserve_thinking: true,
-  });
+  expect("tools" in inputPayload).toBe(false);
 
-  const qwenTopLevel = applyLocalCompactionPayloadOverrides(
-    { model: "qwen3", max_completion_tokens: 4096 },
-    {
-      provider: "localmodels-lib-qwen",
-      id: "qwen3",
-      reasoning: true,
-      compat: { thinkingFormat: "qwen" },
-    },
-    { maxTokens: 2048, disableThinking: true },
+  // Already within cap and no preserveTools returns exact input reference.
+  const alreadyWithin = { model: "qwen3-8b", max_tokens: 1024 };
+  expect(
+    applyLocalCompactionPayloadOverrides(alreadyWithin, completionsModel, {
+      maxTokens: 2048,
+    }),
+  ).toBe(alreadyWithin);
+
+  // restoreExactMaxTokens overrides a starved pi-ai clamp back to 2048.
+  const restored = applyLocalCompactionPayloadOverrides(
+    { model: "qwen3", max_completion_tokens: 1 },
+    completionsModel,
+    { maxTokens: 2048, restoreExactMaxTokens: true },
   );
-  expect(qwenTopLevel).toEqual({
+  expect(restored).toEqual({
     model: "qwen3",
     max_completion_tokens: 2048,
-    enable_thinking: false,
   });
 
+  // Fallback field selection when payload omits token limit.
+  expect(
+    applyLocalCompactionPayloadOverrides(
+      { model: "m" },
+      { provider: "localmodels-lib-test", id: "m", api: "openai-responses" },
+      { maxTokens: 2048 },
+    ),
+  ).toEqual({ model: "m", max_output_tokens: 2048 });
+  expect(
+    applyLocalCompactionPayloadOverrides(
+      { model: "m" },
+      {
+        provider: "localmodels-lib-test",
+        id: "m",
+        compat: { maxTokensField: "max_completion_tokens" },
+      },
+      { maxTokens: 2048 },
+    ),
+  ).toEqual({ model: "m", max_completion_tokens: 2048 });
+  expect(
+    applyLocalCompactionPayloadOverrides({ model: "m" }, completionsModel, {
+      maxTokens: 2048,
+    }),
+  ).toEqual({ model: "m", max_tokens: 2048 });
+
+  // Precedence when multiple max-token fields exist: max_output_tokens >
+  // max_completion_tokens > max_tokens.
   const responsesDef = applyLocalCompactionPayloadOverrides(
     { model: "m", max_output_tokens: 4096 },
     { provider: "localmodels-lib-test", id: "m", api: "openai-responses" },
-    { maxTokens: 2048, disableThinking: false },
+    { maxTokens: 2048 },
   );
   expect(responsesDef).toEqual({
     model: "m",
@@ -1634,434 +1706,9 @@ it("applies qwen-chat-template, qwen, and defensive token-cap payload overrides 
   expect("max_tokens" in responsesDef).toBe(false);
 });
 
-it("strips reasoning_budget and valid dynamic stripBudgetField without mutating input while ignoring hostile field names", async () => {
-  const { applyLocalCompactionPayloadOverrides } = await loadLocalCompaction();
-
-  const localModel = {
-    provider: "localmodels-lib-qwen",
-    id: "qwen3-8b",
-    api: "openai-completions",
-    reasoning: true,
-  };
-
-  const withBudgets = {
-    model: "qwen3-8b",
-    messages: [{ role: "user", content: "Summarize" }],
-    max_tokens: 4096,
-    reasoning_budget: 96,
-    thinking_budget_tokens: 96,
-  };
-  const stripped = applyLocalCompactionPayloadOverrides(
-    withBudgets,
-    localModel,
-    {
-      maxTokens: 2048,
-      stripBudgetField: "thinking_budget_tokens",
-    },
-  );
-  expect(stripped).not.toBe(withBudgets);
-  expect(stripped).toEqual({
-    model: "qwen3-8b",
-    messages: [{ role: "user", content: "Summarize" }],
-    max_tokens: 2048,
-  });
-  expect("reasoning_budget" in stripped).toBe(false);
-  expect("thinking_budget_tokens" in stripped).toBe(false);
-  expect(withBudgets.reasoning_budget).toBe(96);
-  expect(withBudgets.thinking_budget_tokens).toBe(96);
-  expect(withBudgets.max_tokens).toBe(4096);
-
-  const unchanged = {
-    model: "qwen3-8b",
-    messages: [{ role: "user", content: "Summarize" }],
-    max_tokens: 1024,
-  };
-  expect(
-    applyLocalCompactionPayloadOverrides(unchanged, localModel, {
-      maxTokens: 2048,
-      stripBudgetField: "thinking_budget_tokens",
-    }),
-  ).toBe(unchanged);
-
-  for (const hostileField of [
-    "messages",
-    "model",
-    "__proto__",
-    "toString",
-    "",
-    123 as unknown as string,
-  ]) {
-    const out = applyLocalCompactionPayloadOverrides(unchanged, localModel, {
-      maxTokens: 2048,
-      stripBudgetField: hostileField,
-    });
-    expect(out, String(hostileField)).toBe(unchanged);
-    expect(out.model, String(hostileField)).toBe("qwen3-8b");
-    expect(out.messages, String(hostileField)).toEqual([
-      { role: "user", content: "Summarize" },
-    ]);
-  }
-});
-
-it("scopes Kit dynamic thinking budget stripping to the matching managed model across Group C and Group B", async () => {
-  const { registerCompactionGuard } = await loadPiMcp();
-  const harness = createMockPi(["read"]);
-  let nowMs = 9_000_000;
-
-  registerCompactionGuard(harness.pi, {
-    retryDelayMs: 0,
-    nowFn: () => nowMs,
-    budget: {
-      field: "thinking_budget_tokens",
-      model: "localmodels-lib-qwen/qwen3-8b",
-    },
-    compactFn: async (
-      prep,
-      model,
-      _key,
-      _headers,
-      _instructions,
-      _signal,
-      _thinkingLevel,
-      streamFn,
-    ) => {
-      const sf = streamFn as (
-        m: unknown,
-        c: unknown,
-        o: StreamOptions,
-      ) => Promise<{ result: () => Promise<unknown> }>;
-      const stream = await sf(model, {}, {});
-      await stream.result();
-      return {
-        summary: "Group B summary for budget stripping check.",
-        firstKeptEntryId: (prep as CompactionPreparation).firstKeptEntryId,
-        tokensBefore: (prep as CompactionPreparation).tokensBefore,
-        details: { readFiles: [], modifiedFiles: [] },
-      };
-    },
-  });
-
-  const makeModelCtx = (
-    model: Record<string, unknown>,
-    capturedPayloads: Array<Record<string, unknown> | undefined>,
-  ) => ({
-    model,
-    thinkingLevel: "high",
-    getSystemPrompt: () => "System prompt.",
-    modelRegistry: {
-      streamSimple: async (
-        streamModel: unknown,
-        _context: StreamContext,
-        options: StreamOptions,
-      ) => {
-        const rawPayload = {
-          model: String(model.id),
-          max_tokens: 8192,
-          reasoning_budget: 96,
-          thinking_budget_tokens: 96,
-        };
-        const transformed = await options.onPayload?.(rawPayload, streamModel);
-        capturedPayloads.push(transformed);
-        return {
-          [Symbol.asyncIterator]: async function* () {},
-          result: async () => ({
-            role: "assistant",
-            stopReason: "stop",
-            content: [{ type: "text", text: VALID_PREFIX_SUMMARY }],
-          }),
-        };
-      },
-    },
-    ui: { setStatus: () => undefined },
-    abort: () => undefined,
-  });
-
-  // 1. Matching managed Kit model strips thinking_budget_tokens on both Group C and Group B.
-  const qwenPayloads: Array<Record<string, unknown> | undefined> = [];
-  const qwenCtx = makeModelCtx(
-    {
-      provider: "localmodels-lib-qwen",
-      id: "qwen3-8b",
-      api: "openai-completions",
-      baseUrl: "http://127.0.0.1:18100/v1",
-      contextWindow: 32768,
-      maxTokens: 8192,
-      reasoning: true,
-      thinkingLevelMap: { off: "none", high: "high" },
-    },
-    qwenPayloads,
-  );
-  await warmForegroundTurn(harness, qwenCtx, []);
-  nowMs += 1_000;
-  const qwenGroupC = (await harness.emit(
-    "session_before_compact",
-    {
-      reason: "threshold",
-      preparation: makeSplitPreparation({ tokensBefore: 10000 }),
-      branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-    },
-    qwenCtx,
-  )) as BeforeCompactReturn;
-  expect(qwenGroupC.compaction).toBeDefined();
-  const qwenGroupB = (await harness.emit(
-    "session_before_compact",
-    {
-      reason: "overflow",
-      preparation: makeSplitPreparation({ tokensBefore: 10000 }),
-      branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-    },
-    qwenCtx,
-  )) as BeforeCompactReturn;
-  expect(qwenGroupB.compaction).toBeDefined();
-  expect(qwenPayloads).toHaveLength(2);
-  for (const payload of qwenPayloads) {
-    expect(payload).toBeDefined();
-    expect("reasoning_budget" in payload!).toBe(false);
-    expect("thinking_budget_tokens" in payload!).toBe(false);
-    expect(payload!.max_tokens).toBe(2048);
-  }
-
-  // 2. Switching to a different managed model strips reasoning_budget only and
-  // leaves the other model's Kit-declared thinking_budget_tokens untouched.
-  const gemmaPayloads: Array<Record<string, unknown> | undefined> = [];
-  const gemmaCtx = makeModelCtx(
-    {
-      provider: "localmodels-lib-gemma",
-      id: "gemma3",
-      api: "openai-completions",
-      baseUrl: "http://127.0.0.1:18100/v1",
-      contextWindow: 32768,
-      maxTokens: 8192,
-      reasoning: true,
-      thinkingLevelMap: { off: "none", high: "high" },
-    },
-    gemmaPayloads,
-  );
-  await harness.emit("model_select", {}, gemmaCtx);
-  await warmForegroundTurn(harness, gemmaCtx, []);
-  nowMs += 1_000;
-  const gemmaGroupC = (await harness.emit(
-    "session_before_compact",
-    {
-      reason: "threshold",
-      preparation: makeSplitPreparation({ tokensBefore: 10000 }),
-      branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-    },
-    gemmaCtx,
-  )) as BeforeCompactReturn;
-  expect(gemmaGroupC.compaction).toBeDefined();
-  const gemmaGroupB = (await harness.emit(
-    "session_before_compact",
-    {
-      reason: "overflow",
-      preparation: makeSplitPreparation({ tokensBefore: 10000 }),
-      branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-    },
-    gemmaCtx,
-  )) as BeforeCompactReturn;
-  expect(gemmaGroupB.compaction).toBeDefined();
-  expect(gemmaPayloads).toHaveLength(2);
-  for (const payload of gemmaPayloads) {
-    expect(payload).toBeDefined();
-    expect("reasoning_budget" in payload!).toBe(false);
-    expect(payload!.thinking_budget_tokens).toBe(96);
-    expect(payload!.max_tokens).toBe(2048);
-  }
-
-  // 3. Self-hosted / BYOK model stays off the local override path and never
-  // strips thinking_budget_tokens.
-  const byokPayloads: Array<Record<string, unknown> | undefined> = [];
-  const byokCtx = makeModelCtx(
-    {
-      provider: "localmodels-byok-a1b2c3d4",
-      id: "qwen3-8b",
-      api: "openai-completions",
-      baseUrl: "http://127.0.0.1:18100/v1",
-      contextWindow: 32768,
-      maxTokens: 8192,
-      reasoning: true,
-      thinkingLevelMap: { off: "none", high: "high" },
-    },
-    byokPayloads,
-  );
-  await harness.emit("model_select", {}, byokCtx);
-  await warmForegroundTurn(harness, byokCtx, []);
-  nowMs += 1_000;
-  const byokResult = (await harness.emit(
-    "session_before_compact",
-    {
-      reason: "threshold",
-      preparation: makeSplitPreparation({ tokensBefore: 10000 }),
-      branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-    },
-    byokCtx,
-  )) as BeforeCompactReturn;
-  expect(byokResult.compaction).toBeDefined();
-  expect(byokPayloads).toEqual([undefined]);
-});
-
-it("aligns Group B modelMaxTokens to localMaxTokens so a 2048-token cap stop is not misclassified as context overflow", async () => {
+it("cancels cleanly through the phase-aware path without writing an emergency checkpoint on transient, fatal, threshold 413, or overflow failures", async () => {
   const { COMPACTION_FAILURE_STATUS_KEY, registerCompactionGuard } =
     await loadPiMcp();
-  const harness = createMockPi(["read"]);
-  const statuses: Array<{ key: string; text: string }> = [];
-  let compactCalls = 0;
-
-  registerCompactionGuard(harness.pi, {
-    retryDelayMs: 0,
-    compactFn: async (_prep, model, _k, _h, _ci, _sig, _tl, streamFn) => {
-      compactCalls += 1;
-      const sf = streamFn as (
-        m: unknown,
-        c: unknown,
-        o: StreamOptions,
-      ) => Promise<{ result: () => Promise<unknown> }>;
-      const stream = await sf(model, {}, {});
-      const msg = (await stream.result()) as { stopReason: string };
-      if (msg.stopReason === "length") {
-        throw new Error("Summarization failed: generation hit the token cap");
-      }
-      return {
-        summary: "unreachable",
-        firstKeptEntryId: "",
-        tokensBefore: 4000,
-        details: { readFiles: [], modifiedFiles: [] },
-      };
-    },
-  });
-
-  const ctx = {
-    model: {
-      provider: "localmodels-lib-qwen",
-      id: "qwen3-14b",
-      api: "openai-completions",
-      baseUrl: "http://127.0.0.1:18100/v1",
-      contextWindow: 32768,
-      maxTokens: 8192,
-      reasoning: true,
-    },
-    thinkingLevel: "high",
-    modelRegistry: {
-      streamSimple: async (
-        model: unknown,
-        _context: StreamContext,
-        options: StreamOptions,
-      ) => {
-        await options.onPayload?.({ max_tokens: 8192 }, model);
-        return {
-          [Symbol.asyncIterator]: async function* () {},
-          result: async () => ({
-            role: "assistant",
-            stopReason: "length",
-            content: [{ type: "text", text: "partial summary" }],
-            usage: { input: 6000, output: 2048, cacheRead: 0, cacheWrite: 0 },
-          }),
-        };
-      },
-    },
-    ui: {
-      setStatus: (key: string, text: string) => {
-        statuses.push({ key, text });
-      },
-    },
-    abort: () => undefined,
-  };
-
-  // Omit firstKeptEntryId so Group D returns undefined and pre-run status handling
-  // reveals whether runGuardedCompaction classified the cap stop as "failed"
-  // (length_exhausted) rather than "unexecutable" (too_long).
-  const result = (await harness.emit(
-    "session_before_compact",
-    {
-      reason: "threshold",
-      preparation: makeSplitPreparation({
-        firstKeptEntryId: "",
-        tokensBefore: 6000,
-      }),
-    },
-    ctx,
-  )) as BeforeCompactReturn;
-
-  expect(compactCalls).toBe(2);
-  expect(result).toEqual({ cancel: true });
-  expect(
-    statuses.filter((s) => s.key === COMPACTION_FAILURE_STATUS_KEY),
-  ).toEqual([]);
-});
-
-it("restricts Group D emergency compaction to context-blocked failures and cancels cleanly on transient or endpoint-fatal outages", async () => {
-  const { buildEmergencyLocalCompaction, shouldUseEmergencyLocalCompaction } =
-    await loadLocalCompaction();
-  const { COMPACTION_FAILURE_STATUS_KEY, registerCompactionGuard } =
-    await loadPiMcp();
-
-  expect(
-    buildEmergencyLocalCompaction(
-      makeSplitPreparation({ firstKeptEntryId: "" }),
-    ),
-  ).toBeUndefined();
-
-  // Pure policy checks across all failure kinds and reasons.
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "unexecutable", failureKind: "admission" },
-      "threshold",
-    ),
-  ).toBe(true);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "unexecutable", failureKind: "too_long" },
-      "threshold",
-    ),
-  ).toBe(false);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "unexecutable", failureKind: "too_long" },
-      "overflow",
-    ),
-  ).toBe(true);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "unexecutable", failureKind: "admission" },
-      "overflow",
-    ),
-  ).toBe(true);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "failed", failureKind: "retryable" },
-      "threshold",
-    ),
-  ).toBe(false);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "failed", failureKind: "fatal" },
-      "threshold",
-    ),
-  ).toBe(false);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "failed", failureKind: "length_exhausted" },
-      "threshold",
-    ),
-  ).toBe(false);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "failed", failureKind: "length_exhausted" },
-      "overflow",
-    ),
-  ).toBe(true);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "failed", failureKind: "fatal" },
-      "overflow",
-    ),
-  ).toBe(false);
-  expect(
-    shouldUseEmergencyLocalCompaction(
-      { status: "failed", failureKind: "retryable" },
-      "overflow",
-    ),
-  ).toBe(false);
 
   const makeLocalCtx = (
     statuses: Array<{ key: string; text: string }>,
@@ -2092,9 +1739,9 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
     abort: onAbort,
   });
 
-  // 1. Threshold compaction with transient (503, ECONNREFUSED, TimeoutError) or
-  // endpoint-fatal (404 / model_not_loaded) returns { cancel: true }, never
-  // commits Group D stub, emits no failure status, and never aborts.
+  // 1. Threshold compaction with transient (503, ECONNREFUSED, TimeoutError),
+  // endpoint-fatal (404 / model_not_loaded), or HTTP 413 returns { cancel: true },
+  // writes no checkpoint, emits no failure status, and never aborts.
   for (const outage of [
     {
       name: "503 transient",
@@ -2120,6 +1767,11 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
           '404 {"error":{"code":"model_not_loaded","message":"unloaded"}}',
         ),
       expectedCalls: 1,
+    },
+    {
+      name: "413 request_too_large threshold",
+      makeError: () => new Error('413 {"error":{"code":"request_too_large"}}'),
+      expectedCalls: 2,
     },
   ]) {
     const harness = createMockPi(["read"]);
@@ -2151,243 +1803,34 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
     )) as BeforeCompactReturn;
     expect(compactCalls, outage.name).toBe(outage.expectedCalls);
     expect(res, outage.name).toEqual({ cancel: true });
+    expect(res.compaction, outage.name).toBeUndefined();
     expect(statuses, outage.name).toEqual([]);
     expect(abortCount, outage.name).toBe(0);
   }
 
-  // 2a. Proactive threshold compaction hitting HTTP 413 (too_long) cancels
-  // cleanly without writing a lossy Group D checkpoint, without emitting
-  // linger.compaction_failure, and without aborting pre-run or mid-run.
-  {
-    const harness = createMockPi(["read"]);
-    let nowMs = 6_100_000;
-    let compactCalls = 0;
-    const statuses: Array<{ key: string; text: string }> = [];
-    let abortCount = 0;
-    registerCompactionGuard(harness.pi, {
-      retryDelayMs: 0,
-      nowFn: () => nowMs,
-      compactFn: async () => {
-        compactCalls += 1;
-        throw new Error('413 {"error":{"code":"request_too_large"}}');
-      },
-    });
-    const ctx = makeLocalCtx(statuses, () => {
-      abortCount += 1;
-    });
-    await warmForegroundTurn(harness, ctx, []);
-    nowMs += 1_000;
-    const result = (await harness.emit(
-      "session_before_compact",
-      {
-        reason: "threshold",
-        preparation: makeSplitPreparation({ tokensBefore: 12000 }),
-        branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-      },
-      ctx,
-    )) as BeforeCompactReturn;
-    expect(compactCalls).toBe(2);
-    expect(result).toEqual({ cancel: true });
-    expect(result.compaction).toBeUndefined();
-    expect(statuses).toEqual([]);
-    expect(abortCount).toBe(0);
-  }
-
-  // 2b. Threshold compaction failing admission (oversized input that cannot fit
-  // contextWindow even after soft-clip) still commits deterministic Group D
-  // emergency compaction with bounded previousSummary and fileOps.
-  {
-    const harness = createMockPi(["read"]);
-    let nowMs = 6_150_000;
-    let compactCalls = 0;
-    const statuses: Array<{ key: string; text: string }> = [];
-    let abortCount = 0;
-    registerCompactionGuard(harness.pi, {
-      retryDelayMs: 0,
-      nowFn: () => nowMs,
-      compactFn: async () => {
-        compactCalls += 1;
-        throw new Error("should not reach compactFn on admission failure");
-      },
-    });
-    const ctx = makeLocalCtx(statuses, () => {
-      abortCount += 1;
-    });
-    await warmForegroundTurn(harness, ctx, []);
-    nowMs += 1_000;
-
-    const longPreviousSummary = `HEAD ${"x".repeat(2000)} TAIL-MARKER`;
-    const prep = makeSplitPreparation({
-      isSplitTurn: false,
-      turnPrefixMessages: [],
-      previousSummary: longPreviousSummary,
-      messagesToSummarize: [
-        ...Array.from({ length: 24 }, (_, idx) => ({
-          role: "user",
-          content: [
-            {
-              type: "text",
-              text: `oversized-${idx} ${"k".repeat(7000)}`,
-            },
-          ],
-          timestamp: 1000 + idx,
-        })),
-        {
-          role: "user",
-          content: [{ type: "text", text: "Deploy the release artifact." }],
-          timestamp: 2000,
-        },
-        {
-          role: "user",
-          content: [{ type: "text", text: "Also verify checksum SHA-256." }],
-          timestamp: 2001,
-        },
-        {
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id: "call_oversized_1",
-              name: "bash",
-              arguments: { command: "shasum -a 256 dist.tar.gz" },
-            },
-          ],
-          timestamp: 2002,
-        },
-      ],
-      tokensBefore: 40000,
-    });
-    const result = (await harness.emit(
-      "session_before_compact",
-      {
-        reason: "threshold",
-        preparation: prep,
-        branchEntries: makeBranchEntries({ tailRole: "assistant" }),
-      },
-      ctx,
-    )) as BeforeCompactReturn;
-
-    expect(compactCalls).toBe(0);
-    expect(result.compaction).toBeDefined();
-    expect(result.compaction?.firstKeptEntryId).toBe("entry-kept-1");
-    expect(result.compaction?.summary).toContain("TAIL-MARKER");
-    expect(result.compaction?.summary).not.toContain("HEAD xxxxxxxxxx");
-    expect(result.compaction?.summary).toContain(
-      "Deploy the release artifact.",
-    );
-    expect(result.compaction?.summary).toContain(
-      "Also verify checksum SHA-256.",
-    );
-    expect(result.compaction?.summary).toContain("bash");
-    expect(result.compaction?.summary).toContain(
-      "<read-files>\nREADME.md\n</read-files>",
-    );
-    expect(result.compaction?.summary).toContain(
-      "<modified-files>\nsrc/app.ts\nsrc/config.ts\n</modified-files>",
-    );
-    expect(result.compaction?.details).toEqual({
-      readFiles: ["README.md"],
-      modifiedFiles: ["src/app.ts", "src/config.ts"],
-    });
-    expect(statuses).toEqual([]);
-    expect(abortCount).toBe(0);
-  }
-
-  // 3. Overflow compaction commits Group D ONLY on allowlisted context/output
-  // limit failures (unexecutable too_long and length_exhausted).
-  for (const overflowBlocked of [
+  // 2. Overflow compaction with unexecutable (413) or failed (503, ECONNREFUSED,
+  // 404, unclassified stream drop) never writes a lossy checkpoint and follows
+  // the standard phase-aware status/abort contract.
+  for (const overflowCase of [
     {
-      name: "overflow too_long",
-      runCompact: async () => {
-        throw new Error('413 {"error":{"code":"context_length_exceeded"}}');
-      },
+      name: "overflow 413 too_long",
+      makeError: () =>
+        new Error('413 {"error":{"code":"context_length_exceeded"}}'),
+      expectedPreRunStatus: "unexecutable" as string | undefined,
+      expectedPostRunStatus: "unexecutable",
     },
-    {
-      name: "overflow length_exhausted",
-      runCompact: async (
-        _prep: unknown,
-        model: unknown,
-        _k: unknown,
-        _h: unknown,
-        _ci: unknown,
-        _sig: unknown,
-        _tl: unknown,
-        streamFn: unknown,
-      ) => {
-        const sf = streamFn as (
-          m: unknown,
-          c: unknown,
-          o: StreamOptions,
-        ) => Promise<{ result: () => Promise<unknown> }>;
-        const s = await sf(model, {}, {});
-        await s.result();
-        throw new Error("Summarization failed: generation hit the token cap");
-      },
-      lengthStream: true,
-    },
-  ]) {
-    const harness = createMockPi(["read"]);
-    const statuses: Array<{ key: string; text: string }> = [];
-    registerCompactionGuard(harness.pi, {
-      retryDelayMs: 0,
-      compactFn: overflowBlocked.runCompact,
-    });
-    const ctx = {
-      ...makeLocalCtx(statuses, () => undefined),
-      ...(overflowBlocked.lengthStream
-        ? {
-            modelRegistry: {
-              streamSimple: async (
-                model: unknown,
-                _context: StreamContext,
-                options: StreamOptions,
-              ) => {
-                await options.onPayload?.({ max_tokens: 4096 }, model);
-                return {
-                  [Symbol.asyncIterator]: async function* () {},
-                  result: async () => ({
-                    role: "assistant",
-                    stopReason: "length",
-                    content: [{ type: "text", text: "partial" }],
-                    usage: {
-                      input: 6000,
-                      output: 2048,
-                      cacheRead: 0,
-                      cacheWrite: 0,
-                    },
-                  }),
-                };
-              },
-            },
-          }
-        : {}),
-    };
-    const res = (await harness.emit(
-      "session_before_compact",
-      {
-        reason: "overflow",
-        preparation: makeSplitPreparation({ tokensBefore: 12000 }),
-      },
-      ctx,
-    )) as BeforeCompactReturn;
-    expect(res.compaction, overflowBlocked.name).toBeDefined();
-    expect(res.compaction?.firstKeptEntryId).toBe("entry-kept-1");
-    expect(statuses, overflowBlocked.name).toEqual([]);
-  }
-
-  // 4. Overflow compaction with transient (503 / ECONNREFUSED), endpoint-fatal
-  // (404 / model_not_loaded), or unclassified fatal errors does NOT commit
-  // Group D stub; falls through to phase-aware handler (cancels cleanly pre-run;
-  // post-run after error reply emits linger.compaction_failure with abortRequested: false).
-  for (const overflowOutage of [
     {
       name: "overflow 503",
       makeError: () => new Error("503: local inference busy"),
+      expectedPreRunStatus: undefined,
+      expectedPostRunStatus: "failed",
     },
     {
       name: "overflow ECONNREFUSED",
       makeError: () =>
         Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
+      expectedPreRunStatus: undefined,
+      expectedPostRunStatus: "failed",
     },
     {
       name: "overflow 404 model_not_loaded",
@@ -2395,11 +1838,15 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
         new Error(
           '404 {"error":{"code":"model_not_loaded","message":"unloaded"}}',
         ),
+      expectedPreRunStatus: undefined,
+      expectedPostRunStatus: "failed",
     },
     {
       name: "overflow unclassified fatal error",
       makeError: () =>
         new Error("Summarization failed: Stream ended without finish_reason"),
+      expectedPreRunStatus: undefined,
+      expectedPostRunStatus: "failed",
     },
   ]) {
     const harness = createMockPi(["read"]);
@@ -2408,14 +1855,13 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
     registerCompactionGuard(harness.pi, {
       retryDelayMs: 0,
       compactFn: async () => {
-        throw overflowOutage.makeError();
+        throw overflowCase.makeError();
       },
     });
     const ctx = makeLocalCtx(statuses, () => {
       abortCount += 1;
     });
 
-    // Pre-run cancels cleanly without status or abort.
     const preRunRes = (await harness.emit(
       "session_before_compact",
       {
@@ -2424,13 +1870,28 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
       },
       ctx,
     )) as BeforeCompactReturn;
-    expect(preRunRes, `${overflowOutage.name} pre-run`).toEqual({
+    expect(preRunRes, `${overflowCase.name} pre-run`).toEqual({
       cancel: true,
     });
-    expect(statuses, `${overflowOutage.name} pre-run`).toEqual([]);
-    expect(abortCount, `${overflowOutage.name} pre-run`).toBe(0);
+    expect(
+      preRunRes.compaction,
+      `${overflowCase.name} pre-run`,
+    ).toBeUndefined();
+    if (overflowCase.expectedPreRunStatus) {
+      expect(statuses, `${overflowCase.name} pre-run`).toHaveLength(1);
+      expect(JSON.parse(statuses[0]!.text)).toMatchObject({
+        code: "context_too_long",
+        status: overflowCase.expectedPreRunStatus,
+        reason: "overflow",
+        abortRequested: true,
+      });
+    } else {
+      expect(statuses, `${overflowCase.name} pre-run`).toEqual([]);
+    }
+    expect(abortCount, `${overflowCase.name} pre-run`).toBe(0);
 
     // Post-run after an error reply emits linger.compaction_failure with abortRequested: false.
+    statuses.length = 0;
     await harness.emit("agent_start", {}, ctx);
     await harness.emit(
       "agent_end",
@@ -2447,25 +1908,25 @@ it("restricts Group D emergency compaction to context-blocked failures and cance
       },
       ctx,
     )) as BeforeCompactReturn;
-    expect(postRunRes, `${overflowOutage.name} post-run`).toEqual({
+    expect(postRunRes, `${overflowCase.name} post-run`).toEqual({
       cancel: true,
     });
-    expect(statuses, `${overflowOutage.name} post-run`).toHaveLength(1);
+    expect(statuses, `${overflowCase.name} post-run`).toHaveLength(1);
     expect(statuses[0]?.key).toBe(COMPACTION_FAILURE_STATUS_KEY);
     expect(JSON.parse(statuses[0]!.text)).toMatchObject({
       code: "context_too_long",
-      status: "failed",
+      status: overflowCase.expectedPostRunStatus,
       reason: "overflow",
       abortRequested: false,
     });
-    expect(abortCount, `${overflowOutage.name} post-run`).toBe(0);
+    expect(abortCount, `${overflowCase.name} post-run`).toBe(0);
   }
 });
 
-it("cancels immediately on abort during Group C or Group B without falling back to Group B or Group D", async () => {
+it("cancels immediately on abort during Group C or Group B", async () => {
   const { registerCompactionGuard } = await loadPiMcp();
 
-  // Case 1: Aborted during Group C -> never calls Group B or Group D.
+  // Case 1: Aborted during Group C -> never calls Group B.
   const harnessC = createMockPi(["read"]);
   let nowMs = 7_000_000;
   let compactCallsC = 0;
@@ -2521,7 +1982,7 @@ it("cancels immediately on abort during Group C or Group B without falling back 
   expect(abortedC).toEqual({ cancel: true });
   expect(compactCallsC).toBe(0);
 
-  // Case 2: Aborted during Group B -> never falls back to Group D.
+  // Case 2: Aborted during Group B -> cancels cleanly without writing a checkpoint.
   const harnessB = createMockPi(["read"]);
   const controllerB = new AbortController();
   registerCompactionGuard(harnessB.pi, {
@@ -2570,7 +2031,7 @@ it("cancels immediately on abort during Group C or Group B without falling back 
   expect(abortedB).toEqual({ cancel: true });
 });
 
-it("keeps cloud and non-local models completely unchanged (no split consolidation, no Group C, no Group D)", async () => {
+it("keeps cloud and non-local models completely unchanged (no split consolidation, no Group C)", async () => {
   const { registerCompactionGuard } = await loadPiMcp();
   const harness = createMockPi(["read"]);
   let nowMs = 8_000_000;
@@ -2676,7 +2137,7 @@ it("keeps cloud and non-local models completely unchanged (no split consolidatio
   expect(seenPrep?.turnPrefixMessages).toHaveLength(2);
   expect(cloudPayloadReturn).toBeUndefined();
 
-  // Failure on cloud model must cancel and NEVER produce Group D emergency summary.
+  // Failure on cloud model must cancel cleanly without writing a checkpoint.
   failCloudCompact = true;
   const failResult = (await harness.emit(
     "session_before_compact",
@@ -3411,7 +2872,10 @@ it("prefers intact single-pass or intact original split over destructive clippin
       },
       { evaluateCompactionAdmission, clipCompactionPreparation },
     ),
-  ).toBe(consolidatedSoftClip);
+  ).toEqual({
+    preparation: consolidatedSoftClip,
+    alreadyClipped: false,
+  });
 
   const softClipOriginalOnlyPrep = makeSplitPreparation({
     messagesToSummarize: [
@@ -3454,7 +2918,10 @@ it("prefers intact single-pass or intact original split over destructive clippin
       },
       { evaluateCompactionAdmission, clipCompactionPreparation },
     ),
-  ).toBe(softClipOriginalOnlyPrep);
+  ).toEqual({
+    preparation: softClipOriginalOnlyPrep,
+    alreadyClipped: false,
+  });
 
   // Case 3: Level-1 single-pass clipping STILL runs when NEITHER consolidated NOR
   // original split fits at Tier 2 or Tier 3 (messagesToSummarize alone exceeds
@@ -3556,96 +3023,14 @@ it("prefers intact single-pass or intact original split over destructive clippin
   );
 });
 
-it("gates reasoning_effort injection to explicit thinkingLevelMap.off strings on OpenAI-completions OpenAI profiles only", async () => {
-  const { applyLocalCompactionPayloadOverrides } = await loadLocalCompaction();
-
-  for (const thinkingFormat of [
-    "deepseek",
-    "zai",
-    "chat-template",
-    "together",
-    "openrouter",
-    "string-thinking",
-  ]) {
-    const out = applyLocalCompactionPayloadOverrides(
-      { model: "m", max_tokens: 4096 },
-      {
-        provider: "localmodels-lib-test",
-        id: "m",
-        api: "openai-completions",
-        reasoning: true,
-        thinkingLevelMap: { off: "none" },
-        compat: { thinkingFormat },
-      },
-      { maxTokens: 2048, disableThinking: true },
-    );
-    expect(out.max_tokens, thinkingFormat).toBe(2048);
-    expect(out.reasoning_effort, thinkingFormat).toBeUndefined();
-  }
-
-  const responsesOut = applyLocalCompactionPayloadOverrides(
-    { model: "m", max_output_tokens: 4096 },
-    {
-      provider: "localmodels-lib-test",
-      id: "m",
-      api: "openai-responses",
-      reasoning: true,
-      thinkingLevelMap: { off: "none" },
-    },
-    { maxTokens: 2048, disableThinking: true },
-  );
-  expect(responsesOut.max_output_tokens).toBe(2048);
-  expect(responsesOut.reasoning_effort).toBeUndefined();
-
-  // Missing thinkingLevelMap.off or off: null must NEVER inject reasoning_effort.
-  for (const thinkingLevelMap of [
-    undefined,
-    { low: "low", medium: "medium", high: "high" },
-    { off: null, low: "low", high: "high" },
-    { off: "   ", low: "low" },
-  ]) {
-    const out = applyLocalCompactionPayloadOverrides(
-      { model: "m", max_tokens: 4096 },
-      {
-        provider: "localmodels-lib-test",
-        id: "m",
-        api: "openai-completions",
-        reasoning: true,
-        ...(thinkingLevelMap !== undefined ? { thinkingLevelMap } : {}),
-      },
-      { maxTokens: 2048, disableThinking: true },
-    );
-    expect(out.max_tokens).toBe(2048);
-    expect(out.reasoning_effort).toBeUndefined();
-  }
-
-  // Explicit string thinkingLevelMap.off injects reasoning_effort and
-  // restoreExactMaxTokens overrides a starved pi-ai clamp back to 2048.
-  const restored = applyLocalCompactionPayloadOverrides(
-    { model: "m", max_completion_tokens: 1 },
-    {
-      provider: "localmodels-lib-test",
-      id: "m",
-      api: "openai-completions",
-      reasoning: true,
-      thinkingLevelMap: { off: "none", low: "low", high: "high" },
-    },
-    {
-      maxTokens: 2048,
-      disableThinking: true,
-      restoreExactMaxTokens: true,
-    },
-  );
-  expect(restored.max_completion_tokens).toBe(2048);
-  expect(restored.reasoning_effort).toBe("none");
-});
-
-it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV on session_tree and model_select", async () => {
-  const { extractAssistantText, hasSubstantiveCompactionText } =
-    await loadLocalCompaction();
+it("validates language-agnostic Markdown summary structure and rejects placeholders across languages", async () => {
+  const {
+    extractAssistantText,
+    extractNormalizedMarkdownSections,
+    hasSubstantiveCompactionText,
+  } = await loadLocalCompaction();
   const { buildPrefixCompactionInstruction, isValidPrefixCompactionSummary } =
     await loadLocalPrefixCompaction();
-  const { registerCompactionGuard } = await loadPiMcp();
 
   expect(buildPrefixCompactionInstruction()).toContain(
     'Include concise content under every section (write "None" if a section does not apply).',
@@ -3676,58 +3061,87 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     "- Host: staging-01.",
   ].join("\n");
 
-  const level3ProgressSubheadingsSummary = [
-    "## Handoff Summary",
+  const variantHeadingsSummary = [
+    "## 1. **Goal**",
+    "Finish staging verification and release checks.",
     "",
-    "### Goal",
-    "Deploy staging verification build.",
-    "",
-    "### Constraints & Preferences",
+    "## 2. Constraints and Preferences",
     "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING.",
     "",
-    "### Progress",
-    "### Done",
-    "- Verified config checksum.",
-    "### In Progress",
-    "- Running smoke test.",
-    "### Blocked",
-    "- None.",
+    "### Progress:",
+    "- Updated config checksum.",
     "",
-    "### Key Decisions",
-    "- Keep port 8080.",
-    "",
-    "### Next Steps",
-    "1. Run integration tests.",
-    "",
-    "### Critical Context",
-    "- Host: staging-01.",
+    "## **Next Steps**",
+    "- Run smoke suite on staging-01.",
   ].join("\n");
 
-  const level3ProgressUnrelatedSubheadingOnly = [
-    "## Handoff Summary",
+  // Non-English summary using escaped Unicode code points (Chinese).
+  const nonEnglishSummary = [
+    "## \u76ee\u6807",
+    "\u5b8c\u6210 staging \u73af\u5883\u914d\u7f6e\u9a8c\u8bc1\u4e0e\u53d1\u5e03\u68c0\u67e5\u3002",
     "",
-    "### Goal",
-    "Deploy staging verification build.",
+    "## \u7ea6\u675f\u4e0e\u504f\u597d",
+    "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING\u3002",
     "",
-    "### Constraints & Preferences",
-    "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING.",
+    "## \u8fdb\u5c55",
+    "- \u5df2\u6821\u9a8c src/app.ts \u7aef\u53e3\u914d\u7f6e\u3002",
     "",
-    "### Progress",
-    "### Result",
-    "- This belongs to an unrelated section, not Progress.",
+    "## \u4e0b\u4e00\u6b65",
+    "- \u8fd0\u884c\u96c6\u6210\u56de\u5f52\u6d4b\u8bd5\u3002",
+  ].join("\n");
+
+  const nonEnglishAllPlaceholder = [
+    "## \u76ee\u6807",
+    "\u65e0",
     "",
-    "### Key Decisions",
-    "- Keep port 8080.",
+    "## \u7ea6\u675f",
+    "- \u65e0\u3002",
     "",
-    "### Next Steps",
-    "1. Run integration tests.",
+    "## \u8fdb\u5c55",
+    "- [ ] \u65e0",
     "",
-    "### Critical Context",
-    "- Host: staging-01.",
+    "## \u4e0b\u4e00\u6b65",
+    "\uff08\u65e0\uff09",
+    "",
+    "## \u5173\u952e\u51b3\u7b56",
+    "1. \u65e0",
+    "",
+    "## \u5173\u952e\u4e0a\u4e0b\u6587",
+    "> \u65e0",
+  ].join("\n");
+
+  const nonEnglishOneRealFivePlaceholder = [
+    "## \u76ee\u6807",
+    "\u5b8c\u6210 staging \u914d\u7f6e\u9a8c\u8bc1\u5e76\u4fdd\u7559\u7aef\u53e3 8080\u3002",
+    "",
+    "## \u7ea6\u675f",
+    "\u65e0",
+    "",
+    "## \u8fdb\u5c55",
+    "- \u65e0",
+    "",
+    "## \u5173\u952e\u51b3\u7b56",
+    "\u65e0",
+    "",
+    "## \u4e0b\u4e00\u6b65",
+    "\u65e0",
+    "",
+    "## \u5173\u952e\u4e0a\u4e0b\u6587",
+    "\u65e0",
   ].join("\n");
 
   const conversationalWithUnrelatedHeading =
     "## Result\nYou are welcome. Let me know if you need more help!";
+  const singleSectionWithBashComments = [
+    "## Result",
+    "```bash",
+    "# comment 1",
+    "# comment 2",
+    "# comment 3",
+    "# comment 4",
+    "echo staging-ok",
+    "```",
+  ].join("\n");
   const emptyHeadingsShell = [
     "## Goal",
     "## Constraints & Preferences",
@@ -3754,29 +3168,22 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     "## Critical Context",
     "Some real context here so total length is well above forty chars.",
   ].join("\n");
-  const missingConstraintsSection = VALID_PREFIX_SUMMARY.replace(
-    "## Constraints & Preferences\n- Keep backward compatibility.\n\n",
-    "",
-  );
-  const missingCriticalContextSection = VALID_PREFIX_SUMMARY.replace(
-    "\n\n## Critical Context\n- Target file: src/app.ts.",
-    "",
-  );
-  const headingsInsideBacktickFence = [
+  const prosePlusFencedTemplate = [
     "Here is the template:",
     "```markdown",
     VALID_PREFIX_SUMMARY,
     "```",
   ].join("\n");
-  const headingsInsideTildeFence = [
+  const singleBacktickFencedValid = [
+    "```markdown",
+    VALID_PREFIX_SUMMARY,
+    "```",
+  ].join("\n");
+  const singleTildeFencedValid = [
     "~~~markdown",
     VALID_PREFIX_SUMMARY,
     "~~~",
   ].join("\n");
-  const emptyProgressSubheadingsOnly = VALID_PREFIX_SUMMARY.replace(
-    "- Read README.md and src/app.ts.\n### In Progress\n- Updating src/config.ts.\n### Blocked\n- None.",
-    "### In Progress\n### Blocked",
-  );
   const allPlaceholderNoneSummary = [
     "## Goal",
     "None",
@@ -3946,30 +3353,144 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     "- None.",
   ].join("\n");
 
-  // Unit validation checks.
+  const mixedShortEnglishPlaceholders = [
+    "## Goal",
+    "None",
+    "",
+    "## Constraints & Preferences",
+    "N/A",
+    "",
+    "## Progress",
+    "Nothing",
+    "",
+    "## Next Steps",
+    "TBD",
+  ].join("\n");
+  const twoSectionShortPlaceholders = "## Goal\nNone\n\n## Next Steps\nN/A";
+  const singleLetterStubsSummary = [
+    "## Goal",
+    "a",
+    "",
+    "## Constraints & Preferences",
+    "b",
+    "",
+    "## Progress",
+    "c",
+    "",
+    "## Next Steps",
+    "d",
+  ].join("\n");
+  const mixedShortNonEnglishPlaceholders = [
+    "## \u76ee\u6807",
+    "\u65e0",
+    "",
+    "## \u7ea6\u675f\u4e0e\u504f\u597d",
+    "\u6682\u65e0",
+    "",
+    "## \u8fdb\u5c55",
+    "\u65e0",
+    "",
+    "## \u4e0b\u4e00\u6b65",
+    "\u6682\u65e0",
+  ].join("\n");
+  const conciseSingleSectionCjkSummary =
+    "## \u539f\u59cb\u8bf7\u6c42\n\u4fee\u590d\u767b\u5f55\u6309\u94ae";
+  const textFencedNoneStub = "```text\n## Goal\nNone\n```";
+  const txtFencedEmptyHeadings =
+    "```txt\n## Goal\n## Progress\n## Next Steps\n```";
+  const plaintextFencedNoneStub = "```plaintext\n## Goal\nNone\n```";
+  const textFencedValidSummary = ["```text", VALID_PREFIX_SUMMARY, "```"].join(
+    "\n",
+  );
+  const txtFencedValidSummary = ["```txt", VALID_PREFIX_SUMMARY, "```"].join(
+    "\n",
+  );
+  const bashFencedHashComments = [
+    "```bash",
+    "# heading 1",
+    "# heading 2",
+    "# heading 3",
+    "# heading 4",
+    "echo staging-ok",
+    "```",
+  ].join("\n");
+
+  // Group C structural validation checks.
   expect(isValidPrefixCompactionSummary(VALID_PREFIX_SUMMARY)).toBe(true);
   expect(isValidPrefixCompactionSummary(shiftedValidSummary)).toBe(true);
-  expect(isValidPrefixCompactionSummary(level3ProgressSubheadingsSummary)).toBe(
+  expect(isValidPrefixCompactionSummary(variantHeadingsSummary)).toBe(true);
+  expect(isValidPrefixCompactionSummary(nonEnglishSummary)).toBe(true);
+  expect(isValidPrefixCompactionSummary(nonEnglishOneRealFivePlaceholder)).toBe(
     true,
   );
-  expect(
-    isValidPrefixCompactionSummary(level3ProgressUnrelatedSubheadingOnly),
-  ).toBe(false);
+  expect(isValidPrefixCompactionSummary(singleBacktickFencedValid)).toBe(true);
+  expect(isValidPrefixCompactionSummary(singleTildeFencedValid)).toBe(true);
+  expect(isValidPrefixCompactionSummary(textFencedValidSummary)).toBe(true);
+  expect(isValidPrefixCompactionSummary(txtFencedValidSummary)).toBe(true);
   expect(isValidPrefixCompactionSummary(mixedRealAndNoneSummary)).toBe(true);
   expect(isValidPrefixCompactionSummary(mixedRealAndQuotedNoneSummary)).toBe(
     true,
   );
+
   expect(isValidPrefixCompactionSummary(allPlaceholderNoneSummary)).toBe(false);
+  expect(isValidPrefixCompactionSummary(nonEnglishAllPlaceholder)).toBe(false);
+  expect(isValidPrefixCompactionSummary(mixedShortEnglishPlaceholders)).toBe(
+    false,
+  );
+  expect(isValidPrefixCompactionSummary(twoSectionShortPlaceholders)).toBe(
+    false,
+  );
+  expect(isValidPrefixCompactionSummary(singleLetterStubsSummary)).toBe(false);
+  expect(isValidPrefixCompactionSummary(mixedShortNonEnglishPlaceholders)).toBe(
+    false,
+  );
   expect(isValidPrefixCompactionSummary(fencedNoneSummary)).toBe(false);
   expect(isValidPrefixCompactionSummary(allTaskBoxPlaceholderSummary)).toBe(
     false,
   );
   expect(isValidPrefixCompactionSummary(allQuotedNoneSummary)).toBe(false);
+  expect(
+    isValidPrefixCompactionSummary(conversationalWithUnrelatedHeading),
+  ).toBe(false);
+  expect(isValidPrefixCompactionSummary(singleSectionWithBashComments)).toBe(
+    false,
+  );
+  expect(
+    extractNormalizedMarkdownSections(singleSectionWithBashComments)
+      .headedBodies,
+  ).toHaveLength(1);
+  expect(isValidPrefixCompactionSummary(bashFencedHashComments)).toBe(false);
+  expect(
+    extractNormalizedMarkdownSections(bashFencedHashComments).headedBodies,
+  ).toHaveLength(0);
+  expect(isValidPrefixCompactionSummary(emptyHeadingsShell)).toBe(false);
+  expect(isValidPrefixCompactionSummary(bareMarkersShell)).toBe(false);
+  expect(isValidPrefixCompactionSummary(prosePlusFencedTemplate)).toBe(false);
+  expect(isValidPrefixCompactionSummary(null)).toBe(false);
+
+  // Group B substantive text checks.
   expect(hasSubstantiveCompactionText("")).toBe(false);
   expect(hasSubstantiveCompactionText("   \n\t  ")).toBe(false);
   expect(hasSubstantiveCompactionText(null)).toBe(false);
   expect(hasSubstantiveCompactionText(emptyHeadingsShell)).toBe(false);
   expect(hasSubstantiveCompactionText(allPlaceholderNoneSummary)).toBe(false);
+  expect(hasSubstantiveCompactionText(nonEnglishAllPlaceholder)).toBe(false);
+  expect(hasSubstantiveCompactionText(mixedShortEnglishPlaceholders)).toBe(
+    false,
+  );
+  expect(hasSubstantiveCompactionText(twoSectionShortPlaceholders)).toBe(false);
+  expect(hasSubstantiveCompactionText(singleLetterStubsSummary)).toBe(false);
+  expect(hasSubstantiveCompactionText(mixedShortNonEnglishPlaceholders)).toBe(
+    false,
+  );
+  expect(hasSubstantiveCompactionText(conciseSingleSectionCjkSummary)).toBe(
+    true,
+  );
+  expect(hasSubstantiveCompactionText(textFencedNoneStub)).toBe(false);
+  expect(hasSubstantiveCompactionText(txtFencedEmptyHeadings)).toBe(false);
+  expect(hasSubstantiveCompactionText(plaintextFencedNoneStub)).toBe(false);
+  expect(hasSubstantiveCompactionText(textFencedValidSummary)).toBe(true);
+  expect(hasSubstantiveCompactionText(txtFencedValidSummary)).toBe(true);
   expect(hasSubstantiveCompactionText(fencedNoneSummary)).toBe(false);
   expect(hasSubstantiveCompactionText(allTaskBoxPlaceholderSummary)).toBe(
     false,
@@ -3982,12 +3503,17 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
   expect(hasSubstantiveCompactionText('("None")')).toBe(false);
   expect(hasSubstantiveCompactionText('- "None"')).toBe(false);
   expect(hasSubstantiveCompactionText('*"None"*')).toBe(false);
+  expect(hasSubstantiveCompactionText("## \u76ee\u6807\n\u65e0")).toBe(false);
+  expect(hasSubstantiveCompactionText("## \u76ee\u6807\n\u6682\u65e0")).toBe(
+    false,
+  );
   expect(hasSubstantiveCompactionText('"None" is not allowed')).toBe(true);
   expect(hasSubstantiveCompactionText('"Keep staging"')).toBe(true);
   expect(hasSubstantiveCompactionText('"None" / "Staging"')).toBe(true);
   expect(hasSubstantiveCompactionText(mixedRealAndQuotedNoneSummary)).toBe(
     true,
   );
+  expect(hasSubstantiveCompactionText(nonEnglishSummary)).toBe(true);
   expect(hasSubstantiveCompactionText(singleMarkdownFencedAllNone)).toBe(false);
   expect(hasSubstantiveCompactionText(singleMdFencedAllNone)).toBe(false);
   expect(hasSubstantiveCompactionText(singlePlainFencedAllNone)).toBe(false);
@@ -4030,23 +3556,71 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
   ).toBe("hello");
   expect(extractAssistantText({ content: "  world  " })).toBe("world");
   expect(extractAssistantText({ content: [] })).toBe("");
-  expect(
-    isValidPrefixCompactionSummary(conversationalWithUnrelatedHeading),
-  ).toBe(false);
-  expect(isValidPrefixCompactionSummary(emptyHeadingsShell)).toBe(false);
-  expect(isValidPrefixCompactionSummary(bareMarkersShell)).toBe(false);
-  expect(isValidPrefixCompactionSummary(missingConstraintsSection)).toBe(false);
-  expect(isValidPrefixCompactionSummary(missingCriticalContextSection)).toBe(
-    false,
-  );
-  expect(isValidPrefixCompactionSummary(headingsInsideBacktickFence)).toBe(
-    false,
-  );
-  expect(isValidPrefixCompactionSummary(headingsInsideTildeFence)).toBe(false);
-  expect(isValidPrefixCompactionSummary(emptyProgressSubheadingsOnly)).toBe(
-    false,
-  );
-  expect(isValidPrefixCompactionSummary(null)).toBe(false);
+});
+
+it("accepts English, non-English, variant-heading, and markdown-fenced summaries in 1 Group C request and falls back on invalid replies or KV resets", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+
+  const nonEnglishSummary = [
+    "## \u76ee\u6807",
+    "\u5b8c\u6210 staging \u73af\u5883\u914d\u7f6e\u9a8c\u8bc1\u4e0e\u53d1\u5e03\u68c0\u67e5\u3002",
+    "",
+    "## \u7ea6\u675f\u4e0e\u504f\u597d",
+    "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING\u3002",
+    "",
+    "## \u8fdb\u5c55",
+    "- \u5df2\u6821\u9a8c src/app.ts \u7aef\u53e3\u914d\u7f6e\u3002",
+    "",
+    "## \u4e0b\u4e00\u6b65",
+    "- \u8fd0\u884c\u96c6\u6210\u56de\u5f52\u6d4b\u8bd5\u3002",
+  ].join("\n");
+  const variantHeadingsSummary = [
+    "## 1. **Goal**",
+    "Deploy staging verification build.",
+    "",
+    "## 2. Constraints and Preferences",
+    "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING.",
+    "",
+    "### Progress:",
+    "- Verified config checksum.",
+    "",
+    "## **Next Steps**",
+    "- Run smoke test on staging-01.",
+  ].join("\n");
+  const markdownFencedSummary = [
+    "```markdown",
+    VALID_PREFIX_SUMMARY,
+    "```",
+  ].join("\n");
+  const nonEnglishAllPlaceholder = [
+    "## \u76ee\u6807",
+    "\u65e0",
+    "",
+    "## \u7ea6\u675f",
+    "- \u65e0\u3002",
+    "",
+    "## \u8fdb\u5c55",
+    "- [ ] \u65e0",
+    "",
+    "## \u4e0b\u4e00\u6b65",
+    "\uff08\u65e0\uff09",
+  ].join("\n");
+  const singleSectionBashComments = [
+    "## Result",
+    "```bash",
+    "# heading 1",
+    "# heading 2",
+    "# heading 3",
+    "# heading 4",
+    "echo done",
+    "```",
+  ].join("\n");
+  const prosePlusFencedTemplate = [
+    "Here is the template:",
+    "```markdown",
+    VALID_PREFIX_SUMMARY,
+    "```",
+  ].join("\n");
 
   let nowMs = 11_000_000;
   const makeLocalCtx = (replyText: string, onGroupC?: () => void) => ({
@@ -4078,8 +3652,7 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     abort: () => undefined,
   });
 
-  // 1. All rejected Group C outputs fall back cleanly to Group B, preserving
-  // earlier constraints.
+  // 1. Rejected Group C outputs fall back cleanly to Group B.
   for (const rejected of [
     {
       name: "plain conversational reply",
@@ -4087,23 +3660,19 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     },
     {
       name: "unrelated ## Result conversational reply",
-      text: conversationalWithUnrelatedHeading,
+      text: "## Result\nYou are welcome. Let me know if you need more help!",
     },
     {
-      name: "empty headings shell",
-      text: emptyHeadingsShell,
+      name: "1-section reply with # comments inside bash fence",
+      text: singleSectionBashComments,
     },
     {
-      name: "missing Constraints & Preferences section",
-      text: missingConstraintsSection,
+      name: "prose plus fenced template",
+      text: prosePlusFencedTemplate,
     },
     {
-      name: "missing Critical Context section",
-      text: missingCriticalContextSection,
-    },
-    {
-      name: "headings hidden inside fenced code block",
-      text: headingsInsideBacktickFence,
+      name: "non-English all-placeholder template",
+      text: nonEnglishAllPlaceholder,
     },
   ]) {
     const harness = createMockPi(["read"]);
@@ -4143,15 +3712,13 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     );
   }
 
-  // 2. Standard ##, shifted ### (under ## Handoff Summary), and mixed real+None
-  // 6-section summaries are accepted in 1 Group C request without calling Group B.
+  // 2. Valid English, non-English, variant-heading, and single-fenced summaries
+  // all succeed in 1 Group C request without calling Group B.
   for (const accepted of [
-    { name: "standard ## 6-section handoff", text: VALID_PREFIX_SUMMARY },
-    { name: "shifted ### 6-section handoff", text: shiftedValidSummary },
-    {
-      name: "mixed real content with None placeholders",
-      text: mixedRealAndNoneSummary,
-    },
+    { name: "standard English handoff", text: VALID_PREFIX_SUMMARY },
+    { name: "non-English CJK handoff", text: nonEnglishSummary },
+    { name: "variant headings handoff", text: variantHeadingsSummary },
+    { name: "single enclosing markdown fence", text: markdownFencedSummary },
   ]) {
     const harness = createMockPi(["read"]);
     let groupCCalls = 0;
@@ -4220,9 +3787,148 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
     expect(fallbackCalls, resetEvent).toBe(1);
     expect(res.compaction?.summary, resetEvent).toContain(resetEvent);
   }
+});
 
-  // 4. Real loopback HTTP/SSE + SessionManager disk-reload coverage for all
-  // placeholder/empty Group C and Group B combinations (plus 2-pass split latch).
+it("rejects empty and placeholder-only summaries across Group C, Group B, and split passes over real loopback wire without committing a checkpoint", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+  let nowMs = 11_500_000;
+  const allPlaceholderNoneSummary = [
+    "## Goal",
+    "None",
+    "",
+    "## Constraints & Preferences",
+    "- None.",
+    "",
+    "## Progress",
+    "### Done",
+    "- **None**",
+    "### In Progress",
+    "(None);",
+    "### Blocked",
+    "`None`",
+    "",
+    "## Key Decisions",
+    "_None._",
+    "",
+    "## Next Steps",
+    "1. None",
+    "",
+    "## Critical Context",
+    "> None.",
+  ].join("\n");
+  const allQuotedNoneSummary = [
+    "## Goal",
+    '"None"',
+    "",
+    "## Constraints & Preferences",
+    '- "None".',
+    "",
+    "## Progress",
+    "### Done",
+    "- 'None'",
+    "### In Progress",
+    '- ("None")',
+    "### Blocked",
+    '- *"None"*',
+    "",
+    "## Key Decisions",
+    '"None."',
+    "",
+    "## Next Steps",
+    '- "None"',
+    "",
+    "## Critical Context",
+    '"None"',
+  ].join("\n");
+  const allTaskBoxPlaceholderSummary = [
+    "## Goal",
+    "(none)",
+    "",
+    "## Constraints & Preferences",
+    "- (none)",
+    "",
+    "## Progress",
+    "### Done",
+    "- [x] (none)",
+    "### In Progress",
+    "- [ ] (none)",
+    "### Blocked",
+    "- [X] None.",
+    "",
+    "## Key Decisions",
+    "> - [x] (none)",
+    "",
+    "## Next Steps",
+    "1. [ ] (none)",
+    "",
+    "## Critical Context",
+    "- [ ]",
+  ].join("\n");
+  const fencedNoneSummary = [
+    "## Goal",
+    "None",
+    "",
+    "## Constraints & Preferences",
+    "- None.",
+    "",
+    "## Progress",
+    "### Done",
+    "- None",
+    "",
+    "## Key Decisions",
+    "None",
+    "",
+    "## Next Steps",
+    "None",
+    "",
+    "## Critical Context",
+    "```",
+    "None",
+    "```",
+  ].join("\n");
+  const nonEnglishAllPlaceholder = [
+    "## \u76ee\u6807",
+    "\u65e0",
+    "",
+    "## \u7ea6\u675f",
+    "- \u65e0\u3002",
+    "",
+    "## \u8fdb\u5c55",
+    "- [ ] \u65e0",
+    "",
+    "## \u4e0b\u4e00\u6b65",
+    "\uff08\u65e0\uff09",
+  ].join("\n");
+  const singleMarkdownFencedAllNone = [
+    "```markdown",
+    allPlaceholderNoneSummary,
+    "```",
+  ].join("\n");
+  const mixedRealAndNoneSummary = [
+    "## Goal",
+    "Finish MIGRATE-AUTH-TOKENS-V2 rollout on staging.",
+    "",
+    "## Constraints & Preferences",
+    "- DO-NOT-DEPLOY-EXCEPT-ON-STAGING.",
+    "",
+    "## Progress",
+    "### Done",
+    "- Updated token issuer config.",
+    "### In Progress",
+    "- Running staging smoke checks.",
+    "### Blocked",
+    "- None.",
+    "",
+    "## Key Decisions",
+    "None",
+    "",
+    "## Next Steps",
+    "- Verify refresh token rotation.",
+    "",
+    "## Critical Context",
+    "- None.",
+  ].join("\n");
+
   const constraintMarker = "DO-NOT-DEPLOY-EXCEPT-ON-STAGING";
   const taskMarker = "MIGRATE-AUTH-TOKENS-V2";
   const seededMessages: TestMessage[] = [
@@ -4410,8 +4116,64 @@ it("validates all 6 nonempty handoff sections in Group C and invalidates hot KV 
       expectCheckpoint: false,
     },
     {
+      name: "Group C non-English all-placeholder -> Group B non-English all-placeholder cancels without checkpoint",
+      replies: [() => nonEnglishAllPlaceholder, () => nonEnglishAllPlaceholder],
+      expectedRequests: 2,
+      expectCheckpoint: false,
+    },
+    {
       name: "Group C mixed real content + None accepted in 1 request",
       replies: [() => mixedRealAndNoneSummary],
+      expectedRequests: 1,
+      expectCheckpoint: true,
+    },
+    {
+      name: "Group C non-English summary accepted in 1 request",
+      replies: [
+        () =>
+          [
+            "## \u76ee\u6807",
+            `\u5b8c\u6210 ${taskMarker} \u9884\u53d1\u5e03\u9a8c\u8bc1\u3002`,
+            "",
+            "## \u7ea6\u675f\u4e0e\u504f\u597d",
+            `- ${constraintMarker}`,
+            "",
+            "## \u8fdb\u5c55",
+            "- \u5df2\u68c0\u67e5\u914d\u7f6e\u6587\u4ef6\u3002",
+            "",
+            "## \u4e0b\u4e00\u6b65",
+            "- \u8fd0\u884c\u56de\u5f52\u6d4b\u8bd5\u3002",
+          ].join("\n"),
+      ],
+      expectedRequests: 1,
+      expectCheckpoint: true,
+    },
+    {
+      name: "Group C variant headings summary accepted in 1 request",
+      replies: [
+        () =>
+          [
+            "## 1. **Goal**",
+            `Finish ${taskMarker} rollout on staging.`,
+            "",
+            "## 2. Constraints and Preferences",
+            `- ${constraintMarker}`,
+            "",
+            "### Progress:",
+            "- Verified staging token config.",
+            "",
+            "## **Next Steps**",
+            "- Verify refresh token rotation.",
+          ].join("\n"),
+      ],
+      expectedRequests: 1,
+      expectCheckpoint: true,
+    },
+    {
+      name: "Group C single enclosing markdown fence accepted in 1 request",
+      replies: [
+        () => ["```markdown", mixedRealAndNoneSummary, "```"].join("\n"),
+      ],
       expectedRequests: 1,
       expectCheckpoint: true,
     },
@@ -4845,10 +4607,13 @@ it("skips one duplicate pre-run threshold check after post_run local too_long ca
       expect(compactCalls, mode).toBe(3);
     }
   }
+});
 
-  // Case 4: Real-wire post_run invalid-summary cancellation also arms the
-  // one-shot pre-run skip across warm all-None, cold empty, and 2-part split
-  // pass-1 invalid fallback, while HTTP 503 transport failure never arms it
+it("arms one-shot pre-run skip after real-wire post_run invalid-summary and length_exhausted cancellations while letting HTTP 503 retry", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+
+  // Real-wire post_run invalid-summary and length_exhausted cancellations arm
+  // the one-shot pre-run skip, while HTTP 503 transport failure never arms it
   // and model/branch/session/overflow/manual changes still run compaction.
   const allNoneSummary = [
     "## Goal",
@@ -5254,12 +5019,10 @@ it("skips one duplicate pre-run threshold check after post_run local too_long ca
       expect(resAfter503.compaction).toBeDefined();
       expect(wireRequests).toBe(3);
 
-      // Post-run threshold length_exhausted (merged request + split history
-      // retry both hitting finish_reason: "length" at completion_tokens: 2048)
-      // also arms the one-shot pre-run skip (2 post-run + 0 pre-run requests),
-      // while remaining strictly one-shot, respecting model/branch/session/
-      // overflow/manual invalidations, and leaving overflow length_exhausted ->
-      // Group D emergency compaction intact.
+      // Post-run threshold length_exhausted also arms the one-shot pre-run
+      // skip (2 post-run + 0 pre-run requests), while remaining strictly
+      // one-shot and respecting model/branch/session/overflow/manual
+      // invalidations.
       const writeLengthExhaustedReply: WireHandler = (res, count) => {
         writeSseCompletion(res, {
           id: `chatcmpl_skip_len_${count}`,
@@ -5392,7 +5155,7 @@ it("skips one duplicate pre-run threshold check after post_run local too_long ca
         if (mode === "session_start" || mode === "session_tree") {
           await h.emit(mode, {}, c);
         }
-        // Keep length_exhausted active for overflow to prove Group D still runs.
+        // Keep length_exhausted active for overflow to prove overflow is never skipped.
         if (mode !== "overflow") {
           activeWireHandler = writeValidReply;
         }
@@ -5436,10 +5199,8 @@ it("skips one duplicate pre-run threshold check after post_run local too_long ca
           expect(nextRes, `length-skip:${mode}`).toBeUndefined();
           expect(wireRequests, `length-skip:${mode}`).toBe(2);
         } else if (mode === "overflow") {
-          expect(nextRes?.cancel, `length-skip:${mode}`).toBeUndefined();
-          expect(nextRes?.compaction?.summary, `length-skip:${mode}`).toContain(
-            "Emergency Local Context Summary",
-          );
+          expect(nextRes, `length-skip:${mode}`).toEqual({ cancel: true });
+          expect(nextRes?.compaction, `length-skip:${mode}`).toBeUndefined();
           expect(wireRequests, `length-skip:${mode}`).toBe(4);
         } else {
           expect(nextRes?.compaction, `length-skip:${mode}`).toBeDefined();
@@ -5668,9 +5429,9 @@ it("retries failed consolidated local Group B compaction using the admitted orig
 
   // Consecutive HTTP 413s during proactive threshold compaction (both merged
   // attempt and split history retry exceed a 60 KiB wire limit while fitting
-  // the 16,794 safe limit) must cancel cleanly without writing a lossy Group D
-  // checkpoint, without emitting linger.compaction_failure, and without aborting,
-  // preserving the earliest constraint when the session is reopened from disk.
+  // the 16,794 safe limit) must cancel cleanly without writing a lossy
+  // checkpoint, without emitting linger.compaction_failure, and without
+  // aborting, preserving the earliest constraint when reopened from disk.
   const longHistoryPairs: TestMessage[] = [
     {
       role: "user",
@@ -5795,7 +5556,8 @@ it("retries failed consolidated local Group B compaction using the admitted orig
       expect(reopened.entries.some((e) => e.type === "compaction")).toBe(false);
       expect(JSON.stringify(reopened.messages)).toContain(constraintToken);
 
-      // Positive control: sustained 413s during overflow still reach Group D.
+      // Positive control: sustained 413s during mid-run overflow cancel cleanly
+      // through the phase-aware fail-fast path without writing a lossy checkpoint.
       consecutive413Bodies.length = 0;
       const overflowRes = (await harness.emit(
         "session_before_compact",
@@ -5806,11 +5568,17 @@ it("retries failed consolidated local Group B compaction using the admitted orig
         ctx,
       )) as BeforeCompactReturn;
       expect(consecutive413Bodies).toHaveLength(2);
-      expect(overflowRes.cancel).toBeUndefined();
-      expect(overflowRes.compaction).toBeDefined();
-      expect(overflowRes.compaction?.firstKeptEntryId).toBe(keptEntryId);
-      expect(statuses).toEqual([]);
-      expect(abortCount).toBe(0);
+      expect(overflowRes).toEqual({ cancel: true });
+      expect(overflowRes.compaction).toBeUndefined();
+      expect(statuses).toHaveLength(1);
+      expect(abortCount).toBe(1);
+      const reopenedAfterOverflow = reloadProjection();
+      expect(
+        reopenedAfterOverflow.entries.some((e) => e.type === "compaction"),
+      ).toBe(false);
+      expect(JSON.stringify(reopenedAfterOverflow.messages)).toContain(
+        constraintToken,
+      );
     },
   );
 });
@@ -5871,7 +5639,7 @@ it.each([
   },
 );
 
-it("cancels without Group D on real loopback SSE stream drops and finish_reason network_error while allowing HTTP 413 and length_exhausted on overflow", async () => {
+it("cancels through the phase-aware path on real loopback SSE drops, finish_reason network_error, HTTP 413, and length_exhausted on overflow", async () => {
   const { COMPACTION_FAILURE_STATUS_KEY, registerCompactionGuard } =
     await loadPiMcp();
 
@@ -5921,8 +5689,8 @@ it("cancels without Group D on real loopback SSE stream drops and finish_reason 
         finishReason: "length",
         usage: {
           prompt_tokens: 5000,
-          completion_tokens: 2048,
-          total_tokens: 7048,
+          completion_tokens: 8192,
+          total_tokens: 13192,
         },
       });
     },
@@ -5952,18 +5720,33 @@ it("cancels without Group D on real loopback SSE stream drops and finish_reason 
         tokensBefore: 12000,
       });
 
-      // 1. Both mid-stream SSE failure modes must cancel cleanly without writing
-      // a Group D checkpoint and without authorizing a retry.
-      for (const sseMode of [
-        "truncated-sse",
-        "network-error-finish-reason",
-      ] as const) {
-        currentMode = sseMode;
+      for (const mode of [
+        {
+          name: "truncated-sse" as const,
+          expectedRequests: 1,
+          expectedStatus: "failed",
+        },
+        {
+          name: "network-error-finish-reason" as const,
+          expectedRequests: 1,
+          expectedStatus: "failed",
+        },
+        {
+          name: "http-413-too-long" as const,
+          expectedRequests: 2,
+          expectedStatus: "unexecutable",
+        },
+        {
+          name: "length-exhausted" as const,
+          expectedRequests: 2,
+          expectedStatus: "failed",
+        },
+      ]) {
+        currentMode = mode.name;
         requestCount = 0;
         const harness = createMockPi(["read"]);
         const statuses: Array<{ key: string; text: string }> = [];
         let abortCount = 0;
-        // Uses real default compactFn from @earendil-works/pi-coding-agent.
         registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
         const ctx = {
           model: wireModel,
@@ -5979,7 +5762,6 @@ it("cancels without Group D on real loopback SSE stream drops and finish_reason 
           },
         };
 
-        // Simulate post-run overflow recovery right after a failed provider turn.
         await harness.emit("agent_start", {}, ctx);
         await harness.emit(
           "agent_end",
@@ -5998,69 +5780,24 @@ it("cancels without Group D on real loopback SSE stream drops and finish_reason 
           ctx,
         )) as BeforeCompactReturn;
 
-        expect(requestCount, sseMode).toBe(1);
-        expect(res.compaction, sseMode).toBeUndefined();
-        expect(res.cancel, sseMode).toBe(true);
-        expect(abortCount, sseMode).toBe(0);
-        expect(statuses, sseMode).toHaveLength(1);
-        expect(statuses[0]?.key, sseMode).toBe(COMPACTION_FAILURE_STATUS_KEY);
-        expect(JSON.parse(statuses[0]!.text), sseMode).toMatchObject({
+        expect(requestCount, mode.name).toBe(mode.expectedRequests);
+        expect(res.compaction, mode.name).toBeUndefined();
+        expect(res.cancel, mode.name).toBe(true);
+        expect(abortCount, mode.name).toBe(0);
+        expect(statuses, mode.name).toHaveLength(1);
+        expect(statuses[0]?.key, mode.name).toBe(COMPACTION_FAILURE_STATUS_KEY);
+        expect(JSON.parse(statuses[0]!.text), mode.name).toMatchObject({
           code: "context_too_long",
-          status: "failed",
+          status: mode.expectedStatus,
           reason: "overflow",
           abortRequested: false,
         });
-      }
-
-      // 2. Positive controls: HTTP 413 (unexecutable too_long) and genuine
-      // length_exhausted on overflow DO commit Group D emergency compaction.
-      for (const positiveMode of [
-        "http-413-too-long",
-        "length-exhausted",
-      ] as const) {
-        currentMode = positiveMode;
-        requestCount = 0;
-        const harness = createMockPi(["read"]);
-        const statuses: Array<{ key: string; text: string }> = [];
-        registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
-        const ctx = {
-          model: wireModel,
-          thinkingLevel: "high",
-          modelRegistry,
-          ui: {
-            setStatus: (key: string, text: string) => {
-              statuses.push({ key, text });
-            },
-          },
-          abort: () => undefined,
-        };
-
-        const res = (await harness.emit(
-          "session_before_compact",
-          {
-            reason: "overflow",
-            preparation: overflowPrep,
-          },
-          ctx,
-        )) as BeforeCompactReturn;
-
-        expect(requestCount, positiveMode).toBe(2);
-        expect(res.cancel, positiveMode).toBeUndefined();
-        expect(res.compaction, positiveMode).toBeDefined();
-        expect(res.compaction?.firstKeptEntryId, positiveMode).toBe(
-          "entry-kept-1",
-        );
-        expect(res.compaction?.summary, positiveMode).toContain(
-          "DO-NOT-DEPLOY-EXCEPT-ON-STAGING",
-        );
-        expect(statuses, positiveMode).toEqual([]);
       }
     },
   );
 });
 
-it("carries forward readFiles and modifiedFiles from Group C and Group D checkpoints into consecutive compactions", async () => {
-  const { buildEmergencyLocalCompaction } = await loadLocalCompaction();
+it("carries forward readFiles and modifiedFiles from Group C checkpoints into consecutive compactions", async () => {
   const { carryManagedCompactionFileOps, registerCompactionGuard } =
     await loadPiMcp();
 
@@ -6142,36 +5879,6 @@ it("carries forward readFiles and modifiedFiles from Group C and Group D checkpo
   ]);
   expect([...carriedFromGroupC.fileOps.edited]).toEqual(["src/first.ts"]);
   expect([...carriedFromGroupC.fileOps.written]).toEqual(["src/second.ts"]);
-
-  // Carry forward from a Group D emergency checkpoint into a third compaction.
-  const emergency = buildEmergencyLocalCompaction(carriedFromGroupC);
-  expect(emergency?.details).toEqual({
-    readFiles: ["docs/guide.md", "docs/spec.md"],
-    modifiedFiles: ["src/first.ts", "src/second.ts"],
-  });
-  const thirdPrep = makeSplitPreparation({
-    fileOps: {
-      read: new Set<string>(["docs/third.md"]),
-      written: new Set<string>(),
-      edited: new Set<string>(),
-    },
-  });
-  const carriedFromGroupD = carryManagedCompactionFileOps(thirdPrep, [
-    {
-      type: "compaction",
-      fromHook: true,
-      details: emergency?.details,
-    },
-  ]);
-  expect([...carriedFromGroupD.fileOps.read].sort()).toEqual([
-    "docs/guide.md",
-    "docs/spec.md",
-    "docs/third.md",
-  ]);
-  expect([...carriedFromGroupD.fileOps.edited].sort()).toEqual([
-    "src/first.ts",
-    "src/second.ts",
-  ]);
 });
 
 it("clips single-turn split compactions (empty messagesToSummarize) on retry instead of resending an identical unclipped payload", async () => {
@@ -6286,12 +5993,10 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
   // Disk-backed reload verification for empty-history single-turn split
   // overflow recovery under a 60 KiB wire HTTP 413 limit:
   // (a) No prior history: constraint placed after char 400 of the first user
-  //     message survives Attempt 1 clipping and disk reopen (avoiding Group D's
-  //     400-char user cap).
+  //     message survives Attempt 1 clipping and disk reopen.
   // (b) Long previousSummary (> 1,800 chars, unique constraint near the start):
   //     Pi carries the full previousSummary forward alongside the clipped
-  //     turn-prefix summary so BOTH constraints survive disk reopen (avoiding
-  //     Group D's 1,600-char tail-only previousSummary truncation).
+  //     turn-prefix summary so BOTH constraints survive disk reopen.
   const turnConstraint = "CURRENT-TURN-CONSTRAINT-AFTER-400";
   const prevConstraint = "PREV-SUMMARY-CONSTRAINT-NO-PROD-MIGRATION";
   const userMessageWithLateConstraint = `Context preamble: ${"p".repeat(420)} Must keep ${turnConstraint} across overflow recovery.`;
@@ -6451,9 +6156,6 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
         expect(attempt1Bytes, variant.name).toBeLessThanOrEqual(61_440);
         expect(res.cancel, variant.name).toBeUndefined();
         expect(res.compaction, variant.name).toBeDefined();
-        expect(res.compaction?.summary, variant.name).not.toContain(
-          "Emergency Local Context Summary",
-        );
         expect(res.compaction?.summary, variant.name).toContain(turnConstraint);
         if (variant.previousSummary !== undefined) {
           expect(res.compaction?.summary, variant.name).toContain(
@@ -6692,7 +6394,7 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
               evaluateCompactionAdmission(oversizedPrep, 24576).executable,
               label,
             ).toBe(false);
-            const resolvedPrep = resolveLocalGroupBPreparation(
+            const resolvedSelection = resolveLocalGroupBPreparation(
               {
                 preparation: oversizedPrep,
                 effectivePreparation: oversizedPrep,
@@ -6700,6 +6402,8 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
               },
               { evaluateCompactionAdmission, clipCompactionPreparation },
             );
+            const resolvedPrep = resolvedSelection.preparation;
+            expect(resolvedSelection.alreadyClipped, label).toBe(true);
             expect(
               evaluateCompactionAdmission(resolvedPrep, 24576).executable,
               label,
@@ -6766,9 +6470,6 @@ it("clips single-turn split compactions (empty messagesToSummarize) on retry ins
             expect(winningBody, label).toContain(turnConstraint);
             expect(res.cancel, label).toBeUndefined();
             expect(res.compaction, label).toBeDefined();
-            expect(res.compaction?.summary, label).not.toContain(
-              "Emergency Local Context Summary",
-            );
             expect(res.compaction?.summary, label).toContain(taskMarker);
             expect(res.compaction?.summary, label).toContain(turnConstraint);
             if (variant.previousSummary !== undefined) {
@@ -7084,10 +6785,12 @@ it("preserves history and the active turn across local clipping, retries and rel
               ).toBe(false);
             }
 
-            const resolved = resolveLocalGroupBPreparation(
+            const resolvedSelection = resolveLocalGroupBPreparation(
               { preparation, effectivePreparation, contextWindow: 24576 },
               { evaluateCompactionAdmission, clipCompactionPreparation },
             );
+            const resolved = resolvedSelection.preparation;
+            expect(resolvedSelection.alreadyClipped, label).toBe(true);
             expect(resolved.isSplitTurn, label).toBe(split && !retrying);
             if (resolved.isSplitTurn) {
               expect(resolved.turnPrefixMessages[0], label).toEqual(turn[0]);
@@ -7160,9 +6863,6 @@ it("preserves history and the active turn across local clipping, retries and rel
             expect(successful.at(-1), label).toContain(turnConstraint);
             expect(res.cancel, label).toBeUndefined();
             expect(res.compaction, label).toBeDefined();
-            expect(res.compaction?.summary, label).not.toContain(
-              "Emergency Local Context Summary",
-            );
             const reopened = persistAndReloadProjection(res.compaction!);
             const projectedJson = JSON.stringify(reopened.messages);
             expect(projectedJson, label).toContain(priorConstraint);
@@ -7187,7 +6887,7 @@ it("preserves history and the active turn across local clipping, retries and rel
         messagesToSummarize: requests,
         turnPrefixMessages: [],
       });
-      const retained = resolveLocalGroupBPreparation(
+      const retainedSelection = resolveLocalGroupBPreparation(
         {
           preparation: crowded,
           effectivePreparation: crowded,
@@ -7195,6 +6895,8 @@ it("preserves history and the active turn across local clipping, retries and rel
         },
         { evaluateCompactionAdmission, clipCompactionPreparation },
       );
+      const retained = retainedSelection.preparation;
+      expect(retainedSelection.alreadyClipped).toBe(true);
       expect(evaluateCompactionAdmission(crowded, 24576).executable).toBe(
         false,
       );
@@ -7255,7 +6957,7 @@ it("preserves history and the active turn across local clipping, retries and rel
           expect(admissionC.executable, label).toBe(false);
           expect(admissionC.tier, label).toBe(2);
 
-          const resolvedC = resolveLocalGroupBPreparation(
+          const resolvedCSelection = resolveLocalGroupBPreparation(
             {
               preparation: prepC,
               effectivePreparation: prepC,
@@ -7263,6 +6965,8 @@ it("preserves history and the active turn across local clipping, retries and rel
             },
             { evaluateCompactionAdmission, clipCompactionPreparation },
           );
+          const resolvedC = resolvedCSelection.preparation;
+          expect(resolvedCSelection.alreadyClipped, label).toBe(true);
           expect(
             evaluateCompactionAdmission(resolvedC, 24576).executable,
             label,
@@ -7307,9 +7011,6 @@ it("preserves history and the active turn across local clipping, retries and rel
           expect(recordedBodies[0], label).toContain(prevConstraint);
           expect(res.cancel, label).toBeUndefined();
           expect(res.compaction, label).toBeDefined();
-          expect(res.compaction?.summary, label).not.toContain(
-            "Emergency Local Context Summary",
-          );
 
           const reopened = persistAndReloadProjection(res.compaction!);
           expect(
@@ -7322,6 +7023,596 @@ it("preserves history and the active turn across local clipping, retries and rel
           expect(projectedJson, label).toContain(turnConstraint);
           expect(projectedJson, label).toContain(prevConstraint);
         }
+      }
+    },
+  );
+});
+
+it("allows large-window local models (128K context, 32K maxTokens) to write >2,048-token Group B summaries in 1 request without truncation", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+  const constraintMarker = "DO-NOT-DEPLOY-EXCEPT-ON-STAGING-128K";
+  const taskMarker = "MIGRATE-LEDGER-SHARDING-128K";
+  const longDetailedSummary = [
+    "## Goal",
+    `Complete ${taskMarker} and verify every shard checkpoint.`,
+    "",
+    "## Constraints & Preferences",
+    `- ${constraintMarker}`,
+    "",
+    "## Progress",
+    ...Array.from(
+      { length: 120 },
+      (_, idx) =>
+        `- Shard ${String(idx).padStart(3, "0")}: verified migration checksum and schema parity across staging replicas without downtime.`,
+    ),
+    "",
+    "## Next Steps",
+    "- Run final staging verification suite.",
+  ].join("\n");
+  expect(longDetailedSummary.length).toBeGreaterThan(12_000);
+
+  const recordedBodies: RecordedWireBody[] = [];
+  await withLocalWireModel(
+    "linger-local-compact-128k-",
+    ({ body, rawBody, res }) => {
+      recordedBodies.push(body);
+      expect(rawBody).toContain(constraintMarker);
+      expect(rawBody).toContain(taskMarker);
+      writeSseCompletion(res, {
+        id: "chatcmpl_128k_1",
+        model: "qwen4-128k",
+        content: longDetailedSummary,
+        usage: {
+          prompt_tokens: 42000,
+          completion_tokens: 3100,
+          total_tokens: 45100,
+        },
+      });
+    },
+    async ({ modelRegistry, wireModel, tmpRoot }) => {
+      const messages: TestMessage[] = [
+        {
+          role: "user",
+          content: [{ type: "text", text: `Constraint: ${constraintMarker}.` }],
+          timestamp: 1000,
+        },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: `Working on ${taskMarker}.` }],
+          stopReason: "stop",
+          timestamp: 1100,
+        },
+      ];
+      const { keptEntryId, persistAndReloadProjection } =
+        await createDiskSessionFixture(tmpRoot, "sessions-128k", messages);
+      const harness = createMockPi(["read"]);
+      registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+      const res = (await harness.emit(
+        "session_before_compact",
+        {
+          reason: "threshold",
+          preparation: makeSplitPreparation({
+            firstKeptEntryId: keptEntryId,
+            isSplitTurn: false,
+            messagesToSummarize: messages,
+            turnPrefixMessages: [],
+            tokensBefore: 42000,
+          }),
+        },
+        {
+          model: wireModel,
+          thinkingLevel: "high",
+          modelRegistry,
+          ui: { setStatus: () => undefined },
+          abort: () => undefined,
+        },
+      )) as BeforeCompactReturn;
+
+      expect(recordedBodies).toHaveLength(1);
+      const wireCap =
+        recordedBodies[0]?.max_completion_tokens ??
+        recordedBodies[0]?.max_tokens;
+      expect(wireCap).toBeGreaterThan(2048);
+      expect(res.cancel).toBeUndefined();
+      expect(res.compaction?.summary.length).toBeGreaterThan(12_000);
+      expect(res.compaction?.summary).toContain(constraintMarker);
+      expect(res.compaction?.summary).toContain(taskMarker);
+
+      const reopened = persistAndReloadProjection(res.compaction!);
+      const projectedJson = JSON.stringify(reopened.messages);
+      expect(projectedJson).toContain(constraintMarker);
+      expect(projectedJson).toContain(taskMarker);
+    },
+    {
+      id: "qwen4-128k",
+      contextWindow: 131072,
+      maxTokens: 32768,
+    },
+  );
+});
+
+it("allows 24K thinking-only local models (thinkingLevelMap.off: null) to complete Group B summaries above 2,048 combined thinking and output tokens", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+  const constraintMarker = "KEEP-STAGING-ONLY-THINKING-MODEL";
+  const taskMarker = "AUDIT-KEY-ROTATION-R1";
+  const thinkingText = "Evaluating prior migration steps carefully. ".repeat(
+    120,
+  );
+  const summaryText = [
+    "## Goal",
+    `Complete ${taskMarker} across all staging nodes.`,
+    "",
+    "## Constraints & Preferences",
+    `- ${constraintMarker}`,
+    "",
+    "## Progress",
+    ...Array.from(
+      { length: 32 },
+      (_, idx) =>
+        `- Checked rotation bundle ${idx} against staging manifest and confirmed signature match.`,
+    ),
+    "",
+    "## Next Steps",
+    "- Confirm staging smoke check passes.",
+  ].join("\n");
+  expect(thinkingText.length + summaryText.length).toBeGreaterThan(8000);
+
+  const recordedBodies: RecordedWireBody[] = [];
+  await withLocalWireModel(
+    "linger-local-compact-thinking-only-",
+    ({ body, rawBody, res }) => {
+      recordedBodies.push(body);
+      expect(rawBody).toContain(constraintMarker);
+      expect(rawBody).toContain(taskMarker);
+      writeSseCompletion(res, {
+        id: "chatcmpl_r1_24k_1",
+        model: "r1-24k",
+        reasoningContent: thinkingText,
+        content: summaryText,
+        usage: {
+          prompt_tokens: 8000,
+          completion_tokens: 2200,
+          total_tokens: 10200,
+        },
+      });
+    },
+    async ({ modelRegistry, wireModel, tmpRoot }) => {
+      const messages: TestMessage[] = [
+        {
+          role: "user",
+          content: [{ type: "text", text: `Rule: ${constraintMarker}.` }],
+          timestamp: 1000,
+        },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: `Auditing ${taskMarker}.` }],
+          stopReason: "stop",
+          timestamp: 1100,
+        },
+      ];
+      const { keptEntryId, persistAndReloadProjection } =
+        await createDiskSessionFixture(tmpRoot, "sessions-r1-24k", messages);
+      const harness = createMockPi(["read"]);
+      registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+      const res = (await harness.emit(
+        "session_before_compact",
+        {
+          reason: "threshold",
+          preparation: makeSplitPreparation({
+            firstKeptEntryId: keptEntryId,
+            isSplitTurn: false,
+            messagesToSummarize: messages,
+            turnPrefixMessages: [],
+            tokensBefore: 8000,
+          }),
+        },
+        {
+          model: wireModel,
+          thinkingLevel: "high",
+          modelRegistry,
+          ui: { setStatus: () => undefined },
+          abort: () => undefined,
+        },
+      )) as BeforeCompactReturn;
+
+      expect(recordedBodies).toHaveLength(1);
+      expect(recordedBodies[0]?.reasoning_effort).toBe("low");
+      const wireCap =
+        recordedBodies[0]?.max_completion_tokens ??
+        recordedBodies[0]?.max_tokens;
+      expect(wireCap).toBeGreaterThan(2048);
+      expect(res.cancel).toBeUndefined();
+      expect(res.compaction?.summary).toContain(constraintMarker);
+      expect(res.compaction?.summary).toContain(taskMarker);
+
+      const reopened = persistAndReloadProjection(res.compaction!);
+      const projectedJson = JSON.stringify(reopened.messages);
+      expect(projectedJson).toContain(constraintMarker);
+      expect(projectedJson).toContain(taskMarker);
+    },
+    {
+      id: "r1-24k",
+      contextWindow: 24576,
+      maxTokens: 6144,
+      reasoning: true,
+      thinkingLevelMap: {
+        off: null,
+        low: "low",
+        medium: "medium",
+        high: "high",
+      },
+    },
+  );
+});
+
+it("clips Tier-1 oversized non-split histories (cloud-to-24K-local switch landing on a user message) with preserveUsers and preserves earliest constraint and task across disk reload", async () => {
+  const { resolveLocalGroupBPreparation } = await loadLocalCompaction();
+  const {
+    clipCompactionPreparation,
+    estimateCompactionTokens,
+    evaluateCompactionAdmission,
+    registerCompactionGuard,
+  } = await loadPiMcp();
+
+  const openingConstraint = "CLOUD-TO-LOCAL-NO-PROD-DROP";
+  const activeTask = "FINISH-LOCAL-BILLING-RECONCILIATION";
+
+  // Build a multi-turn non-split session > 24,576 tokens (Tier 1) where the
+  // cut point lands cleanly on a user turn (isSplitTurn: false).
+  const oversizedMultiTurn: TestMessage[] = [
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: `Opening rule: ${openingConstraint}. Never modify production tables.`,
+        },
+      ],
+      timestamp: 1000,
+    },
+    ...Array.from({ length: 42 }, (_, idx) => [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: `Cloud investigation step ${idx}: ${"c".repeat(1200)}`,
+          },
+          {
+            type: "toolCall",
+            id: `call_cloud_${idx}`,
+            name: "read",
+            arguments: { path: `src/billing/step-${idx}.ts` },
+          },
+        ],
+        stopReason: "toolUse",
+        timestamp: 1100 + idx * 2,
+      },
+      {
+        role: "toolResult",
+        toolCallId: `call_cloud_${idx}`,
+        toolName: "read",
+        isError: false,
+        content: [
+          {
+            type: "text",
+            text: `log-${idx}-a ${"o".repeat(380)}`,
+          },
+          {
+            type: "text",
+            text: `log-${idx}-b ${"o".repeat(380)}`,
+          },
+          {
+            type: "text",
+            text: `log-${idx}-c ${"o".repeat(380)}`,
+          },
+        ],
+        timestamp: 1101 + idx * 2,
+      },
+    ]).flat(),
+    {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: `Current task: ${activeTask} on staging-02.`,
+        },
+      ],
+      timestamp: 2500,
+    },
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: `Continuing ${activeTask} after switching to local model.`,
+        },
+      ],
+      stopReason: "stop",
+      timestamp: 2501,
+    },
+  ];
+
+  const recordedRawBodies: string[] = [];
+  await withLocalWireModel(
+    "linger-local-compact-tier1-nonsplit-",
+    ({ rawBody, res }) => {
+      recordedRawBodies.push(rawBody);
+      writeSseCompletion(res, {
+        id: `chatcmpl_tier1_${recordedRawBodies.length}`,
+        content: [
+          "## Goal",
+          rawBody.includes(activeTask)
+            ? `Complete ${activeTask}.`
+            : "MISSING-TASK",
+          "",
+          "## Constraints & Preferences",
+          rawBody.includes(openingConstraint)
+            ? `- ${openingConstraint}`
+            : "- MISSING-CONSTRAINT",
+        ].join("\n"),
+        usage: {
+          prompt_tokens: 13000,
+          completion_tokens: 90,
+          total_tokens: 13090,
+        },
+      });
+    },
+    async ({ modelRegistry, wireModel, tmpRoot }) => {
+      const { keptEntryId, persistAndReloadProjection } =
+        await createDiskSessionFixture(
+          tmpRoot,
+          "sessions-tier1-nonsplit",
+          oversizedMultiTurn,
+          "User cut point after model switch.",
+        );
+      const tier1Prep = makeSplitPreparation({
+        firstKeptEntryId: keptEntryId,
+        isSplitTurn: false,
+        messagesToSummarize: oversizedMultiTurn,
+        turnPrefixMessages: [],
+        tokensBefore: 36000,
+      });
+
+      const rawAdmission = evaluateCompactionAdmission(tier1Prep, 24576);
+      expect(rawAdmission.executable).toBe(false);
+      expect(rawAdmission.tier).toBe(1);
+
+      const resolvedSelection = resolveLocalGroupBPreparation(
+        {
+          preparation: tier1Prep,
+          effectivePreparation: tier1Prep,
+          contextWindow: 24576,
+        },
+        { evaluateCompactionAdmission, clipCompactionPreparation },
+      );
+      expect(resolvedSelection.alreadyClipped).toBe(true);
+      expect(
+        evaluateCompactionAdmission(resolvedSelection.preparation, 24576)
+          .executable,
+      ).toBe(true);
+      expect(
+        estimateCompactionTokens(resolvedSelection.preparation)
+          .maxRequestTokens,
+      ).toBeLessThanOrEqual(rawAdmission.safeLimit);
+      expect(
+        JSON.stringify(resolvedSelection.preparation.messagesToSummarize[0]),
+      ).toContain(openingConstraint);
+      expect(
+        JSON.stringify(resolvedSelection.preparation.messagesToSummarize),
+      ).toContain(activeTask);
+
+      const harness = createMockPi(["read"]);
+      registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+      const res = (await harness.emit(
+        "session_before_compact",
+        {
+          reason: "threshold",
+          preparation: tier1Prep,
+        },
+        {
+          model: wireModel,
+          thinkingLevel: "high",
+          modelRegistry,
+          ui: { setStatus: () => undefined },
+          abort: () => undefined,
+        },
+      )) as BeforeCompactReturn;
+
+      expect(recordedRawBodies).toHaveLength(1);
+      expect(recordedRawBodies[0]).toContain(openingConstraint);
+      expect(recordedRawBodies[0]).toContain(activeTask);
+      expect(res.cancel).toBeUndefined();
+      expect(res.compaction).toBeDefined();
+      expect(res.compaction?.summary).toContain(openingConstraint);
+      expect(res.compaction?.summary).toContain(activeTask);
+
+      const reopened = persistAndReloadProjection(res.compaction!);
+      expect(
+        reopened.entries.filter((e) => e.type === "compaction"),
+      ).toHaveLength(1);
+      const projectedJson = JSON.stringify(reopened.messages);
+      expect(projectedJson).toContain(openingConstraint);
+      expect(projectedJson).toContain(activeTask);
+    },
+  );
+});
+
+it("suppresses repeated failing threshold compactions during a 6-tool-call run until history shrinks, overflow fires, or turn/model resets", async () => {
+  const { registerCompactionGuard } = await loadPiMcp();
+
+  let failWith413 = true;
+  let wireRequests = 0;
+
+  await withLocalWireModel(
+    "linger-local-compact-run-backoff-",
+    ({ res }) => {
+      wireRequests += 1;
+      if (failWith413) {
+        res.writeHead(413, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: {
+              code: "request_too_large",
+              message: "Payload exceeds local backend hard limit",
+            },
+          }),
+        );
+        return;
+      }
+      writeSseCompletion(res, {
+        id: `chatcmpl_backoff_${wireRequests}`,
+        content: VALID_PREFIX_SUMMARY,
+        usage: {
+          prompt_tokens: 4000,
+          completion_tokens: 120,
+          total_tokens: 4120,
+        },
+      });
+    },
+    async ({ modelRegistry, wireModel }) => {
+      const makeCtx = (modelOverride?: Record<string, unknown>) => ({
+        model: modelOverride ? { ...wireModel, ...modelOverride } : wireModel,
+        thinkingLevel: "high",
+        getSystemPrompt: () => "System prompt.",
+        modelRegistry,
+        ui: { setStatus: () => undefined },
+        abort: () => undefined,
+      });
+
+      // 1. 6-tool-call run with persistent HTTP 413 sends at most 2 compaction
+      // requests across the entire run + post_run + immediate pre-run check.
+      {
+        failWith413 = true;
+        wireRequests = 0;
+        const harness = createMockPi(["read"]);
+        registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+        const ctx = makeCtx();
+        const branch = makeBranchEntries({ tailRole: "assistant" });
+
+        await harness.emit("before_agent_start", {}, ctx);
+        await harness.emit("agent_start", {}, ctx);
+
+        for (let step = 0; step < 6; step += 1) {
+          const res = (await harness.emit(
+            "session_before_compact",
+            {
+              reason: "threshold",
+              preparation: makeSplitPreparation({
+                tokensBefore: 18000 + step * 500,
+              }),
+              branchEntries: branch,
+            },
+            ctx,
+          )) as BeforeCompactReturn;
+          expect(res, `tool step ${step}`).toEqual({ cancel: true });
+        }
+        expect(wireRequests).toBe(2);
+
+        // Post-run threshold check after agent_end is also suppressed and arms
+        // the one-shot pre-run skip on the unchanged branch tip.
+        await harness.emit(
+          "agent_end",
+          {
+            messages: [
+              {
+                role: "assistant",
+                stopReason: "stop",
+                content: [{ type: "text", text: "Completed run." }],
+              },
+            ],
+          },
+          ctx,
+        );
+        const postRunRes = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: makeSplitPreparation({ tokensBefore: 21000 }),
+            branchEntries: branch,
+          },
+          ctx,
+        )) as BeforeCompactReturn;
+        expect(postRunRes).toEqual({ cancel: true });
+        expect(wireRequests).toBe(2);
+
+        await harness.emit("agent_settled", {}, ctx);
+        const immediatePreRun = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: makeSplitPreparation({ tokensBefore: 21000 }),
+            branchEntries: branch,
+          },
+          ctx,
+        )) as BeforeCompactReturn;
+        expect(immediatePreRun).toEqual({ cancel: true });
+        expect(wireRequests).toBe(2);
+
+        // Fresh turn clears backoff and compacts normally once backend recovers.
+        failWith413 = false;
+        await harness.emit("before_agent_start", {}, ctx);
+        await harness.emit("agent_start", {}, ctx);
+        const freshTurnRes = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: makeSplitPreparation({ tokensBefore: 18000 }),
+            branchEntries: branch,
+          },
+          ctx,
+        )) as BeforeCompactReturn;
+        expect(freshTurnRes.compaction).toBeDefined();
+        expect(wireRequests).toBe(3);
+      }
+
+      // 2. Context shrinkage (lower tokensBefore), overflow compaction, and
+      // switching models all bypass / clear in-run threshold backoff immediately.
+      for (const recovery of [
+        "context-shrank",
+        "overflow",
+        "model-switch",
+      ] as const) {
+        failWith413 = true;
+        wireRequests = 0;
+        const harness = createMockPi(["read"]);
+        registerCompactionGuard(harness.pi, { retryDelayMs: 0 });
+        const ctx = makeCtx();
+        const branch = makeBranchEntries({ tailRole: "assistant" });
+
+        await harness.emit("before_agent_start", {}, ctx);
+        await harness.emit("agent_start", {}, ctx);
+        const failedFirst = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: "threshold",
+            preparation: makeSplitPreparation({ tokensBefore: 18000 }),
+            branchEntries: branch,
+          },
+          ctx,
+        )) as BeforeCompactReturn;
+        expect(failedFirst, recovery).toEqual({ cancel: true });
+        expect(wireRequests, recovery).toBe(2);
+
+        failWith413 = false;
+        const nextCtx =
+          recovery === "model-switch"
+            ? makeCtx({ id: "qwen4-24k-other" })
+            : ctx;
+        const nextTokens = recovery === "context-shrank" ? 13000 : 19000;
+        const nextReason = recovery === "overflow" ? "overflow" : "threshold";
+
+        const recovered = (await harness.emit(
+          "session_before_compact",
+          {
+            reason: nextReason,
+            preparation: makeSplitPreparation({ tokensBefore: nextTokens }),
+            branchEntries: branch,
+          },
+          nextCtx,
+        )) as BeforeCompactReturn;
+        expect(recovered.compaction, recovery).toBeDefined();
+        expect(wireRequests, recovery).toBe(3);
       }
     },
   );

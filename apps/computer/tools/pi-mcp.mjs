@@ -9,8 +9,6 @@ import {
   isManagedLocalLibraryProviderId,
   isPlainRecord,
   positiveInt,
-  safeSlicePrefix,
-  safeSliceSuffix,
   stripLeadingUiInvalidateBaselinesDirectives,
 } from "./pi-ui-obs-meta.mjs";
 import { buildZeroLlmUiCompaction as buildZeroLlmUiCompactionImpl } from "./pi-ui-compaction.mjs";
@@ -32,7 +30,6 @@ import {
 } from "./pi-incomplete-response.mjs";
 import {
   applyLocalCompactionPayloadOverrides,
-  buildEmergencyLocalCompaction,
   clipLocalCompactionPreparation,
   consolidateLocalCompactionPreparation,
   extractAssistantText,
@@ -42,7 +39,6 @@ import {
   resolveLocalCompactionMaxTokens,
   resolveLocalCompactionThinkingLevel,
   resolveLocalGroupBPreparation,
-  shouldUseEmergencyLocalCompaction,
 } from "./pi-local-compaction.mjs";
 import {
   createLocalCompactionPrefixTracker,
@@ -2338,6 +2334,25 @@ export function estimateCompactionTokens(preparation, customInstructions) {
   };
 }
 
+function safeSlicePrefix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const code = text.charCodeAt(len - 1);
+  return code >= 0xd800 && code <= 0xdbff
+    ? text.slice(0, len - 1)
+    : text.slice(0, len);
+}
+
+function safeSliceSuffix(text, len) {
+  if (len <= 0) return "";
+  if (len >= text.length) return text;
+  const start = text.length - len;
+  const code = text.charCodeAt(start);
+  return code >= 0xdc00 && code <= 0xdfff
+    ? text.slice(start + 1)
+    : text.slice(start);
+}
+
 function truncateHeadTail(text, maxChars) {
   if (typeof text !== "string" || text.length <= maxChars) {
     return text;
@@ -3066,6 +3081,7 @@ export async function runGuardedCompaction({
   preparation,
   fallbackPreparation,
   localRetryInput,
+  alreadyClipped = false,
   contextWindow,
   modelMaxTokens,
   customInstructions,
@@ -3091,10 +3107,9 @@ export async function runGuardedCompaction({
   let currentPrep = admission.preparation;
   // Level 1 may already be below the usual retry target. Shrink from
   // what was actually sent, and clip the original text only once per attempt.
-  const retryBudget =
-    localRetryInput && localRetryInput !== preparation
-      ? admission.estimatedTokens
-      : admission.safeLimit;
+  const retryBudget = alreadyClipped
+    ? admission.estimatedTokens
+    : admission.safeLimit;
   const aggressiveTarget = Math.max(1024, Math.floor(retryBudget * 0.65));
   let lastKind = "fatal";
   let lastDetail = "Pi compaction failed";
@@ -3789,29 +3804,20 @@ function reportCompactionPhaseFailure({
 
 /**
  * Registers the 3-tier compaction admission guard, managed local-model hot
- * prefix-preserving compaction with 1-pass and context-blocked emergency
- * fallbacks, and phase-aware fail-fast short-circuit for automatic compactions.
+ * prefix-preserving compaction with 1-pass guarded fallback, threshold retry
+ * backoff, and phase-aware fail-fast short-circuit for automatic compactions.
  */
 export function registerCompactionGuard(
   pi,
-  {
-    compactFn = compact,
-    sleepFn,
-    retryDelayMs,
-    nowFn = Date.now,
-    budget = uiBudget,
-  } = {},
+  { compactFn = compact, sleepFn, retryDelayMs, nowFn = Date.now } = {},
 ) {
   if (typeof pi?.on !== "function") {
     return false;
   }
-  const budgetFor =
-    typeof budget?.field === "string" && typeof budget?.model === "string"
-      ? bindManagedOption(budget, budget.model)
-      : undefined;
   let runPhase = "idle";
   let pendingPreRunOverflow = null;
   let pendingThresholdSkip = null;
+  let runThresholdSkip = null;
   let lastAgentEndCleanReply = false;
 
   // Register foreground guard and local prefix tracker listeners first so this
@@ -3821,6 +3827,7 @@ export function registerCompactionGuard(
     nowFn,
     onReset: () => {
       pendingThresholdSkip = null;
+      runThresholdSkip = null;
     },
   });
 
@@ -3835,6 +3842,7 @@ export function registerCompactionGuard(
   pi.on("agent_settled", () => {
     runPhase = "idle";
     pendingPreRunOverflow = null;
+    runThresholdSkip = null;
     lastAgentEndCleanReply = false;
     return undefined;
   });
@@ -3848,17 +3856,43 @@ export function registerCompactionGuard(
     pendingThresholdSkip = null;
     const currentBranchTipId = branchTipEntryId(event?.branchEntries);
     const currentModelKey = modelIdentityKey(ctx?.model);
-    if (
-      skipMarker &&
-      event?.reason === "threshold" &&
-      runPhase === "idle" &&
-      isLocalCompactionModel(ctx?.model) &&
-      currentBranchTipId !== "" &&
-      currentModelKey !== "" &&
-      skipMarker.branchTipId === currentBranchTipId &&
-      skipMarker.modelKey === currentModelKey
-    ) {
-      return { cancel: true };
+    const isLocal = isLocalCompactionModel(ctx?.model);
+    if (event?.reason === "threshold" && isLocal) {
+      if (
+        skipMarker &&
+        runPhase === "idle" &&
+        currentBranchTipId !== "" &&
+        currentModelKey !== "" &&
+        skipMarker.branchTipId === currentBranchTipId &&
+        skipMarker.modelKey === currentModelKey
+      ) {
+        return { cancel: true };
+      }
+      if (
+        runThresholdSkip &&
+        (runPhase === "running" ||
+          runPhase === "starting" ||
+          runPhase === "post_run") &&
+        currentModelKey !== "" &&
+        runThresholdSkip.modelKey === currentModelKey
+      ) {
+        const currentTokens =
+          positiveInt(event?.preparation?.tokensBefore) ?? 0;
+        if (
+          currentTokens === 0 ||
+          runThresholdSkip.tokensBefore === 0 ||
+          currentTokens >= runThresholdSkip.tokensBefore
+        ) {
+          if (runPhase === "post_run" && currentBranchTipId !== "") {
+            pendingThresholdSkip = {
+              branchTipId: currentBranchTipId,
+              modelKey: currentModelKey,
+            };
+          }
+          return { cancel: true };
+        }
+        runThresholdSkip = null;
+      }
     }
     const preparation = event?.preparation
       ? carryManagedCompactionFileOps(event.preparation, event.branchEntries)
@@ -3869,6 +3903,7 @@ export function registerCompactionGuard(
         ctx,
       );
       if (zeroLlmCompaction) {
+        runThresholdSkip = null;
         return { compaction: zeroLlmCompaction };
       }
     }
@@ -3888,15 +3923,11 @@ export function registerCompactionGuard(
     );
     const modelMaxTokens = positiveInt(ctx?.model?.maxTokens);
     const configuredTimeoutMs = resolveCompactionRequestTimeoutMs(pi);
-    const isLocal = isLocalCompactionModel(ctx.model);
     const localThinkingLevel = isLocal
       ? resolveLocalCompactionThinkingLevel(ctx.model)
       : ctx.thinkingLevel;
     const localMaxTokens = isLocal
       ? resolveLocalCompactionMaxTokens(ctx.model)
-      : undefined;
-    const stripBudgetField = isLocal
-      ? budgetFor?.(ctx.model)?.field
       : undefined;
     const effectivePreparation = isLocal
       ? consolidateLocalCompactionPreparation(preparation)
@@ -3918,7 +3949,6 @@ export function registerCompactionGuard(
           customInstructions,
           localThinkingLevel,
           localMaxTokens,
-          ...(stripBudgetField ? { stripBudgetField } : {}),
           prefixSnapshot: prefixTracker.snapshot(),
           makeWrappedStreamFn: observer.makeWrappedStreamFn,
           getLastResponse: observer.getLastResponse,
@@ -3935,11 +3965,12 @@ export function registerCompactionGuard(
         return { cancel: true };
       }
       if (prefixResult.status === "compacted") {
+        runThresholdSkip = null;
         return { compaction: prefixResult.compaction };
       }
     }
 
-    const groupBPreparation = isLocal
+    const groupBSelection = isLocal
       ? resolveLocalGroupBPreparation(
           {
             preparation,
@@ -3949,16 +3980,14 @@ export function registerCompactionGuard(
           },
           { evaluateCompactionAdmission, clipCompactionPreparation },
         )
-      : effectivePreparation;
+      : { preparation: effectivePreparation, alreadyClipped: false };
+    const groupBPreparation = groupBSelection.preparation;
 
     const wrappedStreamFn = observer.makeWrappedStreamFn(
       isLocal
         ? {
-            maxTokens: localMaxTokens,
-            disableThinking: localThinkingLevel === "off",
             // Pi joins split summaries and appends file metadata after this check.
             validateSubstantiveResponse: true,
-            ...(stripBudgetField ? { stripBudgetField } : {}),
           }
         : undefined,
     );
@@ -3980,12 +4009,13 @@ export function registerCompactionGuard(
     const result = await runGuardedCompaction({
       preparation: groupBPreparation,
       localRetryInput: isLocal ? unclipped : undefined,
+      alreadyClipped: groupBSelection.alreadyClipped,
       fallbackPreparation:
         isLocal && preparation.isSplitTurn && !groupBPreparation.isSplitTurn
           ? preparation
           : undefined,
       contextWindow,
-      modelMaxTokens: isLocal ? localMaxTokens : modelMaxTokens,
+      modelMaxTokens,
       customInstructions,
       signal: event.signal,
       conductCompress,
@@ -3994,6 +4024,7 @@ export function registerCompactionGuard(
     });
 
     if (result.status === "compacted") {
+      runThresholdSkip = null;
       return { compaction: result.compaction };
     }
     if (result.status === "aborted") {
@@ -4007,6 +4038,14 @@ export function registerCompactionGuard(
         observer.hasEmptyOrPlaceholderResponse())
     ) {
       if (
+        (phaseAtStart === "running" || phaseAtStart === "starting") &&
+        currentModelKey !== ""
+      ) {
+        runThresholdSkip = {
+          modelKey: currentModelKey,
+          tokensBefore: positiveInt(preparation.tokensBefore) ?? 0,
+        };
+      } else if (
         phaseAtStart === "post_run" &&
         currentBranchTipId !== "" &&
         currentModelKey !== ""
@@ -4017,16 +4056,6 @@ export function registerCompactionGuard(
         };
       }
       return { cancel: true };
-    }
-    if (
-      isLocal &&
-      !event.signal?.aborted &&
-      shouldUseEmergencyLocalCompaction(result, event.reason)
-    ) {
-      const emergency = buildEmergencyLocalCompaction(effectivePreparation);
-      if (emergency) {
-        return { compaction: emergency };
-      }
     }
     ({ pendingPreRunOverflow } = reportCompactionPhaseFailure({
       result,
@@ -4041,6 +4070,7 @@ export function registerCompactionGuard(
   pi.on("before_agent_start", (_event, ctx) => {
     runPhase = "starting";
     pendingThresholdSkip = null;
+    runThresholdSkip = null;
     lastAgentEndCleanReply = false;
     if (!pendingPreRunOverflow) {
       return undefined;
@@ -4053,6 +4083,7 @@ export function registerCompactionGuard(
   pi.on("agent_start", () => {
     runPhase = "running";
     pendingThresholdSkip = null;
+    runThresholdSkip = null;
     lastAgentEndCleanReply = false;
     pendingPreRunOverflow = null;
     return undefined;

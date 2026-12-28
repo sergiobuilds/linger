@@ -2,8 +2,6 @@
 // stub builders for the managed Pi extension (staged alongside pi-mcp.mjs).
 
 export const UI_OBS_DETAILS_KEY = "lingerUiObsMeta";
-export const THINKING_BUDGET_FIELD_PATTERN =
-  /^[a-z][a-z0-9_]{0,40}_budget(_tokens)?$/;
 
 const UI_OBS_ESTIMATED_IMAGE_CHARS = 4800;
 const UI_OBS_ERROR_CODE_PATTERN =
@@ -59,25 +57,6 @@ export function finiteNonNegative(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? value
     : 0;
-}
-
-export function safeSlicePrefix(text, len) {
-  if (len <= 0) return "";
-  if (len >= text.length) return text;
-  const code = text.charCodeAt(len - 1);
-  return code >= 0xd800 && code <= 0xdbff
-    ? text.slice(0, len - 1)
-    : text.slice(0, len);
-}
-
-export function safeSliceSuffix(text, len) {
-  if (len <= 0) return "";
-  if (len >= text.length) return text;
-  const start = text.length - len;
-  const code = text.charCodeAt(start);
-  return code >= 0xdc00 && code <= 0xdfff
-    ? text.slice(start + 1)
-    : text.slice(start);
 }
 
 export function serializeCompactionFileOps(fileOps) {

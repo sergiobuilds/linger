@@ -1,7 +1,7 @@
 // Hot prefix-preserving (Group C) local Pi compaction helpers: foreground KV
 // prefix tracking, transcript eligibility checks, handoff instruction building,
-// 6-section substantive summary validation, and Group C execution (staged
-// alongside extensions/pi-mcp.mjs).
+// language-agnostic structural summary validation, and Group C execution
+// (staged alongside extensions/pi-mcp.mjs).
 
 import {
   formatReplayedSystemPrompt,
@@ -10,13 +10,11 @@ import {
 } from "./pi-ui-obs-meta.mjs";
 import {
   MIN_LOCAL_COMPACTION_SUMMARY_CHARS,
-  PREFIX_COMPACTION_PLACEHOLDER,
+  MIN_SUBSTANTIVE_SECTION_UTF8_BYTES,
   extractAssistantText,
-  forEachMarkdownContentLine,
+  extractNormalizedMarkdownSections,
   formatCompactionFileOperations,
-  isTemplatePlaceholderBody,
   modelIdentityKey,
-  stripMarkdownBodyMarkers,
 } from "./pi-local-compaction.mjs";
 
 export const LOCAL_COMPACTION_HOT_KV_TTL_MS = 180_000;
@@ -34,25 +32,6 @@ const PREFIX_COMPACTION_SECTIONS = [
   { heading: "Next Steps" },
   { heading: "Critical Context" },
 ];
-
-function normalizePrefixHeading(rawHeading) {
-  return rawHeading
-    .trim()
-    .replace(/\s*#+\s*$/, "")
-    .replace(/:\s*$/, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
-}
-
-const REQUIRED_PREFIX_COMPACTION_SECTIONS = new Map(
-  PREFIX_COMPACTION_SECTIONS.map((section) => [
-    normalizePrefixHeading(section.heading),
-    Array.isArray(section.subsections)
-      ? new Set(section.subsections.map(normalizePrefixHeading))
-      : null,
-  ]),
-);
 
 /**
  * Reports whether `branchEntries` contains a `context_edit` appended after the
@@ -165,7 +144,7 @@ export function buildPrefixCompactionInstruction(customInstructions) {
     "",
     ...sectionLines,
     "",
-    `Include concise content under every section (write "${PREFIX_COMPACTION_PLACEHOLDER}" if a section does not apply).`,
+    'Include concise content under every section (write "None" if a section does not apply).',
   ];
   if (custom) {
     lines.push("", `Additional focus:\n${custom}`);
@@ -178,82 +157,28 @@ export function buildPrefixCompactionInstruction(customInstructions) {
 }
 
 /**
- * Validates that a Group C prefix-compaction summary contains all 6 requested
- * handoff sections (at Markdown heading level 2 or 3, outside fenced code
- * blocks) with nonempty non-heading body text under every section and at least
- * one section containing substantive content beyond the template placeholder.
+ * Validates that a Group C prefix-compaction summary meets the minimum length
+ * and contains at least four nonempty headed Markdown sections with distinct
+ * normalized content (language-agnostic structural check).
  */
 export function isValidPrefixCompactionSummary(summaryText) {
   if (typeof summaryText !== "string") {
     return false;
   }
-  const trimmed = summaryText.trim();
-  if (trimmed.length < MIN_LOCAL_COMPACTION_SUMMARY_CHARS) {
+  if (
+    Buffer.byteLength(summaryText.trim(), "utf8") <
+    MIN_LOCAL_COMPACTION_SUMMARY_CHARS
+  ) {
     return false;
   }
-
-  const nonEmptySections = new Set();
-  let hasSubstantiveContent = false;
-  let activeSection = null;
-  let sectionLevel = 0;
-
-  forEachMarkdownContentLine(
-    trimmed,
-    ({ line, inFence, headingLevel, headingBody }) => {
-      if (!inFence && headingLevel > 0) {
-        const normalized =
-          headingBody.length > 0 ? normalizePrefixHeading(headingBody) : "";
-        if (
-          (headingLevel === 2 || headingLevel === 3) &&
-          normalized !== "" &&
-          REQUIRED_PREFIX_COMPACTION_SECTIONS.has(normalized)
-        ) {
-          activeSection = normalized;
-          sectionLevel = headingLevel;
-          return false;
-        }
-        if (activeSection !== null) {
-          if (
-            headingLevel === 3 &&
-            normalized !== "" &&
-            REQUIRED_PREFIX_COMPACTION_SECTIONS.get(activeSection)?.has(
-              normalized,
-            )
-          ) {
-            return false;
-          }
-          if (headingLevel <= sectionLevel) {
-            activeSection = null;
-            sectionLevel = 0;
-          }
-        }
-        return false;
-      }
-
-      if (activeSection === null) {
-        return false;
-      }
-      const body = stripMarkdownBodyMarkers(line);
-      if (inFence) {
-        nonEmptySections.add(activeSection);
-        if (body.length > 0 && !isTemplatePlaceholderBody(body)) {
-          hasSubstantiveContent = true;
-        }
-        return false;
-      }
-      if (body.length > 0) {
-        nonEmptySections.add(activeSection);
-        if (!isTemplatePlaceholderBody(body)) {
-          hasSubstantiveContent = true;
-        }
-      }
-      return false;
-    },
-  );
-
+  const { headedBodies } = extractNormalizedMarkdownSections(summaryText);
   return (
-    nonEmptySections.size === REQUIRED_PREFIX_COMPACTION_SECTIONS.size &&
-    hasSubstantiveContent
+    headedBodies.length >= 4 &&
+    new Set(headedBodies).size > 1 &&
+    headedBodies.some(
+      (body) =>
+        Buffer.byteLength(body, "utf8") >= MIN_SUBSTANTIVE_SECTION_UTF8_BYTES,
+    )
   );
 }
 
@@ -377,7 +302,6 @@ export async function tryLocalPrefixCompaction(
     customInstructions,
     localThinkingLevel,
     localMaxTokens,
-    stripBudgetField,
     prefixSnapshot,
     makeWrappedStreamFn,
     getLastResponse,
@@ -475,10 +399,8 @@ export async function tryLocalPrefixCompaction(
   };
   const groupCStreamFn = makeWrappedStreamFn({
     maxTokens: localMaxTokens,
-    disableThinking: localThinkingLevel === "off",
     preserveTools: prefixSnapshot.tools,
     restoreExactMaxTokens: true,
-    ...(stripBudgetField ? { stripBudgetField } : {}),
   });
 
   try {
