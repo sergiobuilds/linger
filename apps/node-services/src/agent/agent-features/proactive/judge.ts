@@ -31,7 +31,7 @@ export function promptOpenItems(
       if (due_text && source_date)
         return {
           content,
-          due: `as of ${source_date}: ${JSON.stringify(due_text)}`,
+          due: `${source_date} ${JSON.stringify(due_text)}`,
         };
       return { content };
     },

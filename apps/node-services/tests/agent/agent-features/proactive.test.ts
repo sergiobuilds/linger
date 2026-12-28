@@ -106,6 +106,22 @@ describe("proactive reviewRoom", () => {
     expect(event.length + 12000).toBeLessThan(19000);
   });
 
+  it("fits 100 matters with 50 short timing quotes at the preview limit", async () => {
+    const open_items = Array.from({ length: 100 }, (_, index) => ({
+      id: `ti_${index}`,
+      kind: "todo",
+      content: `Follow up ${index}`.padEnd(47, "x"),
+      ...(index % 2 === 0
+        ? { due_text: "soon", source_date: "2026-12-21" }
+        : {}),
+    }));
+    const { client, queued } = fakeClient([{ ...window(0), open_items }]);
+    await reviewRoom({ client }, "room_one", "agent_one");
+    expect(queued[0]).toContain("Follow up 99");
+    expect(queued[0]?.match(/2026-12-21 "soon"/gu)).toHaveLength(50);
+    expect(queued[0]).not.toContain("next_cursor");
+  });
+
   it("keeps relative context only for unresolved times and labels estimates", async () => {
     const open_items = [
       {
@@ -131,9 +147,7 @@ describe("proactive reviewRoom", () => {
       "Send prices (estimated end 2026-10-25T23:59+08:00)",
     );
     expect(queued[0]).not.toContain("next week");
-    expect(queued[0]).toContain(
-      'Check sample (as of 2026-10-23: "on arrival")',
-    );
+    expect(queued[0]).toContain('Check sample (2026-10-23 "on arrival")');
   });
 
   it("wakes AnotherMe to judge every window itself", async () => {
@@ -294,9 +308,7 @@ describe("proactive feature", () => {
     expect(instructions).toContain(
       "Send prices (estimated end 2026-10-25T23:59+08:00)",
     );
-    expect(instructions).toContain(
-      'Check sample (as of 2026-10-23: "on arrival")',
-    );
+    expect(instructions).toContain('Check sample (2026-10-23 "on arrival")');
     // The test environment pins TZ to Asia/Shanghai.
     expect(instructions).toContain("2026-10-23T15:00+08:00, in 5 hours");
   });
