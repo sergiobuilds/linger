@@ -177,7 +177,11 @@ class FakeHybridTeamHub implements HybridTeamHub {
     ok: true,
     value: { messageId: "msg_user_1" },
   };
-  postHook?: () => Promise<TeamHubResult<{ readonly messageId?: string }>>;
+  postHook?: (options?: {
+    readonly signal?: AbortSignal;
+  }) => Promise<TeamHubResult<{ readonly messageId?: string }>>;
+  runStatusesHook?: () => Promise<TeamHubResult<TeamHubRoomRunStatuses>>;
+  runtimePresentationRunsHook?: () => Promise<void>;
   runStatusesResult: TeamHubResult<TeamHubRoomRunStatuses> = {
     ok: true,
     value: { items: [] } as TeamHubRoomRunStatuses,
@@ -191,10 +195,6 @@ class FakeHybridTeamHub implements HybridTeamHub {
     messageIds?: readonly string[];
     runId?: string;
   }> = [];
-  listMessagesResult: TeamHubResult<readonly TeamHubMessage[]> = {
-    ok: true,
-    value: [],
-  };
   messagesById = new Map<string, TeamHubMessage>();
 
   readonly openChannelCalls: Array<{
@@ -205,6 +205,7 @@ class FakeHybridTeamHub implements HybridTeamHub {
     roomId: string;
     idempotencyKey: string;
     text: string;
+    signal?: AbortSignal;
   }> = [];
   readonly cancelCalls: Array<{
     roomId: string;
@@ -259,14 +260,16 @@ class FakeHybridTeamHub implements HybridTeamHub {
     roomId: string,
     idempotencyKey: string,
     text: string,
+    options?: { readonly signal?: AbortSignal },
   ): Promise<TeamHubResult<{ readonly messageId?: string }>> {
-    this.postCalls.push({ roomId, idempotencyKey, text });
-    if (this.postHook) return await this.postHook();
+    this.postCalls.push({
+      roomId,
+      idempotencyKey,
+      text,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    if (this.postHook) return await this.postHook(options);
     return this.postResult;
-  }
-
-  async listMessages(): Promise<TeamHubResult<readonly TeamHubMessage[]>> {
-    return this.listMessagesResult;
   }
 
   async getMessage(
@@ -278,6 +281,7 @@ class FakeHybridTeamHub implements HybridTeamHub {
   }
 
   async listRoomRunStatuses(): Promise<TeamHubResult<TeamHubRoomRunStatuses>> {
+    if (this.runStatusesHook) return await this.runStatusesHook();
     return this.runStatusesResult;
   }
 
@@ -293,6 +297,9 @@ class FakeHybridTeamHub implements HybridTeamHub {
       ...(options?.messageIds ? { messageIds: options.messageIds } : {}),
       ...(options?.runId ? { runId: options.runId } : {}),
     });
+    if (this.runtimePresentationRunsHook) {
+      await this.runtimePresentationRunsHook();
+    }
     if (options?.messageIds && options.messageIds.length > 0) {
       const items: TeamHubRoomRunStatuses["items"] = [];
       for (const id of options.messageIds) {
@@ -727,7 +734,7 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
     }
   });
 
-  it("reconciles gap completions on room.resync, fails all batched handoffs on abort, and emits completed note on card-only completion", async () => {
+  it("replays completions across SSE reconnect at last room_seq, fails all batched handoffs on abort, and emits completed note on card-only completion", async () => {
     const bus = new EventBus();
     const daemon = new FakeDaemon();
     const skydive = new FakeSkydive();
@@ -748,7 +755,9 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
     await bridge.start(ctx);
 
     try {
-      // Case 1: room.resync catches missed completion reply
+      // Case 1: SSE stream drop reconnects at the preserved room_seq cursor
+      // and delivers replayed completion events without loss.
+      teamhub.latestSeq = 40;
       teamhub.postResult = { ok: true, value: { messageId: "msg_u1" } };
       skydive.emitHybridEvent(
         "event.delegate_background_task",
@@ -759,32 +768,58 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         }),
       );
       await vi.waitFor(() => expect(teamhub.eventsCalls).toHaveLength(1));
+      expect(teamhub.eventsCalls[0]?.roomSeq).toBe(40);
 
-      teamhub.latestSeq = 42;
-      teamhub.listMessagesResult = {
-        ok: true,
-        value: [
-          {
-            id: "msg_u1",
-            created_at: "2026-12-28T10:00:00Z",
-            author: { kind: "human" },
-            raw_message: "delegated prompt",
-          } as TeamHubMessage,
-          {
-            id: "msg_a1",
-            created_at: "2026-12-28T10:00:05Z",
-            message_kind: "conversation",
-            author: { kind: "agent" },
-            raw_message: "Report ready (handoffId=handoff_resync_1).",
-          } as TeamHubMessage,
-        ],
-      };
-      teamhub.runStatusesResult = {
-        ok: true,
-        value: { items: [] } as TeamHubRoomRunStatuses,
-      };
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 41,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_interim_41",
+              message_kind: "conversation",
+              author: { kind: "agent" },
+              continues: true,
+              raw_message: "Fetching report (handoffId=handoff_resync_1)...",
+            },
+          },
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.some(
+            (c) =>
+              c.method === "session.inject_background_note" &&
+              c.params.handoffId === "handoff_resync_1" &&
+              c.params.kind === "progress",
+          ),
+        ).toBe(true);
+      });
+
+      teamhub.endSseStream();
+      await vi.waitFor(() => expect(teamhub.eventsCalls).toHaveLength(2));
+      expect(teamhub.eventsCalls[1]?.roomSeq).toBe(41);
+
       skydive.rpcCalls.length = 0;
-      teamhub.pushSse({ event: "room.resync", data: "{}" });
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_1",
+          room_seq: 42,
+          event_type: "message.created",
+          payload: {
+            message: {
+              id: "msg_a1",
+              created_at: "2026-12-28T10:00:05Z",
+              message_kind: "conversation",
+              author: { kind: "agent" },
+              raw_message: "Report ready (handoffId=handoff_resync_1).",
+            },
+          },
+        }),
+      });
 
       await vi.waitFor(() => {
         expect(
@@ -1186,7 +1221,7 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
     });
   });
 
-  it("fences in-flight posts across tenant/account rebind, ignores historical 24h aborted runs on room.resync, and refreshes idle cursor for concurrent delegations", async () => {
+  it("fences in-flight posts across tenant/account rebind, ignores foreign non-room.event SSE frames, and refreshes idle cursor for concurrent delegations", async () => {
     const bus = new EventBus();
     const daemon = new FakeDaemon();
     const skydive = new FakeSkydive();
@@ -1294,34 +1329,14 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         });
       });
 
-      // 2) room.resync with a historical 24h aborted run must NOT fail
-      // handoff_new_tenant, and post-resync seq 501 must deliver cleanly.
-      teamhub.runStatusesResult = {
-        ok: true,
-        value: {
-          items: [
-            {
-              run_id: "run_yesterday",
-              room_id: "room_skydive_2",
-              status: "aborted",
-              replied: false,
-              event_ordinal: 1,
-              created_at: "2026-12-28T08:00:00Z",
-              updated_at: "2026-12-28T08:01:00Z",
-              agent: { id: "a1", kind: "agent", display_name: "Another Me" },
-            },
-          ],
-        } as TeamHubRoomRunStatuses,
-      };
-      teamhub.listMessagesResult = { ok: true, value: [] };
-      teamhub.latestSeq = 501;
+      // 2) Non-room.event SSE frames (e.g. resource.invalidated with higher
+      // foreign room_seq) must NOT corrupt #roomSeq, so seq 501 delivers cleanly.
       skydive.rpcCalls.length = 0;
       teamhub.pushSse({
-        event: "room.resync",
+        event: "resource.invalidated",
         data: JSON.stringify({
           room_id: "room_skydive_2",
-          room_seq: 500,
-          reason: "replay_limit",
+          room_seq: 9999,
         }),
       });
       teamhub.pushSse({
@@ -1604,16 +1619,20 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         ).toBe(true);
       });
 
-      // 4) Post-brake delayed events from braked run_2, AND a slow pre-brake
-      // postMessage resolving after a new post-brake delegation started, must
-      // NOT cancel or suppress the post-brake run_post_3.
+      // 4) Global Brake aborts in-flight postMessage signal, serializes fresh
+      // post-brake delegations behind #brakeDrain (listRoomRunStatuses + cancel),
+      // and even under cross-host clock skew (server created_at behind Desktop)
+      // a late pre-brake post never cancels or suppresses post-brake run_post_3.
       let finishSlowPreBrake!: (
         res: TeamHubResult<{ readonly messageId?: string }>,
       ) => void;
-      teamhub.postHook = () =>
-        new Promise((resolve) => {
+      let slowPreSignal: AbortSignal | undefined;
+      teamhub.postHook = (opts) => {
+        slowPreSignal = opts?.signal;
+        return new Promise((resolve) => {
           finishSlowPreBrake = resolve;
         });
+      };
       skydive.emitHybridEvent(
         "event.delegate_background_task",
         delegationPayload({
@@ -1623,8 +1642,45 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         }),
       );
       await vi.waitFor(() => expect(finishSlowPreBrake).toBeDefined());
+      expect(slowPreSignal?.aborted).toBe(false);
 
-      teamhub.runStatusesResult = {
+      let releaseBrakeListStatuses!: (
+        res: TeamHubResult<TeamHubRoomRunStatuses>,
+      ) => void;
+      teamhub.runStatusesHook = () =>
+        new Promise((resolve) => {
+          releaseBrakeListStatuses = resolve;
+        });
+
+      const brakePromise = coordinator.triggerDesktopGlobalBrake();
+      await vi.waitFor(() => expect(releaseBrakeListStatuses).toBeDefined());
+      // Brake immediately aborts the pre-brake postMessage AbortSignal!
+      expect(slowPreSignal?.aborted).toBe(true);
+
+      // Dispatch fresh post-brake handoff_post_brake_3 while brake's
+      // listRoomRunStatuses is still in flight: it MUST wait on #brakeDrain
+      // before calling postMessage!
+      teamhub.postHook = undefined;
+      teamhub.postResult = { ok: true, value: { messageId: "msg_post_3" } };
+      const postCallsBeforeDrain = teamhub.postCalls.length;
+      teamhub.cancelCalls.length = 0;
+      skydive.rpcCalls.length = 0;
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_post_brake_3",
+          handoffId: "handoff_post_brake_3",
+          goal: "Fresh task after brake",
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(teamhub.postCalls.length).toBe(postCallsBeforeDrain);
+
+      // Now finish brake's listRoomRunStatuses -> run_2 canceled -> post-brake
+      // delegation unblocks and posts cleanly.
+      teamhub.runStatusesHook = undefined;
+      releaseBrakeListStatuses({
         ok: true,
         value: {
           items: [
@@ -1640,23 +1696,12 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
             },
           ],
         } as TeamHubRoomRunStatuses,
-      };
-      await coordinator.triggerDesktopGlobalBrake();
-      expect(teamhub.cancelCalls.some((c) => c.runId === "run_2")).toBe(true);
+      });
+      await brakePromise;
+      await vi.waitFor(() => {
+        expect(teamhub.cancelCalls.some((c) => c.runId === "run_2")).toBe(true);
+      });
 
-      // Start fresh post-brake handoff_post_brake_3 -> run_post_3 created AFTER brake
-      teamhub.postHook = undefined;
-      teamhub.postResult = { ok: true, value: { messageId: "msg_post_3" } };
-      teamhub.cancelCalls.length = 0;
-      skydive.rpcCalls.length = 0;
-      skydive.emitHybridEvent(
-        "event.delegate_background_task",
-        delegationPayload({
-          requestId: "req_post_brake_3",
-          handoffId: "handoff_post_brake_3",
-          goal: "Fresh task after brake",
-        }),
-      );
       await vi.waitFor(() => {
         expect(
           skydive.rpcCalls.some(
@@ -1668,9 +1713,10 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         ).toBe(true);
       });
 
-      // Slow pre-brake postMessage now resolves while run_post_3 (created AFTER brake)
-      // is active: must NOT cancel or suppress run_post_3!
-      const futureIso = new Date(Date.now() + 60_000).toISOString();
+      // Even if a slow pre-brake postMessage still resolves after post-brake
+      // work started AND the remote server's clock is behind Desktop Date.now()
+      // (2020-01-01), run_post_3 must NEVER be canceled or added to canceledRunIds!
+      const skewedPastIso = "2020-01-01T00:00:00Z";
       teamhub.runtimePresentationRunsByMessageId.set("msg_slow_pre", [
         {
           run_id: "run_post_3",
@@ -1678,8 +1724,8 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
           status: "active",
           replied: false,
           event_ordinal: 0,
-          created_at: futureIso,
-          updated_at: futureIso,
+          created_at: skewedPastIso,
+          updated_at: skewedPastIso,
           agent: { id: "a1", kind: "agent", display_name: "Another Me" },
         },
       ]);
@@ -1797,6 +1843,74 @@ describe("HybridTeamHubBridgeModule (WHI-2019)", () => {
         });
       });
       expect(teamhub.postCalls.at(-1)?.roomId).toBe("room_skydive_reopened");
+
+      // 6) Global Brake firing while listRoomRuntimePresentationRuns is in
+      // flight on a `completed` run event must NOT overwrite the braked
+      // `"failed"` handoff back to `"completed"` or emit a completed note.
+      let releaseOwnershipLookup!: () => void;
+      teamhub.runtimePresentationRunsHook = () =>
+        new Promise<void>((resolve) => {
+          releaseOwnershipLookup = resolve;
+        });
+      teamhub.runtimePresentationRunsByMessageId.set("msg_post_3", [
+        {
+          run_id: "run_reopened_1",
+          room_id: "room_skydive_reopened",
+          status: "completed",
+          replied: false,
+          event_ordinal: 1,
+          created_at: "2026-12-28T12:10:00Z",
+          updated_at: "2026-12-28T12:10:05Z",
+          agent: { id: "a1", kind: "agent", display_name: "Another Me" },
+        },
+      ]);
+      skydive.rpcCalls.length = 0;
+      teamhub.pushSse({
+        event: "room.event",
+        data: JSON.stringify({
+          room_id: "room_skydive_reopened",
+          room_seq: 201,
+          event_type: "agent_run.status_changed",
+          payload: { run: { run_id: "run_reopened_1", status: "completed" } },
+        }),
+      });
+      await vi.waitFor(() => expect(releaseOwnershipLookup).toBeDefined());
+
+      await coordinator.triggerDesktopGlobalBrake();
+      skydive.rpcCalls.length = 0;
+      teamhub.runtimePresentationRunsHook = undefined;
+      releaseOwnershipLookup();
+
+      // Re-dispatching handoff_reopen_404 must report HANDOFF_ALREADY_FAILED
+      // (proving it was NOT overwritten to HANDOFF_ALREADY_COMPLETED) and emit
+      // zero completion notes.
+      skydive.emitHybridEvent(
+        "event.delegate_background_task",
+        delegationPayload({
+          requestId: "req_reopen_404_check",
+          handoffId: "handoff_reopen_404",
+        }),
+      );
+      await vi.waitFor(() => {
+        expect(
+          skydive.rpcCalls.find(
+            (c) => c.params.requestId === "req_reopen_404_check",
+          )?.params,
+        ).toMatchObject({
+          ok: false,
+          accepted: false,
+          handoffId: "handoff_reopen_404",
+          rejectionCode: "HANDOFF_ALREADY_FAILED",
+        });
+      });
+      expect(
+        skydive.rpcCalls.some(
+          (c) =>
+            c.method === "session.inject_background_note" &&
+            c.params.handoffId === "handoff_reopen_404" &&
+            c.params.kind === "completed",
+        ),
+      ).toBe(false);
     } finally {
       await bridge.stop("quit");
       await coordinator.stop("quit");

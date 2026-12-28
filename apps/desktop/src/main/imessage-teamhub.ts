@@ -38,6 +38,7 @@ export interface AttachmentUploadInput {
 export interface PostMessageOptions {
   readonly attachmentUploadIds?: readonly string[];
   readonly contextMessageIds?: readonly string[];
+  readonly signal?: AbortSignal;
 }
 
 export interface SseEvent {
@@ -108,10 +109,6 @@ export interface HybridTeamHub {
     text: string,
     options?: PostMessageOptions,
   ): Promise<TeamHubResult<void | { readonly messageId?: string }>>;
-  listMessages(
-    roomId: string,
-    limit?: number,
-  ): Promise<TeamHubResult<readonly TeamHubMessage[]>>;
   getMessage(
     roomId: string,
     messageId: string,
@@ -333,6 +330,7 @@ export class IMessageTeamHubClient implements IMessageTeamHub, HybridTeamHub {
           "content-type": "application/json",
           "idempotency-key": idempotencyKey,
         },
+        ...(options?.signal ? { signal: options.signal } : {}),
       },
     );
     if (!response.ok) return response;
@@ -611,6 +609,7 @@ export class IMessageTeamHubClient implements IMessageTeamHub, HybridTeamHub {
       body?: string | FormData;
       headers?: Record<string, string>;
       accept?: string;
+      signal?: AbortSignal;
     },
   ): Promise<TeamHubResult<Response>> {
     const serverUrl = this.#options.serverUrl();
@@ -618,6 +617,12 @@ export class IMessageTeamHubClient implements IMessageTeamHub, HybridTeamHub {
       ? await this.#options.cookie(serverUrl)
       : undefined;
     if (!serverUrl || !cookie) return { ok: false, status: 401 };
+    const timeoutSignal = AbortSignal.timeout(
+      this.#options.requestTimeoutMs ?? 30_000,
+    );
+    const requestSignal = init.signal
+      ? AbortSignal.any([timeoutSignal, init.signal])
+      : timeoutSignal;
     let response: Response;
     try {
       response = await (this.#options.fetch ?? fetch)(
@@ -630,7 +635,7 @@ export class IMessageTeamHubClient implements IMessageTeamHub, HybridTeamHub {
             ...init.headers,
           },
           redirect: "error",
-          signal: AbortSignal.timeout(this.#options.requestTimeoutMs ?? 30_000),
+          signal: requestSignal,
           ...(init.body === undefined ? {} : { body: init.body }),
         },
       );

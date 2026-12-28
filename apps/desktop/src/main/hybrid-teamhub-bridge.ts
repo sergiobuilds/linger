@@ -82,8 +82,9 @@ export class HybridTeamHubBridgeModule implements Module {
   #sessionEpoch = 0;
   #roomBindingEpoch = 0;
   #brakeEpoch = 0;
-  #lastBrakeAtMs = 0;
-  #activePosts = 0;
+  #brakeAbort = new AbortController();
+  #brakeDrain: Promise<void> | undefined;
+  readonly #activePostsByBrakeEpoch = new Map<number, number>();
   #boundTenantId: string | undefined;
   #boundActorId: string | undefined;
   #roomId: string | undefined;
@@ -109,6 +110,7 @@ export class HybridTeamHubBridgeModule implements Module {
       isStopped: () => this.#stopped,
       sessionEpoch: () => this.#sessionEpoch,
       roomBindingEpoch: () => this.#roomBindingEpoch,
+      brakeEpoch: () => this.#brakeEpoch,
       roomId: () => this.#roomId,
       roomSeq: () => this.#roomSeq,
       setRoomSeq: (seq) => {
@@ -165,6 +167,7 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#stopped = true;
     this.#sessionEpoch += 1;
     this.#roomBindingEpoch += 1;
+    this.#brakeAbort.abort();
     this.#resolvingRoom = undefined;
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#sse.stop();
@@ -174,6 +177,7 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#roomId = undefined;
     this.#roomSeq = 0;
     this.#inFlightHandoffs.clear();
+    this.#activePostsByBrakeEpoch.clear();
     this.#trackedHandoffs.clear();
     this.#activeRunIds.clear();
     this.#canceledRunIds.clear();
@@ -182,6 +186,8 @@ export class HybridTeamHubBridgeModule implements Module {
 
   #resetRoomSession(): void {
     this.#sessionEpoch += 1;
+    this.#brakeAbort.abort();
+    this.#brakeAbort = new AbortController();
     this.#resolvingRoom = undefined;
     this.#clearBoundRoomState();
     this.#inFlightHandoffs.clear();
@@ -216,6 +222,28 @@ export class HybridTeamHubBridgeModule implements Module {
     return (
       this.#inFlightHandoffs.size > 0 || this.#hasActiveTrackedOrRunState()
     );
+  }
+
+  #hasAnyActivePosts(): boolean {
+    for (const count of this.#activePostsByBrakeEpoch.values()) {
+      if (count > 0) return true;
+    }
+    return false;
+  }
+
+  #hasWorkAtOrAfterBrakeEpoch(minBrakeEpoch: number): boolean {
+    for (const [epoch, count] of this.#activePostsByBrakeEpoch.entries()) {
+      if (epoch >= minBrakeEpoch && count > 0) return true;
+    }
+    for (const h of this.#trackedHandoffs.values()) {
+      if (
+        (h.status === "running" || h.status === "awaiting_approval") &&
+        (h.brakeEpoch ?? 0) >= minBrakeEpoch
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   #backgroundStateContribution(): HybridBackgroundStateContribution {
@@ -290,7 +318,7 @@ export class HybridTeamHubBridgeModule implements Module {
         if (
           !this.#sse.isRunning &&
           !this.#hasActiveTrackedOrRunState() &&
-          this.#activePosts === 0
+          !this.#hasAnyActivePosts()
         ) {
           const seqRes =
             await this.#options.teamhub.latestRoomSeq(cachedRoomId);
@@ -557,7 +585,20 @@ export class HybridTeamHubBridgeModule implements Module {
     sessionEpochAtStart: number,
     brakeEpochAtStart: number,
   ): Promise<DelegationOutcome> {
+    while (this.#brakeDrain) {
+      await this.#brakeDrain;
+    }
+    if (
+      this.#stopped ||
+      this.#sessionEpoch !== sessionEpochAtStart ||
+      this.#brakeEpoch !== brakeEpochAtStart
+    ) {
+      return this.#abortedOutcome(req.packet.handoffId, brakeEpochAtStart);
+    }
     const room = await this.#resolveSkydiveRoom(sessionEpochAtStart);
+    while (this.#brakeDrain) {
+      await this.#brakeDrain;
+    }
     if (
       this.#stopped ||
       this.#sessionEpoch !== sessionEpochAtStart ||
@@ -592,16 +633,27 @@ export class HybridTeamHubBridgeModule implements Module {
   ): Promise<DelegationOutcome> {
     const prompt = formatDelegatedPrompt(req);
     const idempotencyKey = toTeamHubIdempotencyKey(req.packet.handoffId);
-    this.#activePosts += 1;
+    const postSignal = this.#brakeAbort.signal;
+    this.#activePostsByBrakeEpoch.set(
+      brakeEpochAtStart,
+      (this.#activePostsByBrakeEpoch.get(brakeEpochAtStart) ?? 0) + 1,
+    );
     let posted;
     try {
       posted = await this.#options.teamhub.postMessage(
         roomId,
         idempotencyKey,
         prompt,
+        { signal: postSignal },
       );
     } finally {
-      this.#activePosts -= 1;
+      const nextCount =
+        (this.#activePostsByBrakeEpoch.get(brakeEpochAtStart) ?? 1) - 1;
+      if (nextCount <= 0) {
+        this.#activePostsByBrakeEpoch.delete(brakeEpochAtStart);
+      } else {
+        this.#activePostsByBrakeEpoch.set(brakeEpochAtStart, nextCount);
+      }
     }
 
     if (this.#brakeEpoch !== brakeEpochAtStart) {
@@ -612,19 +664,28 @@ export class HybridTeamHubBridgeModule implements Module {
         this.#roomBindingEpoch === bindingEpoch &&
         this.#roomId === roomId
       ) {
-        const postedMessageId =
-          posted.value && typeof posted.value === "object"
-            ? posted.value.messageId
-            : undefined;
-        void this.#cancelLiveRoomRuns(roomId, {
-          knownRunIds: new Set<string>(),
-          sessionEpoch: sessionEpochAtStart,
-          bindingEpoch,
-          brakeAtMs: this.#lastBrakeAtMs,
-          ...(postedMessageId
-            ? { latePreBrakeMessageId: postedMessageId }
-            : {}),
-        });
+        const minPostBrakeEpoch = brakeEpochAtStart + 1;
+        if (!this.#hasWorkAtOrAfterBrakeEpoch(minPostBrakeEpoch)) {
+          // No post-brake work has started yet: serialize cleanup onto
+          // #brakeDrain so any upcoming post-brake delegation waits until the
+          // late pre-brake run is canceled.
+          void this.#runSerializedBrakeCancel(() =>
+            this.#cancelLiveRoomRuns(roomId, {
+              knownRunIds: new Set<string>(),
+              sessionEpoch: sessionEpochAtStart,
+              bindingEpoch,
+              minPostBrakeEpoch,
+            }),
+          );
+        } else {
+          // Post-brake work is already active or posting: TeamHub does not
+          // attribute unfinished runs to individual message IDs, so never
+          // sweep or add unowned active runs to #canceledRunIds.
+          this.#ctx?.log.warn("hybrid_teamhub.late_pre_brake_post_unowned", {
+            roomId,
+            handoffId: req.packet.handoffId,
+          });
+        }
       }
       return {
         ok: false,
@@ -681,6 +742,7 @@ export class HybridTeamHubBridgeModule implements Module {
         ? { targetAppOrUrl: req.packet.targetAppOrUrl }
         : {}),
       ...(messageId ? { messageId } : {}),
+      brakeEpoch: brakeEpochAtStart,
       status: "running",
       createdAtMs: this.#nowMs(),
     });
@@ -721,10 +783,25 @@ export class HybridTeamHubBridgeModule implements Module {
     }
   }
 
+  #runSerializedBrakeCancel(task: () => Promise<void>): Promise<void> {
+    const prev = this.#brakeDrain ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(task)
+      .finally(() => {
+        if (this.#brakeDrain === next) {
+          this.#brakeDrain = undefined;
+        }
+      });
+    this.#brakeDrain = next;
+    return next;
+  }
+
   async #handleGlobalBrake(): Promise<void> {
     this.#brakeEpoch += 1;
-    const brakeAtMs = this.#nowMs();
-    this.#lastBrakeAtMs = brakeAtMs;
+    const minPostBrakeEpoch = this.#brakeEpoch;
+    this.#brakeAbort.abort();
+    this.#brakeAbort = new AbortController();
     const sessionEpoch = this.#sessionEpoch;
     const bindingEpoch = this.#roomBindingEpoch;
     const roomId = this.#roomId;
@@ -742,12 +819,14 @@ export class HybridTeamHubBridgeModule implements Module {
     this.#coordinator?.requestBackgroundStateSync(true);
 
     if (!roomId) return;
-    await this.#cancelLiveRoomRuns(roomId, {
-      knownRunIds: runIdsToCancel,
-      sessionEpoch,
-      bindingEpoch,
-      brakeAtMs,
-    });
+    await this.#runSerializedBrakeCancel(() =>
+      this.#cancelLiveRoomRuns(roomId, {
+        knownRunIds: runIdsToCancel,
+        sessionEpoch,
+        bindingEpoch,
+        minPostBrakeEpoch,
+      }),
+    );
   }
 
   async #cancelLiveRoomRuns(
@@ -756,20 +835,13 @@ export class HybridTeamHubBridgeModule implements Module {
       readonly knownRunIds: Set<string>;
       readonly sessionEpoch: number;
       readonly bindingEpoch: number;
-      readonly brakeAtMs: number;
-      readonly latePreBrakeMessageId?: string;
+      readonly minPostBrakeEpoch: number;
     },
   ): Promise<void> {
     const runIdsToCancel = new Set<string>(fence.knownRunIds);
-    const liveStatuses = fence.latePreBrakeMessageId
-      ? await this.#options.teamhub
-          .listRoomRuntimePresentationRuns(roomId, {
-            messageIds: [fence.latePreBrakeMessageId],
-          })
-          .catch(() => undefined)
-      : await this.#options.teamhub
-          .listRoomRunStatuses(roomId)
-          .catch(() => undefined);
+    const liveStatuses = await this.#options.teamhub
+      .listRoomRunStatuses(roomId)
+      .catch(() => undefined);
 
     // Fence against session reset or tenant/account rebind while awaiting:
     // never mutate #canceledRunIds or cancel runs belonging to a newer room.
@@ -782,26 +854,18 @@ export class HybridTeamHubBridgeModule implements Module {
       return;
     }
 
-    const postBrakeWorkActive =
-      this.#hasActiveTrackedOrRunState() || this.#activePosts > 0;
-    if (liveStatuses?.ok) {
+    // Post-brake delegations serialize behind #brakeDrain before calling
+    // postMessage, while any still-settling pre-brake post has epoch <
+    // minPostBrakeEpoch. Only sweep room-wide active runs when no post-brake
+    // work (>= minPostBrakeEpoch) is active or posting.
+    const postBrakeWorkActive = this.#hasWorkAtOrAfterBrakeEpoch(
+      fence.minPostBrakeEpoch,
+    );
+    if (liveStatuses?.ok && !postBrakeWorkActive) {
       for (const run of liveStatuses.value.items) {
-        if (run.status !== "active" || !run.run_id) continue;
-        if (fence.knownRunIds.has(run.run_id)) {
+        if (run.status === "active" && run.run_id) {
           runIdsToCancel.add(run.run_id);
-          continue;
         }
-        if (postBrakeWorkActive) {
-          // A fresh post-brake delegation is already active or posting: never
-          // sweep or suppress runs created after the brake timestamp.
-          const createdTs = run.created_at
-            ? Date.parse(run.created_at)
-            : Number.NaN;
-          if (!Number.isFinite(createdTs) || createdTs > fence.brakeAtMs) {
-            continue;
-          }
-        }
-        runIdsToCancel.add(run.run_id);
       }
     }
     if (runIdsToCancel.size === 0) return;

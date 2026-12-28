@@ -14,7 +14,6 @@ import type { Logger } from "./log.js";
 
 const SSE_RECONNECT_BASE_MS = 1_000;
 const SSE_RECONNECT_MAX_MS = 15_000;
-const RESYNC_MESSAGE_LIMIT = 20;
 const MAX_PROCESSED_MESSAGE_IDS = 128;
 
 export interface HybridSseWatcherHost {
@@ -23,6 +22,7 @@ export interface HybridSseWatcherHost {
   readonly isStopped: () => boolean;
   readonly sessionEpoch: () => number;
   readonly roomBindingEpoch: () => number;
+  readonly brakeEpoch: () => number;
   readonly roomId: () => string | undefined;
   readonly roomSeq: () => number;
   readonly setRoomSeq: (seq: number) => void;
@@ -37,10 +37,9 @@ export interface HybridSseWatcherHost {
   readonly sseReconnectBaseMs?: number;
 }
 
-// Watches TeamHub SSE events for the active Skydive Channel Room, reducing run
-// status transitions, approval cards, and agent replies into tracked handoff
-// state and Skydive background notes (including full gap reconciliation on
-// `room.resync`).
+// Watches full-replay TeamHub SSE events for the active Skydive Channel Room,
+// reducing run status transitions, approval cards, and agent replies into
+// tracked handoff state and Skydive background notes.
 export class HybridTeamHubSseWatcher {
   readonly #host: HybridSseWatcherHost;
   readonly #reconnectBaseMs: number;
@@ -125,16 +124,6 @@ export class HybridTeamHubSseWatcher {
               this.#host.onSessionReset();
               return;
             }
-            if (rawEvent.event === "room.resync") {
-              await this.#reconcileResync(
-                roomId,
-                sessionEpoch,
-                bindingEpoch,
-                signal,
-                rawEvent.data,
-              );
-              continue;
-            }
             // Ignore non-room.event frames (e.g. resource.invalidated for other
             // Rooms) so foreign room_seq values never corrupt this Room's cursor.
             if (rawEvent.event !== "room.event") {
@@ -194,169 +183,6 @@ export class HybridTeamHubSseWatcher {
       if (this.#abort === abort) {
         this.#abort = undefined;
       }
-    }
-  }
-
-  async #reconcileResync(
-    roomId: string,
-    sessionEpoch: number,
-    bindingEpoch: number,
-    signal: AbortSignal,
-    rawData: string,
-  ): Promise<void> {
-    // Advance #roomSeq from the room.resync frame's `room_seq` (or fetch
-    // latestRoomSeq strictly BEFORE listing messages/runs) so #roomSeq never
-    // overtakes the reconciled snapshot and drops the next post-resync event.
-    let resyncSeq: number | undefined;
-    try {
-      const parsed = JSON.parse(rawData) as {
-        room_id?: unknown;
-        room_seq?: unknown;
-      };
-      if (
-        (parsed.room_id === undefined || parsed.room_id === roomId) &&
-        typeof parsed.room_seq === "number" &&
-        Number.isFinite(parsed.room_seq)
-      ) {
-        resyncSeq = Math.trunc(parsed.room_seq);
-      }
-    } catch {
-      // Fallback to latestRoomSeq below.
-    }
-    if (resyncSeq === undefined) {
-      const seqRes = await this.#host.teamhub.latestRoomSeq(roomId);
-      if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
-      if (seqRes.ok) {
-        resyncSeq = seqRes.value;
-      }
-    }
-    if (resyncSeq !== undefined && resyncSeq > this.#host.roomSeq()) {
-      this.#host.setRoomSeq(resyncSeq);
-    }
-
-    const [runsRes, messagesRes] = await Promise.all([
-      this.#host.teamhub.listRoomRunStatuses(roomId),
-      this.#host.teamhub.listMessages(roomId, RESYNC_MESSAGE_LIMIT),
-    ]);
-    if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
-
-    if (messagesRes.ok && this.#activeHandoffs().length > 0) {
-      const relevant = this.#selectPostAnchorMessages(messagesRes.value);
-      for (const message of relevant) {
-        if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
-        await this.#reconcileMessage(message);
-      }
-    }
-
-    if (runsRes.ok) {
-      const prevActiveRunIds = new Set(this.#host.activeRunIds);
-      this.#host.activeRunIds.clear();
-      const activeHandoffs = this.#activeHandoffs();
-      const earliestActiveCreatedAt =
-        activeHandoffs.length > 0
-          ? Math.min(...activeHandoffs.map((h) => h.createdAtMs))
-          : Number.POSITIVE_INFINITY;
-      let sawRecentAborted = false;
-      for (const run of runsRes.value.items) {
-        if (run.run_id && this.#host.canceledRunIds.has(run.run_id)) {
-          continue;
-        }
-        if (run.status === "active" && run.run_id) {
-          this.#host.activeRunIds.add(run.run_id);
-        } else if (run.status === "aborted") {
-          // TeamHub retains aborted runs for 24 hours: only treat an aborted
-          // run as belonging to current delegations if we previously saw it
-          // active or its timestamp is at/after the earliest active handoff.
-          const runTs = Date.parse(run.updated_at || run.created_at || "");
-          if (
-            (run.run_id && prevActiveRunIds.has(run.run_id)) ||
-            (Number.isFinite(runTs) && runTs >= earliestActiveCreatedAt - 5_000)
-          ) {
-            sawRecentAborted = true;
-          }
-        }
-      }
-      if (
-        this.#host.activeRunIds.size === 0 &&
-        this.#host.pendingDecisionMessageIds.size === 0
-      ) {
-        if (
-          activeHandoffs.length > 0 &&
-          (sawRecentAborted || prevActiveRunIds.size > 0)
-        ) {
-          if (sawRecentAborted) {
-            await this.#failHandoffs(
-              activeHandoffs,
-              "Background task was cancelled.",
-            );
-          } else {
-            await this.#completeSilentHandoffs(
-              activeHandoffs.filter((h) => h.status === "running"),
-            );
-          }
-        }
-      }
-    }
-
-    this.#host.onStateChanged(this.#host.activeRunIds.size === 0);
-  }
-
-  #selectPostAnchorMessages(
-    messages: readonly TeamHubMessage[],
-  ): TeamHubMessage[] {
-    const ordered = [...messages].sort((a, b) => {
-      const ta = a.created_at ? Date.parse(a.created_at) : Number.NaN;
-      const tb = b.created_at ? Date.parse(b.created_at) : Number.NaN;
-      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) {
-        return ta - tb;
-      }
-      return 0;
-    });
-    const active = this.#activeHandoffs();
-    const anchorIds = new Set(
-      active.map((h) => h.messageId).filter((id): id is string => Boolean(id)),
-    );
-    if (anchorIds.size > 0) {
-      const firstAnchorIdx = ordered.findIndex((m) => anchorIds.has(m.id));
-      if (firstAnchorIdx >= 0) {
-        return ordered.slice(firstAnchorIdx + 1);
-      }
-    }
-    const earliestCreatedAt = Math.min(...active.map((h) => h.createdAtMs));
-    return ordered.filter((m) => {
-      const ts = m.created_at ? Date.parse(m.created_at) : Number.NaN;
-      return !Number.isFinite(ts) || ts >= earliestCreatedAt - 5_000;
-    });
-  }
-
-  async #reconcileMessage(message: TeamHubMessage): Promise<void> {
-    if (message.card?.intent === "decision_requested") {
-      if (message.card.status === "pending") {
-        if (!this.#host.pendingDecisionMessageIds.has(message.id)) {
-          await this.#handlePendingDecisionCard(message);
-        }
-      } else if (this.#host.pendingDecisionMessageIds.delete(message.id)) {
-        if (this.#host.pendingDecisionMessageIds.size === 0) {
-          for (const h of this.#host.trackedHandoffs.values()) {
-            if (h.status === "awaiting_approval") {
-              h.status = "running";
-            }
-          }
-        }
-      }
-      return;
-    }
-
-    if (message.message_kind && message.message_kind !== "conversation") {
-      return;
-    }
-    if (
-      message.author?.kind === "agent" &&
-      !message.card &&
-      message.continues !== true &&
-      !this.#processedMessageIds.has(message.id)
-    ) {
-      await this.#handleAgentFinalMessage(message);
     }
   }
 
@@ -435,6 +261,7 @@ export class HybridTeamHubSseWatcher {
 
     this.#host.activeRunIds.delete(run.run_id);
     if (run.status === "aborted" || run.status === "completed") {
+      const brakeEpoch = this.#host.brakeEpoch();
       const candidates =
         run.status === "aborted"
           ? this.#activeHandoffs()
@@ -448,17 +275,23 @@ export class HybridTeamHubSseWatcher {
           candidates,
           sessionEpoch,
           bindingEpoch,
+          brakeEpoch,
           signal,
         );
         if (matched === undefined) return;
-        if (matched.length > 0) {
+        const stillEligible = matched.filter((h) =>
+          run.status === "aborted"
+            ? h.status === "running" || h.status === "awaiting_approval"
+            : h.status === "running",
+        );
+        if (stillEligible.length > 0) {
           if (run.status === "aborted") {
             const summary = run.stop_reason
               ? `Background task stopped (${run.stop_reason}).`
               : "Background task was cancelled.";
-            await this.#failHandoffs(matched, summary);
+            await this.#failHandoffs(stillEligible, summary);
           } else {
-            await this.#completeSilentHandoffs(matched);
+            await this.#completeSilentHandoffs(stillEligible);
           }
         }
       }
@@ -482,6 +315,7 @@ export class HybridTeamHubSseWatcher {
     candidates: readonly TrackedHandoff[],
     sessionEpoch: number,
     bindingEpoch: number,
+    brakeEpoch: number,
     signal: AbortSignal,
   ): Promise<TrackedHandoff[] | undefined> {
     const withMessageId = candidates.filter((h) => Boolean(h.messageId));
@@ -499,7 +333,12 @@ export class HybridTeamHubSseWatcher {
             .catch(() => undefined),
         })),
       );
-      if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return undefined;
+      if (
+        this.#isStale(sessionEpoch, bindingEpoch, signal) ||
+        this.#host.brakeEpoch() !== brakeEpoch
+      ) {
+        return undefined;
+      }
       for (const { handoff, res } of results) {
         if (!res?.ok) continue;
         for (const item of res.value.items) {
@@ -525,7 +364,12 @@ export class HybridTeamHubSseWatcher {
       const liveRuns = await this.#host.teamhub
         .listRoomRuntimePresentationRuns(roomId)
         .catch(() => undefined);
-      if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return undefined;
+      if (
+        this.#isStale(sessionEpoch, bindingEpoch, signal) ||
+        this.#host.brakeEpoch() !== brakeEpoch
+      ) {
+        return undefined;
+      }
       if (liveRuns?.ok) {
         for (const item of liveRuns.value.items) {
           if (
@@ -628,8 +472,14 @@ export class HybridTeamHubSseWatcher {
     if (!messageId || !this.#host.pendingDecisionMessageIds.has(messageId)) {
       return;
     }
+    const brakeEpoch = this.#host.brakeEpoch();
     const fetched = await this.#host.teamhub.getMessage(roomId, messageId);
-    if (this.#isStale(sessionEpoch, bindingEpoch, signal)) return;
+    if (
+      this.#isStale(sessionEpoch, bindingEpoch, signal) ||
+      this.#host.brakeEpoch() !== brakeEpoch
+    ) {
+      return;
+    }
     const resolved =
       (fetched.ok &&
         fetched.value.card?.intent === "decision_requested" &&
