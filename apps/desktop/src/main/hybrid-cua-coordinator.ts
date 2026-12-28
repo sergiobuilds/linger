@@ -124,6 +124,7 @@ export class HybridCuaCoordinatorModule implements Module {
   #runGeneration = 0;
   #activeLeaseHolderId: string | undefined;
   #leaseSource: "active" | "barrier" | undefined;
+  #leaseConfirmed = false;
   #barrierLeaseUntilMs = 0;
   #barrierExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   #heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -385,11 +386,18 @@ export class HybridCuaCoordinatorModule implements Module {
       // Roll back a newly minted holderId on acquire failure AND send an
       // exact-holder release to the daemon so a local ACK timeout cannot leave
       // a queued stdin acquire active for 15s and lock out generation N+1.
-      if (mintedHere && this.#activeLeaseHolderId === holderId) {
+      // Never roll back if the same holderId was already confirmed by a
+      // sibling ACK or promoted to active drive+working while we awaited.
+      if (
+        mintedHere &&
+        this.#activeLeaseHolderId === holderId &&
+        !this.#leaseConfirmed
+      ) {
         this.#clearLeaseHeartbeat();
         this.#clearBarrierExpiryTimer();
         this.#activeLeaseHolderId = undefined;
         this.#leaseSource = undefined;
+        this.#leaseConfirmed = false;
         this.#barrierLeaseUntilMs = 0;
         this.#daemon.releaseForegroundLease(holderId);
       }
@@ -402,6 +410,8 @@ export class HybridCuaCoordinatorModule implements Module {
         .catch(() => {});
       return;
     }
+
+    this.#leaseConfirmed = true;
 
     const parsedExpiryMs = ack.lease?.expiresAt
       ? Date.parse(ack.lease.expiresAt)
@@ -440,6 +450,7 @@ export class HybridCuaCoordinatorModule implements Module {
     this.#runGeneration += 1;
     const pid = this.#latestChildPid ?? 0;
     this.#activeLeaseHolderId = `skydive:${pid}:${this.#runGeneration}`;
+    this.#leaseConfirmed = false;
     return this.#activeLeaseHolderId;
   }
 
@@ -455,6 +466,7 @@ export class HybridCuaCoordinatorModule implements Module {
       this.#leaseSource = "active";
       if (!this.#activeLeaseHolderId || promotedFromBarrier) {
         const holderId = this.#ensureLeaseHolderId();
+        this.#leaseConfirmed = true;
         this.#daemon?.acquireForegroundLease({
           holderId,
           ownerKind: "skydive",
@@ -562,6 +574,7 @@ export class HybridCuaCoordinatorModule implements Module {
     const holderId = this.#activeLeaseHolderId;
     this.#activeLeaseHolderId = undefined;
     this.#leaseSource = undefined;
+    this.#leaseConfirmed = false;
     this.#barrierLeaseUntilMs = 0;
     if (holderId && this.#daemon) {
       // Always pass explicit holderId — never pass undefined (release_all).

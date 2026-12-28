@@ -345,6 +345,17 @@ func (m *Manager) StopAllComputerUse() {
 			op.cancel()
 		}
 	}
+	if len(matchedOps) > 0 {
+		// Remove any entries re-inserted between the initial clear and
+		// op.cancel(); after op.cancel(), op.ctx.Err() != nil blocks future
+		// re-insertion under computerUseMu.
+		m.computerUseMu.Lock()
+		for _, op := range matchedOps {
+			delete(m.browserUseOps, op)
+			delete(m.computerUseWindows, op)
+		}
+		m.computerUseMu.Unlock()
+	}
 }
 
 func (m *Manager) sharedWindowShare() *windowShareWatcher {

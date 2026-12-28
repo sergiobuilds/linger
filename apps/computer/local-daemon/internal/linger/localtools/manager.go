@@ -908,7 +908,6 @@ func (op *operation) close() error {
 		}
 		op.manager.mu.Unlock()
 		op.manager.clearComputerUseOperation(op)
-		op.manager.clearBrowserUseOperation(op)
 		if op.pauseGate != nil {
 			op.pauseGate.Close()
 		}
@@ -917,6 +916,9 @@ func (op *operation) close() error {
 			_ = server.server.Close()
 		}
 		op.active.Wait()
+		// Clear browserUseOps only after op.cancel() and op.active.Wait() so a
+		// concurrent nativeBrowserCall cannot re-insert op before cancellation.
+		op.manager.clearBrowserUseOperation(op)
 		op.preview.close()
 		browser := op.browser
 		proxyOwnedByPool := false

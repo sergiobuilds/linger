@@ -153,4 +153,23 @@ func TestManagerBrowserUseTrackingAndStopAllComputerUse(t *testing.T) {
 	if got := m.ActiveBrowserUseCount(); got != 0 {
 		t.Fatalf("ActiveBrowserUseCount leaked early-refused browser call: got %d, want 0", got)
 	}
+
+	// Re-insertion racing between StopAllComputerUse's initial clear and
+	// op.cancel() must still be purged before StopAllComputerUse returns.
+	raceCtx, raceCancel := context.WithCancel(context.Background())
+	var opRace *operation
+	opRace = &operation{
+		manager: m,
+		ctx:     raceCtx,
+		cancel: func() {
+			// Simulate concurrent nativeBrowserCall registering right before cancel.
+			m.recordBrowserUseOperation(opRace)
+			raceCancel()
+		},
+	}
+	m.recordBrowserUseOperation(opRace)
+	m.StopAllComputerUse()
+	if got := m.ActiveBrowserUseCount(); got != 0 {
+		t.Fatalf("StopAllComputerUse leaked mid-cancel re-insertion: got %d, want 0", got)
+	}
 }
