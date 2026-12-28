@@ -758,6 +758,36 @@ describe("HybridCuaCoordinatorModule (WHI-2018)", () => {
       const heartbeatsBefore = daemon.acquireCalls.length;
       await vi.advanceTimersByTimeAsync(10_000);
       expect(daemon.acquireCalls.length).toBe(heartbeatsBefore);
+
+      // A timed-out initial barrier ACK settling AFTER drive+working promoted
+      // the same holderId must NOT release the promoted active lease or stop
+      // its 5s heartbeat.
+      holdNextAck = true;
+      skydive.rpcCalls.length = 0;
+      daemon.releaseCalls.length = 0;
+      skydive.emitHybridEvent("event.request_foreground_lease", {
+        requestId: "lease_promote_race_1",
+        mode: "drive",
+        reason: "click 30 30",
+        timestampMs: Date.now(),
+      });
+      skydive.emitStatus(true, {
+        hostIpcProtocolVersion: 2,
+        hostIpcFeatures: [...V2_FEATURES],
+        mode: "drive",
+        buddyState: "working",
+        state: "working",
+        enabled: true,
+        companionConnected: true,
+      });
+      const acquiresAfterPromote = daemon.acquireCalls.length;
+      resolvePendingAck({ ok: false, error: "lease_ack_timeout" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(daemon.releaseCalls).toHaveLength(0);
+      // 5s heartbeat continues renewing the promoted active lease
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(daemon.acquireCalls.length).toBe(acquiresAfterPromote + 1);
+      expect(daemon.acquireCalls.at(-1)!.holderId).toBe("skydive:4242:3");
     } finally {
       await coordinator.stop("quit");
     }
