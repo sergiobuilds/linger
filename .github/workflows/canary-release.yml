@@ -186,13 +186,14 @@ jobs:
   build-macos-window-share:
     name: build-helper (darwin-arm64 & darwin-x64)
     needs: prepare
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, macos-m5]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - name: Compile macOS ScreenCaptureKit window-share helpers
         run: |
           set -euo pipefail
+          rm -rf "$RUNNER_TEMP/window-share"
           mkdir -p "$RUNNER_TEMP/window-share"
           for pair in darwin-arm64:arm64-apple-macos14.0 darwin-x64:x86_64-apple-macos14.0; do
             target="${pair%%:*}"
@@ -217,6 +218,9 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 1
+      - name: Clean temporary window-share outputs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/window-share"
 
   build:
     needs: [prepare, prepare-publish, build-macos-window-share]
@@ -308,12 +312,14 @@ jobs:
 
   macos-smoke:
     needs: [prepare, build]
-    runs-on: macos-15
+    runs-on: [self-hosted, macOS, ARM64, macos-m5]
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Clean previous self-hosted smoke workspace
+        run: rm -rf candidate "$RUNNER_TEMP/macos-smoke"
       - uses: actions/download-artifact@v8
         with:
           name: Linger-Canary-${{ needs.prepare.outputs.version }}-macos-arm64.app.tar.gz
@@ -356,6 +362,9 @@ jobs:
             args+=(--require-notarized)
           fi
           "$RUNNER_TEMP/macos-smoke/Linger Canary.app/Contents/Resources/runtime/bin/node" "${args[@]}"
+      - name: Clean temporary self-hosted smoke artifacts
+        if: always()
+        run: rm -rf candidate "$RUNNER_TEMP/macos-smoke"
 
   linux-smoke:
     needs: [prepare, build]
