@@ -96,8 +96,9 @@ LEFT JOIN actors direct_peer ON direct_peer.id=direct.direct_agent_actor_id AND 
 WHERE room.deleted_at IS NULL AND room.deletion_started_at IS NULL
   AND participation.left_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM rooms thread WHERE thread.id=room.id AND thread.parent_room_id IS NOT NULL)
-  -- Task Work Rooms are never listed, as in the Room list.
+  -- Task Work Rooms and internal Skydive rooms are never listed, as in the Room list.
   AND NOT EXISTS (SELECT 1 FROM work_item_room_links work WHERE work.room_id=room.id AND work.link_type='work')
+  AND coalesce(room.channel_kind,'')<>'skydive'
   AND strpos(lower(coalesce(direct_peer.display_name,'') || ' ' || room.name),
     lower(sqlc.arg(query)::text))>0
 ORDER BY room.updated_at DESC,room.id
@@ -171,6 +172,7 @@ WHERE message.tenant_id=sqlc.arg(tenant_id)::text
   AND message.message_kind='conversation'
   AND btrim(message.body)<>''
   AND NOT EXISTS (SELECT 1 FROM work_item_room_links work WHERE work.room_id=access_room.id AND work.link_type='work')
+  AND coalesce(access_room.channel_kind,'')<>'skydive'
 ORDER BY message.created_at DESC,message.id DESC
 LIMIT 15;
 
@@ -314,6 +316,7 @@ WITH page AS (
       SELECT 1 FROM work_item_room_links work_room
       WHERE work_room.tenant_id=r.tenant_id AND work_room.room_id=r.id AND work_room.link_type='work'
     )
+    AND coalesce(r.channel_kind,'')<>'skydive'
     AND strpos(lower(m.body),lower(sqlc.arg(query)::text))>0
     AND (sqlc.arg(cursor)::text='' OR (m.created_at,m.id) < (
       SELECT created_at,id FROM messages WHERE id=sqlc.arg(cursor)::text

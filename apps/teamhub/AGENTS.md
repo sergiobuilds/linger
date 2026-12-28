@@ -138,7 +138,9 @@ Go service owning Human HTTP/SSE, Agent callbacks, and active product state.
   upstream transport or response failure.
 - `internal/<feature>`: business behavior, transactions and data access with
   package tests: `collaboration` (Human Rooms, Messages, and built-in Another Me
-  Channel Rooms including `"imessage"` and `"skydive"` -> `"Skydive Background"`),
+  Channel Rooms including `"imessage"` and hidden internal `"skydive"` ->
+  `"Skydive Background"`, which is excluded from user-facing room lists,
+  message search, voice room pickers, and tenant room activity indicators),
   `agentregistry` (Agents, starter Agents, Skill bindings, Another Me),
   `voice` (voice features), `imchannel` (network IM channel bindings, sealed
   credentials via `secretbox`, server plugin manifests from the channels
