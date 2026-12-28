@@ -482,11 +482,21 @@ function createPromptDeliveryContextSlot(
     else slotState.slotVersion = pendingInvalidations.nextVersion();
   };
 
+  const escalateUncertainCompaction = (): void => {
+    ledger.markUncertain();
+    const patch = applyUncertainCompaction(slotState);
+    if (patch) commitInvalidation(patch, true);
+  };
+
   const finishChannelRun = (
     channel: PromptDeliveryChannel,
     runId: string,
     succeeded: boolean,
   ): void => {
+    if (compactionActivityIds.size > 0 && (succeeded || ledger.hasRun(runId))) {
+      compactionActivityIds.clear();
+      escalateUncertainCompaction();
+    }
     const transition = applyChannelRunOutcome(
       slotState,
       channel,
@@ -588,8 +598,7 @@ function createPromptDeliveryContextSlot(
         if (event.outcome === "succeeded") {
           clearForCompaction(true);
         } else if (event.outcome === "canceled") {
-          const patch = applyUncertainCompaction(slotState);
-          if (patch) commitInvalidation(patch, true);
+          escalateUncertainCompaction();
         }
       }
     },

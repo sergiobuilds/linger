@@ -6880,6 +6880,731 @@ describe("append-only prompt delivery and watermark persistence", () => {
       expect(rebound.userMemoryResendRequired).toBe(false);
     }
   });
+
+  it("escalates active offers to resend_required on canceled mid-run compaction and stream-failed pre-start handoff even when the Run succeeds", async () => {
+    const gmailSnapshot = {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: ["tavily"],
+    };
+    const slackSnapshot = {
+      connectedApps: true,
+      connectedAppKeys: ["gmail", "slack"],
+      connectableAppKeys: ["gmail", "slack"],
+      webSearchKeyBackends: ["tavily"],
+    };
+    const emptyResourcesSnapshot = {
+      connectedApps: false,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      webSearchKeyBackends: [],
+    };
+
+    for (const scenario of ["turn0_initial", "turn2_with_held"] as const) {
+      for (const trigger of [
+        "mid_run_canceled",
+        "prestart_stream_failed",
+      ] as const) {
+        for (const nextTurnMutation of ["unchanged", "revoked"] as const) {
+          const memories = createUserMemoryTracker();
+          const contextResources = createContextResourcesTracker();
+          memories.record("agent-1", v1Memory);
+          contextResources.record("agent-1", gmailSnapshot);
+
+          const runtimeState = createInMemoryTeamHubRuntimeState();
+          seedTestAgentConfig(runtimeState);
+          const contextStore = new TeamHubExecutionContextStore({
+            client: runtimeState.client,
+          });
+          await contextStore.start();
+          await contextStore.ensure(metaRef, "active");
+
+          const persistedWirePayloads: Array<
+            ContextPromptDeliveryState | undefined
+          > = [];
+          const coordinator = createPromptDeliveryCoordinator({
+            persistState: async (
+              ref,
+              stateSnapshot,
+              expectedSessionRevision,
+            ) => {
+              persistedWirePayloads.push(stateSnapshot);
+              const wireState = toWirePromptDeliveryState(stateSnapshot);
+              await runtimeState.client.setContextPromptDeliveryState({
+                context_key: encodeExecutionContextRef(ref),
+                epoch: runtimeState.client.epoch,
+                ...(expectedSessionRevision !== undefined
+                  ? { expected_session_revision: expectedSessionRevision }
+                  : {}),
+                ...(wireState ? { prompt_delivery_state: wireState } : {}),
+              });
+            },
+          });
+          const composed = composeContextFeatures({
+            context: makeTestFeatureContext({
+              ref: metaRef,
+              roomKind: "direct",
+            }).context,
+            features: [
+              createContextInstructionsFeature({
+                contextResources,
+                promptDelivery: coordinator,
+              }),
+              createUserMemoryUpdateFeature({
+                memories,
+                promptDelivery: coordinator,
+              }),
+            ],
+          });
+          await composed.bindSources({ bootstrap: "new" });
+
+          const targetRunNumber = scenario === "turn0_initial" ? 1 : 2;
+          const startedInputs: string[] = [];
+          let runNumber = 0;
+          const provider: AgentProvider = {
+            createSession: async () => ({
+              threadId: `thread-uncertain-ok-${scenario}-${trigger}-${nextTurnMutation}`,
+            }),
+            resumeSession: async (prev) => prev,
+            startRun: async (_session, input, spec?: ExecutionSpec) => {
+              runNumber += 1;
+              startedInputs.push(input.text);
+              if (runNumber === targetRunNumber) {
+                if (trigger === "mid_run_canceled") {
+                  return agentRunWithEvents([
+                    { type: "run.started" },
+                    {
+                      type: "activity.started",
+                      kind: "recovery",
+                      activityId: "comp-canceled-1",
+                      title: "context_compaction",
+                    },
+                    {
+                      type: "activity.finished",
+                      activityId: "comp-canceled-1",
+                      outcome: "canceled",
+                    },
+                    { type: "run.completed" },
+                  ]);
+                }
+                spec?.onPreStartStatus?.({
+                  type: "status.changed",
+                  status: "queued",
+                  stage: "compacting_context",
+                });
+                return {
+                  events: (async function* (): AsyncIterable<RunEvent> {
+                    yield { type: "run.started" };
+                    throw new Error("event stream dropped mid-run");
+                  })(),
+                  wait: async (): Promise<RunResult> => ({
+                    finalResponse: "done",
+                  }),
+                  cancel: () => undefined,
+                };
+              }
+              return completedAgentRun();
+            },
+            steer: async () => ({ turnId: "unused" }),
+            close: async () => undefined,
+          };
+
+          const state = new TestContextRuntimeState({
+            databasePath: ":memory:",
+            ref: metaRef,
+          });
+          const runLoop = new RunLoop({
+            executionContextRef: metaRef,
+            logger: silentLogger(),
+            provider,
+            runtimeName: "codex",
+            runtimeSession: {
+              threadId: `thread-uncertain-ok-${scenario}-${trigger}-${nextTurnMutation}`,
+            },
+            state,
+            prepareInput: (msg, ctx) => composed.prepareInput(msg, ctx),
+            onRunInputDiscarded: (runId, messageIds, outcome) =>
+              composed.onRunInputDiscarded({
+                runId,
+                messageIds,
+                ...(outcome ? { outcome } : {}),
+              }),
+            onRunEvent: (event) => composed.onRunEvent(event),
+            onRunTerminal: (runId, terminal) =>
+              composed.onRunTerminal({ runId, terminal }),
+          });
+
+          runLoop.start();
+          if (scenario === "turn2_with_held") {
+            const run1Id = state.enqueueTrustedTurn([
+              { ...makeTestMessage("Turn 1"), messageId: "m-1" },
+            ]);
+            runLoop.notifyWorkAvailable();
+            await vi.waitFor(() =>
+              expect(state.getLocalRun(run1Id)?.status).toBe("succeeded"),
+            );
+            await composed.flush();
+            memories.record("agent-1", v2Memory);
+            contextResources.record("agent-1", slackSnapshot);
+          }
+
+          persistedWirePayloads.length = 0;
+          const targetRunId = state.enqueueTrustedTurn([
+            { ...makeTestMessage("Target Turn"), messageId: "m-target" },
+          ]);
+          runLoop.notifyWorkAvailable();
+          await vi.waitFor(() =>
+            expect(state.getLocalRun(targetRunId)?.status).toBe("succeeded"),
+          );
+          await composed.flush();
+
+          // Succeeded Run must NOT promote offered hashes or clear to NULL.
+          expect(persistedWirePayloads).not.toContain(undefined);
+          expect(
+            (await runtimeState.client.getContext(metaKey))
+              .prompt_delivery_state,
+          ).toEqual({
+            user_memory_resend_required: true,
+            context_resources_resend_required: true,
+          });
+
+          if (nextTurnMutation === "revoked") {
+            memories.record("agent-1", { version: 3, markdown: "" });
+            contextResources.record("agent-1", emptyResourcesSnapshot);
+          }
+          const nextRunId = state.enqueueTrustedTurn([
+            { ...makeTestMessage("Next Turn"), messageId: "m-next" },
+          ]);
+          runLoop.notifyWorkAvailable();
+          await vi.waitFor(() =>
+            expect(state.getLocalRun(nextRunId)?.status).toBe("succeeded"),
+          );
+          await composed.flush();
+
+          const nextInput = startedInputs[startedInputs.length - 1]!;
+          expect(nextInput).toContain("<user-memory-update");
+          expect(nextInput).toContain("<context-resources-update>");
+          if (nextTurnMutation === "revoked") {
+            expect(nextInput).toContain("No memory yet.");
+            expect(nextInput).toContain(REVOKED_CONTEXT_RESOURCES_BODY);
+          } else {
+            expect(nextInput).toContain("Keep updates concise");
+            expect(nextInput).toContain(
+              scenario === "turn0_initial" ? "gmail" : "slack",
+            );
+          }
+
+          await runLoop.drain({ cancelActive: true });
+          await composed.release();
+          await contextStore.close();
+        }
+      }
+    }
+  });
+
+  it("escalates unclosed native context_compaction when run.events closes or throws early, and ignores unrelated queued-run cancellation", async () => {
+    const gmailSnapshot = {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: ["tavily"],
+    };
+    const emptyResourcesSnapshot = {
+      connectedApps: false,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      webSearchKeyBackends: [],
+    };
+
+    // Part A: RunLoop closes any unclosed native context_compaction as canceled
+    // when run.events ends or throws before activity.finished.
+    for (const streamEnd of ["early_close", "stream_throw"] as const) {
+      for (const offerState of [
+        "turn0_active_offers",
+        "turn2_no_offers",
+      ] as const) {
+        const memories = createUserMemoryTracker();
+        const contextResources = createContextResourcesTracker();
+        memories.record("agent-1", v1Memory);
+        contextResources.record("agent-1", gmailSnapshot);
+
+        const runtimeState = createInMemoryTeamHubRuntimeState();
+        seedTestAgentConfig(runtimeState);
+        const contextStore = new TeamHubExecutionContextStore({
+          client: runtimeState.client,
+        });
+        await contextStore.start();
+        await contextStore.ensure(metaRef, "active");
+
+        const coordinator = createPromptDeliveryCoordinator({
+          persistState: async (ref, stateSnapshot, expectedSessionRevision) => {
+            const wireState = toWirePromptDeliveryState(stateSnapshot);
+            await runtimeState.client.setContextPromptDeliveryState({
+              context_key: encodeExecutionContextRef(ref),
+              epoch: runtimeState.client.epoch,
+              ...(expectedSessionRevision !== undefined
+                ? { expected_session_revision: expectedSessionRevision }
+                : {}),
+              ...(wireState ? { prompt_delivery_state: wireState } : {}),
+            });
+          },
+        });
+        const composed = composeContextFeatures({
+          context: makeTestFeatureContext({ ref: metaRef, roomKind: "direct" })
+            .context,
+          features: [
+            createContextInstructionsFeature({
+              contextResources,
+              promptDelivery: coordinator,
+            }),
+            createUserMemoryUpdateFeature({
+              memories,
+              promptDelivery: coordinator,
+            }),
+          ],
+        });
+        await composed.bindSources({ bootstrap: "new" });
+
+        const targetRunNumber = offerState === "turn0_active_offers" ? 1 : 2;
+        const startedInputs: string[] = [];
+        let runNumber = 0;
+        const provider: AgentProvider = {
+          createSession: async () => ({
+            threadId: `thread-unclosed-${streamEnd}-${offerState}`,
+          }),
+          resumeSession: async (prev) => prev,
+          startRun: async (_session, input) => {
+            runNumber += 1;
+            startedInputs.push(input.text);
+            if (runNumber === targetRunNumber) {
+              return {
+                events: (async function* (): AsyncIterable<RunEvent> {
+                  yield { type: "run.started" };
+                  yield {
+                    type: "activity.started",
+                    kind: "recovery",
+                    activityId: "native-unclosed-1",
+                    title: "context_compaction",
+                  };
+                  if (streamEnd === "stream_throw") {
+                    throw new Error("stream terminated during compaction");
+                  }
+                })(),
+                wait: async (): Promise<RunResult> => ({
+                  finalResponse: "done",
+                }),
+                cancel: () => undefined,
+              };
+            }
+            return completedAgentRun();
+          },
+          steer: async () => ({ turnId: "unused" }),
+          close: async () => undefined,
+        };
+
+        const state = new TestContextRuntimeState({
+          databasePath: ":memory:",
+          ref: metaRef,
+        });
+        const runLoop = new RunLoop({
+          executionContextRef: metaRef,
+          logger: silentLogger(),
+          provider,
+          runtimeName: "codex",
+          runtimeSession: {
+            threadId: `thread-unclosed-${streamEnd}-${offerState}`,
+          },
+          state,
+          prepareInput: (msg, ctx) => composed.prepareInput(msg, ctx),
+          onRunInputDiscarded: (runId, messageIds, outcome) =>
+            composed.onRunInputDiscarded({
+              runId,
+              messageIds,
+              ...(outcome ? { outcome } : {}),
+            }),
+          onRunEvent: (event) => composed.onRunEvent(event),
+          onRunTerminal: (runId, terminal) =>
+            composed.onRunTerminal({ runId, terminal }),
+        });
+
+        runLoop.start();
+        if (offerState === "turn2_no_offers") {
+          const run1Id = state.enqueueTrustedTurn([
+            { ...makeTestMessage("Turn 1"), messageId: "m-1" },
+          ]);
+          runLoop.notifyWorkAvailable();
+          await vi.waitFor(() =>
+            expect(state.getLocalRun(run1Id)?.status).toBe("succeeded"),
+          );
+          await composed.flush();
+        }
+
+        const targetRunId = state.enqueueTrustedTurn([
+          { ...makeTestMessage("Unclosed Run"), messageId: "m-unclosed" },
+        ]);
+        runLoop.notifyWorkAvailable();
+        await vi.waitFor(() =>
+          expect(state.getLocalRun(targetRunId)?.status).toBe("succeeded"),
+        );
+        await composed.flush();
+
+        expect(
+          (await runtimeState.client.getContext(metaKey)).prompt_delivery_state,
+        ).toEqual({
+          user_memory_resend_required: true,
+          context_resources_resend_required: true,
+        });
+
+        // A subsequent clean Run receives authoritative updates and promotes
+        // normally without re-escalating a stale compaction activity.
+        if (offerState === "turn2_no_offers") {
+          memories.record("agent-1", { version: 2, markdown: "" });
+          contextResources.record("agent-1", emptyResourcesSnapshot);
+        }
+        const followUpRunId = state.enqueueTrustedTurn([
+          { ...makeTestMessage("Follow-up Run"), messageId: "m-followup" },
+        ]);
+        runLoop.notifyWorkAvailable();
+        await vi.waitFor(() =>
+          expect(state.getLocalRun(followUpRunId)?.status).toBe("succeeded"),
+        );
+        await composed.flush();
+
+        const followUpInput = startedInputs[startedInputs.length - 1]!;
+        expect(followUpInput).toContain("<user-memory-update");
+        expect(followUpInput).toContain("<context-resources-update>");
+        if (offerState === "turn2_no_offers") {
+          expect(followUpInput).toContain("No memory yet.");
+          expect(followUpInput).toContain(REVOKED_CONTEXT_RESOURCES_BODY);
+          expect(
+            (await runtimeState.client.getContext(metaKey))
+              .prompt_delivery_state,
+          ).toEqual({
+            user_memory_sha256: computeUserMemorySha256(
+              { version: 2, markdown: "" },
+              "full",
+            ),
+            context_resources_sha256: computeContextResourcesSha256(
+              REVOKED_CONTEXT_RESOURCES_BODY,
+              { contextKind: "meta", tier: "full" },
+            ),
+          });
+        } else {
+          expect(
+            (await runtimeState.client.getContext(metaKey))
+              .prompt_delivery_state,
+          ).toEqual({
+            user_memory_sha256: computeUserMemorySha256(v1Memory, "full"),
+            context_resources_sha256: computeContextResourcesSha256(
+              renderContextResourcesBody(gmailSnapshot, {
+                contextKind: "meta",
+                tier: "full",
+              })!,
+              { contextKind: "meta", tier: "full" },
+            ),
+          });
+        }
+
+        await runLoop.drain({ cancelActive: true });
+        await composed.release();
+        await contextStore.close();
+      }
+    }
+
+    // Part B: Direct composed feature callers escalate unclosed compaction on
+    // finishChannelRun without letting an unrelated queued-run cancellation
+    // prematurely clear or escalate the active Run's compaction.
+    const memories = createUserMemoryTracker();
+    const contextResources = createContextResourcesTracker();
+    memories.record("agent-1", v1Memory);
+    contextResources.record("agent-1", gmailSnapshot);
+
+    const persistedSnapshots: Array<ContextPromptDeliveryState | undefined> =
+      [];
+    const coordinator = createPromptDeliveryCoordinator({
+      persistState: async (_ref, stateSnapshot) => {
+        persistedSnapshots.push(stateSnapshot);
+      },
+    });
+    const featureContext = makeTestFeatureContext({
+      ref: metaRef,
+      roomKind: "direct",
+    }).context;
+    const composed = composeContextFeatures({
+      context: featureContext,
+      features: [
+        createContextInstructionsFeature({
+          contextResources,
+          promptDelivery: coordinator,
+        }),
+        createUserMemoryUpdateFeature({
+          memories,
+          promptDelivery: coordinator,
+        }),
+      ],
+    });
+    await composed.bindSources({ bootstrap: "new" });
+    const slot = coordinator.forContext(featureContext);
+
+    composed.prepareInput(
+      { ...makeTestMessage("Active Run"), messageId: "m-active" },
+      { runId: "run-active" },
+    );
+    const v1MemSha = computeUserMemorySha256(v1Memory, "full");
+    const gmailSha = computeContextResourcesSha256(
+      renderContextResourcesBody(gmailSnapshot, {
+        contextKind: "meta",
+        tier: "full",
+      })!,
+      { contextKind: "meta", tier: "full" },
+    );
+    expect(slot.offeredUserMemorySha256("run-active")).toBe(v1MemSha);
+    expect(slot.offeredContextResourcesSha256("run-active")).toBe(gmailSha);
+
+    composed.onRunEvent({
+      type: "activity.started",
+      kind: "recovery",
+      activityId: "direct-open-comp-1",
+      title: "context_compaction",
+    });
+
+    // Canceling an unrelated queued Run must NOT escalate or clear the open compaction.
+    composed.onRunTerminal({
+      runId: "run-queued",
+      terminal: { type: "canceled" },
+    });
+    await composed.flush();
+    expect(slot.offeredUserMemorySha256("run-active")).toBe(v1MemSha);
+    expect(slot.offeredContextResourcesSha256("run-active")).toBe(gmailSha);
+    expect(slot.userMemoryResendRequired).toBe(false);
+    expect(slot.contextResourcesResendRequired).toBe(false);
+    expect(persistedSnapshots).toEqual([]);
+
+    // When run-active finishes succeeded with the compaction still unclosed,
+    // both channels escalate to resend_required and clear the open activity.
+    composed.onRunTerminal({
+      runId: "run-active",
+      terminal: { type: "succeeded" },
+    });
+    await composed.flush();
+    expect(slot.userMemoryResendRequired).toBe(true);
+    expect(slot.contextResourcesResendRequired).toBe(true);
+    expect(persistedSnapshots).toEqual([
+      {
+        userMemoryResendRequired: true,
+        contextResourcesResendRequired: true,
+      },
+    ]);
+
+    // A subsequent clean Run promotes normally without re-escalating.
+    const nextPrepared = composed.prepareInput(
+      { ...makeTestMessage("Next Clean Run"), messageId: "m-clean" },
+      { runId: "run-clean" },
+    );
+    expect(nextPrepared.rawMessage).toContain("<user-memory-update");
+    expect(nextPrepared.rawMessage).toContain("<context-resources-update>");
+    composed.onRunTerminal({
+      runId: "run-clean",
+      terminal: { type: "succeeded" },
+    });
+    await composed.flush();
+    expect(slot.heldUserMemorySha256).toBe(v1MemSha);
+    expect(slot.heldContextResourcesSha256).toBe(gmailSha);
+    expect(slot.userMemoryResendRequired).toBe(false);
+    expect(slot.contextResourcesResendRequired).toBe(false);
+    await composed.release();
+  });
+
+  it("escalates pre-start compacting_context to resend_required when displaced by retrying_model or non-working status instead of confirming compaction", async () => {
+    const gmailSnapshot = {
+      connectedApps: true,
+      connectedAppKeys: ["gmail"],
+      connectableAppKeys: ["gmail"],
+      webSearchKeyBackends: ["tavily"],
+    };
+    const slackSnapshot = {
+      connectedApps: true,
+      connectedAppKeys: ["gmail", "slack"],
+      connectableAppKeys: ["gmail", "slack"],
+      webSearchKeyBackends: ["tavily"],
+    };
+    const emptyResourcesSnapshot = {
+      connectedApps: false,
+      connectedAppKeys: [],
+      connectableAppKeys: [],
+      webSearchKeyBackends: [],
+    };
+
+    for (const displacedBy of [
+      "retrying_model",
+      "loading_local_model",
+    ] as const) {
+      for (const run2Offers of ["new_offers", "no_offers"] as const) {
+        const memories = createUserMemoryTracker();
+        const contextResources = createContextResourcesTracker();
+        memories.record("agent-1", v1Memory);
+        contextResources.record("agent-1", gmailSnapshot);
+
+        const runtimeState = createInMemoryTeamHubRuntimeState();
+        seedTestAgentConfig(runtimeState);
+        const contextStore = new TeamHubExecutionContextStore({
+          client: runtimeState.client,
+        });
+        await contextStore.start();
+        await contextStore.ensure(metaRef, "active");
+
+        const persistedWirePayloads: Array<
+          ContextPromptDeliveryState | undefined
+        > = [];
+        const coordinator = createPromptDeliveryCoordinator({
+          persistState: async (ref, stateSnapshot, expectedSessionRevision) => {
+            persistedWirePayloads.push(stateSnapshot);
+            const wireState = toWirePromptDeliveryState(stateSnapshot);
+            await runtimeState.client.setContextPromptDeliveryState({
+              context_key: encodeExecutionContextRef(ref),
+              epoch: runtimeState.client.epoch,
+              ...(expectedSessionRevision !== undefined
+                ? { expected_session_revision: expectedSessionRevision }
+                : {}),
+              ...(wireState ? { prompt_delivery_state: wireState } : {}),
+            });
+          },
+        });
+        const composed = composeContextFeatures({
+          context: makeTestFeatureContext({ ref: metaRef, roomKind: "direct" })
+            .context,
+          features: [
+            createContextInstructionsFeature({
+              contextResources,
+              promptDelivery: coordinator,
+            }),
+            createUserMemoryUpdateFeature({
+              memories,
+              promptDelivery: coordinator,
+            }),
+          ],
+        });
+        await composed.bindSources({ bootstrap: "new" });
+
+        const startedInputs: string[] = [];
+        let runNumber = 0;
+        const provider: AgentProvider = {
+          createSession: async () => ({
+            threadId: `thread-prestart-displaced-${displacedBy}-${run2Offers}`,
+          }),
+          resumeSession: async (prev) => prev,
+          startRun: async (_session, input, spec?: ExecutionSpec) => {
+            runNumber += 1;
+            startedInputs.push(input.text);
+            if (runNumber === 2) {
+              spec?.onPreStartStatus?.({
+                type: "status.changed",
+                status: "queued",
+                stage: "compacting_context",
+              });
+              if (displacedBy === "retrying_model") {
+                spec?.onPreStartStatus?.({
+                  type: "status.changed",
+                  status: "queued",
+                  stage: "retrying_model",
+                });
+              } else {
+                spec?.onPreStartStatus?.({
+                  type: "status.changed",
+                  status: "queued",
+                  stage: "loading_local_model",
+                });
+              }
+            }
+            return completedAgentRun();
+          },
+          steer: async () => ({ turnId: "unused" }),
+          close: async () => undefined,
+        };
+
+        const state = new TestContextRuntimeState({
+          databasePath: ":memory:",
+          ref: metaRef,
+        });
+        const runLoop = new RunLoop({
+          executionContextRef: metaRef,
+          logger: silentLogger(),
+          provider,
+          runtimeName: "codex",
+          runtimeSession: {
+            threadId: `thread-prestart-displaced-${displacedBy}-${run2Offers}`,
+          },
+          state,
+          prepareInput: (msg, ctx) => composed.prepareInput(msg, ctx),
+          onRunInputDiscarded: (runId, messageIds, outcome) =>
+            composed.onRunInputDiscarded({
+              runId,
+              messageIds,
+              ...(outcome ? { outcome } : {}),
+            }),
+          onRunEvent: (event) => composed.onRunEvent(event),
+          onRunTerminal: (runId, terminal) =>
+            composed.onRunTerminal({ runId, terminal }),
+        });
+
+        const run1Id = state.enqueueTrustedTurn([
+          { ...makeTestMessage("Turn 1"), messageId: "m-1" },
+        ]);
+        runLoop.start();
+        await vi.waitFor(() =>
+          expect(state.getLocalRun(run1Id)?.status).toBe("succeeded"),
+        );
+        await composed.flush();
+
+        if (run2Offers === "new_offers") {
+          memories.record("agent-1", v2Memory);
+          contextResources.record("agent-1", slackSnapshot);
+        }
+        persistedWirePayloads.length = 0;
+
+        const run2Id = state.enqueueTrustedTurn([
+          { ...makeTestMessage("Turn 2"), messageId: "m-2" },
+        ]);
+        runLoop.notifyWorkAvailable();
+        await vi.waitFor(() =>
+          expect(state.getLocalRun(run2Id)?.status).toBe("succeeded"),
+        );
+        await composed.flush();
+
+        // Must NOT confirm compaction (NULL) and must NOT promote new offers.
+        expect(persistedWirePayloads).not.toContain(undefined);
+        expect(
+          (await runtimeState.client.getContext(metaKey)).prompt_delivery_state,
+        ).toEqual({
+          user_memory_resend_required: true,
+          context_resources_resend_required: true,
+        });
+
+        // Emptying memory and revoking all apps before Run 3 must still emit
+        // explicit revocation and empty-memory updates.
+        memories.record("agent-1", { version: 3, markdown: "" });
+        contextResources.record("agent-1", emptyResourcesSnapshot);
+        const run3Id = state.enqueueTrustedTurn([
+          { ...makeTestMessage("Turn 3"), messageId: "m-3" },
+        ]);
+        runLoop.notifyWorkAvailable();
+        await vi.waitFor(() =>
+          expect(state.getLocalRun(run3Id)?.status).toBe("succeeded"),
+        );
+        await composed.flush();
+
+        expect(startedInputs[2]).toContain("<user-memory-update");
+        expect(startedInputs[2]).toContain("No memory yet.");
+        expect(startedInputs[2]).toContain("<context-resources-update>");
+        expect(startedInputs[2]).toContain(REVOKED_CONTEXT_RESOURCES_BODY);
+
+        await runLoop.drain({ cancelActive: true });
+        await composed.release();
+        await contextStore.close();
+      }
+    }
+  });
 });
 
 describe("PromptDeliveryOfferLedger", () => {
@@ -7100,6 +7825,72 @@ describe("PromptDeliveryOfferLedger", () => {
     expect(ledger.finishRun("userMemory", "run-4", false)).toEqual({
       outcome: "none",
     });
+  });
+
+  it("marks active offers uncertain across markUncertain() and reports active buckets via hasRun()", () => {
+    const ledger = createPromptDeliveryOfferLedger();
+
+    expect(ledger.hasRun("run-1")).toBe(false);
+    const computeMem = vi.fn(() => ({ text: "mem-v1", sha256: "sha-m1" }));
+    expect(ledger.decide("userMemory", "run-1", "m-1", computeMem)).toBe(
+      "mem-v1",
+    );
+    expect(
+      ledger.decide("contextResources", "run-1", "m-1", () => ({
+        text: "res-v1",
+        sha256: "sha-r1",
+      })),
+    ).toBe("res-v1");
+    expect(ledger.hasRun("run-1")).toBe(true);
+    expect(ledger.hasRun("run-other")).toBe(false);
+
+    // markUncertain() hides offered hashes, reports uncertain=true, clears
+    // cached decisions, and turns finishRun(..., true) into ambiguous.
+    ledger.markUncertain();
+    expect(ledger.offered("userMemory", "run-1")).toBeUndefined();
+    expect(ledger.offered("contextResources", "run-1")).toBeUndefined();
+    expect(ledger.isOfferedUncertain("userMemory", "run-1")).toBe(true);
+    expect(ledger.isOfferedUncertain("contextResources", "run-1")).toBe(true);
+    expect(ledger.finishRun("userMemory", "run-1", true)).toEqual({
+      outcome: "ambiguous",
+    });
+    // Bucket stays present until all channels drain.
+    expect(ledger.hasRun("run-1")).toBe(true);
+    expect(ledger.finishRun("contextResources", "run-1", true)).toEqual({
+      outcome: "ambiguous",
+    });
+    expect(ledger.hasRun("run-1")).toBe(false);
+
+    // A fresh post-compaction steer supersedes uncertain offers and promotes.
+    ledger.decide("userMemory", "run-2", "m-2", () => ({
+      text: "mem-pre",
+      sha256: "sha-pre",
+    }));
+    ledger.markUncertain();
+    const recomputeSameId = vi.fn(() => ({
+      text: "mem-post",
+      sha256: "sha-post",
+    }));
+    expect(ledger.decide("userMemory", "run-2", "m-2", recomputeSameId)).toBe(
+      "mem-post",
+    );
+    expect(recomputeSameId).toHaveBeenCalledTimes(1);
+    expect(ledger.offered("userMemory", "run-2")).toBe("sha-post");
+    expect(ledger.isOfferedUncertain("userMemory", "run-2")).toBe(false);
+    expect(ledger.finishRun("userMemory", "run-2", true)).toEqual({
+      outcome: "promoted",
+      sha256: "sha-post",
+    });
+    expect(ledger.hasRun("run-2")).toBe(false);
+
+    // Discarding all inputs clears hasRun().
+    ledger.decide("userMemory", "run-3", "m-3", () => ({
+      text: "mem-discard",
+      sha256: "sha-d",
+    }));
+    expect(ledger.hasRun("run-3")).toBe(true);
+    ledger.discardRunInputs("run-3", ["m-3"]);
+    expect(ledger.hasRun("run-3")).toBe(false);
   });
 });
 

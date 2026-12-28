@@ -2488,12 +2488,11 @@ export class RunLoop {
     }
     // The Daemon reports a compaction that ends before run.started only as this
     // return to working.
-    if (
+    const compactionConfirmed =
       event.status === "working" &&
-      execution.startupActivity?.title === "context_compaction"
-    )
-      this.#state.onSessionCompacted?.();
-    this.#finishStartupActivity(execution, "succeeded");
+      execution.startupActivity?.title === "context_compaction";
+    if (compactionConfirmed) this.#state.onSessionCompacted?.();
+    this.#finishStartupActivity(execution, "succeeded", compactionConfirmed);
     this.#queuePreStartUpdate(execution, {
       type: "status.changed",
       status: event.status,
@@ -2507,6 +2506,7 @@ export class RunLoop {
   #finishStartupActivity(
     execution: LocalRunExecution,
     outcome: "succeeded" | "failed" | "canceled",
+    compactionConfirmed = false,
   ): void {
     const phase = execution.startupActivity;
     if (!phase) return;
@@ -2517,7 +2517,7 @@ export class RunLoop {
       outcome,
     });
     if (phase.title === "context_compaction") {
-      if (outcome === "succeeded") {
+      if (outcome === "succeeded" && compactionConfirmed) {
         this.#notifyStartupCompactionSucceeded(phase.id);
       } else if (!execution.definitelyNotStarted) {
         this.#notifyStartupCompactionUncertain(phase.id);
@@ -2659,6 +2659,7 @@ export class RunLoop {
     let canPublish = !!this.#runtimeStatusPublisher;
     let pending: RuntimeStatusUpdate[] = [];
     const openActivities = new Set<string>();
+    const openNativeCompactions = new Set<string>();
     if (startupCompactionId) openActivities.add(startupCompactionId);
     let nativeCompactionId: string | undefined;
     let wake: (() => void) | null = null;
@@ -2784,6 +2785,7 @@ export class RunLoop {
           event.title === "context_compaction"
         ) {
           nativeCompactionId = event.activityId;
+          openNativeCompactions.add(event.activityId);
         } else if (
           startupCompactionId &&
           !nativeCompactionId &&
@@ -2796,12 +2798,14 @@ export class RunLoop {
           }
           cancelUnfinishedCompaction();
         }
-        if (
-          event.type === "activity.finished" &&
-          event.activityId === nativeCompactionId &&
-          event.outcome === "succeeded"
-        ) {
-          this.#state.onSessionCompacted?.();
+        if (event.type === "activity.finished") {
+          openNativeCompactions.delete(event.activityId);
+          if (
+            event.activityId === nativeCompactionId &&
+            event.outcome === "succeeded"
+          ) {
+            this.#state.onSessionCompacted?.();
+          }
         }
         for (const update of this.#onRunEvent(event)) {
           if (
@@ -2823,6 +2827,14 @@ export class RunLoop {
         error,
       });
     } finally {
+      for (const activityId of openNativeCompactions) {
+        this.#onRunEvent({
+          type: "activity.finished",
+          activityId,
+          outcome: "canceled",
+        });
+      }
+      openNativeCompactions.clear();
       if (startupCompactionId && !nativeCompactionId) {
         onUnresolvedStartupCompaction?.(
           startupCompactionId,

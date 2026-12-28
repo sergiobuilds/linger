@@ -31,6 +31,8 @@ export interface PromptDeliveryOfferLedger {
   discardRunInputs(runId: string, messageIds: readonly string[]): void;
   markRunInputsUncertain(runId: string, messageIds: readonly string[]): void;
   markCompacted(): void;
+  markUncertain(): void;
+  hasRun(runId: string): boolean;
   finishRun(
     channel: PromptDeliveryChannel,
     runId: string,
@@ -184,6 +186,21 @@ export function createPromptDeliveryOfferLedger(): PromptDeliveryOfferLedger {
       }
       decidedByChannel.userMemory.clear();
       decidedByChannel.contextResources.clear();
+    },
+    markUncertain() {
+      for (const bucket of offersByRun.values()) {
+        for (const entry of bucket.userMemory) {
+          entry.uncertain = true;
+        }
+        for (const entry of bucket.contextResources) {
+          entry.uncertain = true;
+        }
+      }
+      decidedByChannel.userMemory.clear();
+      decidedByChannel.contextResources.clear();
+    },
+    hasRun(runId) {
+      return offersByRun.has(runId);
     },
     finishRun(channel, runId, succeeded) {
       const decided = decidedByChannel[channel];

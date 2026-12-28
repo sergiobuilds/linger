@@ -654,14 +654,18 @@ request. The Live route must not retry it again, with or without tools.
   and resetting held watermarks on idle maintenance compaction
   (`prepareMaintenance` / `onMaintenance`), in-run native compaction
   (`onRunEvent` `activity.started`/`activity.finished` for `recovery`
-  `context_compaction`, marking active Run offers `compacted` instead of
-  clearing them so succeeded Runs do not promote pre-compaction offers while
-  failed/canceled Runs still escalate them to `resend_required`; direct
-  `RunLoop` handoffs where pre-start `compacting_context` reaches `run.started`
-  without native compaction events only clear on post-start progress events or
-  clean stream end of a succeeded Run, and escalate previously held channels to
-  `resend_required` via `outcome: "canceled"` when the Run fails or is
-  canceled), and `onSessionCleared`.
+  `context_compaction`, marking active Run offers `compacted` on `succeeded` so
+  succeeded Runs do not promote pre-compaction offers while failed/canceled
+  Runs still escalate them to `resend_required`, and marking active Run offers
+  `uncertain` alongside held-channel `resend_required` escalation on `canceled`
+  or unclosed compactions—which `RunLoop.#consumeRuntimeStatusEvents` closes as
+  `outcome: "canceled"` on stream exit and `finishChannelRun` guards for direct
+  callers—so succeeded Runs cannot overwrite `resend_required`; pre-start
+  `compacting_context` only confirms on `status: "working"`, escalating
+  `retrying_model` and non-`working` pre-start transitions as uncertain, while
+  handoffs reaching `run.started` without native compaction events only clear
+  on post-start progress events or clean stream end of a succeeded Run and
+  otherwise escalate as uncertain), and `onSessionCleared`.
 - `antigravity_history` in `runner.welcome`'s `service_features` is advertised
   to every Computer (a Daemon ignores an unknown feature); only a Daemon that
   sees it returns `antigravity_transcript` history inspection results. Agent
