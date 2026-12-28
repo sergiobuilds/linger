@@ -44,6 +44,7 @@ and aliases.
   memory-state/
     evidence/<date>/sessions/            # raw material and collection checkpoints
     raw/                                # index snapshots
+    single-character-reports.json       # one-time migration, empty object when complete
     user-memory-projection/              # publication receipt and staging for me/memory.md
 ```
 
@@ -109,6 +110,24 @@ Some constrained decoders interpret `\S` as a whole-string match and limit
 report prose to one character. Daily and Weekly omit text patterns from the
 model schema. Before rendering, local validation rejects blank prose and
 requires at least two non-whitespace characters in the description.
+
+On the first startup with a model provider, Memory checks each subject's
+legacy `linger-memory/1` reports once in the background. Only exact generated
+files with single-character prose throughout and at least two affected body
+fields qualify. Memory saves the matching paths and hashes before generation.
+An empty inventory marks completion, including when nothing matched.
+Later starts only retry outstanding entries. If the Computer is still
+offline at startup, Memory allows it 30 seconds to connect before the first
+attempt. Periodic indexing never runs the migration.
+
+Dailies run before Weeklies using the original evidence and report-only
+writers. A missing or collapsed previous Weekly is optional even when cited.
+Missing primary sources or failed validation leave the original in place.
+A report changed or deleted during generation leaves the inventory immediately.
+Deferrals log the cause, with offline Computers logged at info level.
+A repair interrupted by shutdown stays pending without logging a failure.
+Validated reports replace unchanged originals atomically and become searchable
+through normal indexing. The migration never reruns nightly work.
 
 Models select evidence only through `source_refs`, the short refs of this
 collection, and cite inside item text as `[[source:<source_ref>]]`. The
