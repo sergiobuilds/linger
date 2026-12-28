@@ -1042,8 +1042,9 @@ export function resolveSkydiveProvision(options: {
       ...(options.sendSystemAudio !== undefined
         ? { sendSystemAudio: options.sendSystemAudio }
         : {}),
-      // Keep hot frames resident during live active sessions (no 15s cold sleep).
-      idleCaptureHibernateMs: 0,
+      // Keep hot frames warm briefly between consecutive turns, then hibernate
+      // native ScreenCaptureKit / Win32 capture & AX observation when idle (WHI-2006).
+      idleCaptureHibernateMs: 15_000,
     },
   };
 

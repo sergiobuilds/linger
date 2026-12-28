@@ -51,7 +51,7 @@ afterEach(() => {
 });
 
 describe("skydive thin-host model provisioner", () => {
-  it("prefers BYOK over local downloaded vision model in auto mode and sets idleCaptureHibernateMs to 0", () => {
+  it("prefers BYOK over local downloaded vision model in auto mode and sets idleCaptureHibernateMs to 15000", () => {
     const home = makeTempDir("linger-skydive-prov-");
     const stateDir = path.join(home, "runtime", "localmodels", "state");
     mkdirSync(path.join(stateDir, "speech"), { recursive: true });
@@ -108,7 +108,7 @@ describe("skydive thin-host model provisioner", () => {
       "http://127.0.0.1:18101/v1",
     );
     expect(autoRes.payload.speech.stt?.model).toBe("sensevoice-small");
-    expect(autoRes.payload.preferences.idleCaptureHibernateMs).toBe(0);
+    expect(autoRes.payload.preferences.idleCaptureHibernateMs).toBe(15_000);
 
     const localRes = resolveSkydiveProvision({
       lingerHomeDir: home,
