@@ -159,7 +159,7 @@ export class TrayModule implements Module {
     }
     this.#started = true;
     const onThemeUpdated = (): void => {
-      if (this.#computerUseApps().length > 0) this.#refresh();
+      if (this.#computerUseActive()) this.#refresh();
     };
     nativeTheme.on("updated", onThemeUpdated);
     this.#unsubscribe.push(
@@ -223,6 +223,10 @@ export class TrayModule implements Module {
     return daemon.activeBrowserOps?.() ?? 0;
   }
 
+  #computerUseActive(): boolean {
+    return this.#computerUseApps().length > 0 || this.#activeBrowserOps() > 0;
+  }
+
   #badge(): NativeImage {
     this.#computerUseBadge ??= computerUseBadgeIcon();
     return this.#computerUseBadge;
@@ -230,8 +234,7 @@ export class TrayModule implements Module {
 
   #refresh(): void {
     const tone = this.#status().tone;
-    const computerUseActive =
-      this.#computerUseApps().length > 0 || this.#activeBrowserOps() > 0;
+    const computerUseActive = this.#computerUseActive();
     const animate =
       tone === "busy" && !computerUseActive && process.platform !== "darwin";
     if (animate && !this.#animation) {
@@ -258,8 +261,7 @@ export class TrayModule implements Module {
 
   #icon(): NativeImage {
     const tone = this.#status().tone;
-    const computerUseActive =
-      this.#computerUseApps().length > 0 || this.#activeBrowserOps() > 0;
+    const computerUseActive = this.#computerUseActive();
     const darkMenuBar = nativeTheme.shouldUseDarkColors;
     const frame =
       tone === "busy" && !computerUseActive && process.platform !== "darwin"

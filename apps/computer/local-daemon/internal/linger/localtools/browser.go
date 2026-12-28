@@ -68,14 +68,6 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 	reused := false
 	isUserChrome := false
 	var timing browserCallTiming
-	if op.manager != nil {
-		if op.live {
-			op.manager.recordBrowserUseStart(op)
-			defer op.manager.recordBrowserUseEnd(op)
-		} else {
-			op.manager.recordBrowserUseOperation(op)
-		}
-	}
 	defer func() {
 		slog.Info("browser.call.timing",
 			"tool", name,
@@ -125,6 +117,18 @@ func (op *operation) nativeBrowserCall(ctx context.Context, name string, args js
 			if rec, ok := op.manager.domainRouteRecordFor(op.spec.TenantID, op.spec.OwnerActorID, requestedURL); ok && domainRouteShouldShortCircuitForChannel(rec, chrome != nil) {
 				return nil, fmt.Errorf("%w: %s is remembered for the zero-CDP humanlike-browse channel; do not use browser tools on this domain. Open its home page directly with await ui.humanPage(%q) (or ui.computer.launch_app({agent_browser: true, urls: [%q]})): %w", errBrowserRouteHumanlike, site, homeURLFor(requestedURL), homeURLFor(requestedURL), errNotSent)
 			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if op.manager != nil {
+		if op.live {
+			if op.manager.recordBrowserUseStart(op) {
+				defer op.manager.recordBrowserUseEnd(op)
+			}
+		} else {
+			op.manager.recordBrowserUseOperation(op)
 		}
 	}
 	if chrome != nil && op.browser != nil && (op.browser.closed() || op.browser.isRelayClosed()) {

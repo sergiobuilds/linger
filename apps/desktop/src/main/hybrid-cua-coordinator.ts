@@ -26,13 +26,12 @@ function defaultFallbackBrakeAccelerator(platform: NodeJS.Platform): string {
 }
 
 const HOST_IPC_CLIENT_PROTOCOL_VERSION = 2;
-const BASE_HOST_IPC_CLIENT_FEATURES = [
+const HOST_IPC_CLIENT_FEATURES = [
   "oob_control_v1",
   "client_hello_v1",
   "global_brake_v1",
   "foreground_lease_barrier_v1",
   "background_state_v1",
-  "handoff_v1",
 ] as const;
 
 export interface HybridDaemonControl {
@@ -83,28 +82,25 @@ export interface HybridCuaCoordinatorOptions {
   readonly skydive?: HybridSkydiveControl;
 }
 
-export interface HybridCoordinatorSnapshot {
-  readonly leaseHolderId: string | undefined;
-  readonly leaseActive: boolean;
-  readonly activeBackgroundCount: number;
-  readonly fallbackBrakeRegistered: boolean;
-  readonly protocolVersion: number;
-  readonly supportedFeatures: readonly string[];
-  readonly delegationEnabled: boolean;
-}
-
-function isSkydiveDriveActive(
+function isSkydiveDriveEligible(
   running: boolean,
   status: HostIpcStatusFromChild | undefined,
 ): boolean {
   if (!running || !status) return false;
   if (status.enabled === false) return false;
   if (status.companionConnected === false) return false;
-  if (status.mode !== "drive") return false;
+  return status.mode === "drive";
+}
+
+function isSkydiveDriveActive(
+  running: boolean,
+  status: HostIpcStatusFromChild | undefined,
+): boolean {
+  if (!isSkydiveDriveEligible(running, status)) return false;
   return (
-    status.buddyState === "thinking" ||
-    status.buddyState === "working" ||
-    status.state === "working"
+    status!.buddyState === "thinking" ||
+    status!.buddyState === "working" ||
+    status!.state === "working"
   );
 }
 
@@ -127,6 +123,9 @@ export class HybridCuaCoordinatorModule implements Module {
 
   #runGeneration = 0;
   #activeLeaseHolderId: string | undefined;
+  #leaseSource: "active" | "barrier" | undefined;
+  #barrierLeaseUntilMs = 0;
+  #barrierExpiryTimer: ReturnType<typeof setTimeout> | undefined;
   #heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   #backgroundSyncTimer: ReturnType<typeof setTimeout> | undefined;
   #lastPushedBgJson: string | undefined;
@@ -137,10 +136,6 @@ export class HybridCuaCoordinatorModule implements Module {
   #latestRawStatus: HostIpcStatusFromChild | undefined;
   #lastHelloKey: string | undefined;
 
-  readonly #externalBrakeHandlers = new Set<() => Promise<void> | void>();
-  readonly #delegationHandlers = new Set<
-    (data: unknown) => Promise<void> | void
-  >();
   readonly #unsubscribe: Array<() => void> = [];
 
   constructor(options: HybridCuaCoordinatorOptions = {}) {
@@ -209,54 +204,10 @@ export class HybridCuaCoordinatorModule implements Module {
     this.#unregisterFallbackBrake();
   }
 
-  registerExternalBrakeHandler(
-    handler: () => Promise<void> | void,
-  ): () => void {
-    this.#externalBrakeHandlers.add(handler);
-    return () => {
-      this.#externalBrakeHandlers.delete(handler);
-    };
-  }
-
-  registerDelegationHandler(
-    handler: (data: unknown) => Promise<void> | void,
-  ): () => void {
-    const prevSize = this.#delegationHandlers.size;
-    this.#delegationHandlers.add(handler);
-    if (prevSize === 0 && this.#delegationHandlers.size > 0) {
-      this.#syncClientHello();
-    }
-    return () => {
-      this.#delegationHandlers.delete(handler);
-      if (this.#delegationHandlers.size === 0) {
-        this.#syncClientHello();
-      }
-    };
-  }
-
-  snapshot(): HybridCoordinatorSnapshot {
-    const features = this.#supportedFeatures();
-    return {
-      leaseHolderId: this.#activeLeaseHolderId,
-      leaseActive: Boolean(this.#activeLeaseHolderId),
-      activeBackgroundCount: this.#activeBackgroundCount(),
-      fallbackBrakeRegistered: this.#fallbackBrakeRegistered,
-      protocolVersion: this.#latestRawStatus?.hostIpcProtocolVersion ?? 1,
-      supportedFeatures: features,
-      delegationEnabled:
-        features.includes("delegate_background_v1") &&
-        this.#delegationHandlers.size > 0,
-    };
-  }
-
-  hasFeature(feature: string): boolean {
-    return this.#supportedFeatures().includes(feature);
-  }
-
-  #supportedFeatures(): readonly string[] {
-    if (!this.#latestRunning) return [];
+  #hasFeature(feature: string): boolean {
+    if (!this.#latestRunning) return false;
     const raw = this.#latestRawStatus?.hostIpcFeatures;
-    return Array.isArray(raw) ? raw : [];
+    return Array.isArray(raw) && raw.includes(feature);
   }
 
   #activeBackgroundCount(): number {
@@ -266,9 +217,9 @@ export class HybridCuaCoordinatorModule implements Module {
   }
 
   // Triggered from Desktop UI (tray menu, fallback shortcut, window stop).
-  // Stops local ComputerDaemon CUA/Browser operations, cancels tracked external
-  // runs, and sends an OOB `session.stop` with `origin: "desktop_brake"` so
-  // Skydive stops immediately without echoing `event.global_brake` back.
+  // Stops local ComputerDaemon CUA/Browser operations and sends an OOB
+  // `session.stop` with `origin: "desktop_brake"` so Skydive stops immediately
+  // without echoing `event.global_brake` back.
   async triggerDesktopGlobalBrake(): Promise<void> {
     this.#ctx?.log.info("hybrid_cua.desktop_global_brake", {
       activeBackgroundCount: this.#activeBackgroundCount(),
@@ -276,7 +227,6 @@ export class HybridCuaCoordinatorModule implements Module {
     });
     this.#releaseActiveLease("desktop_global_brake");
     this.#daemon?.stopAllComputerUse();
-    this.#invokeExternalBrakeHandlers();
     if (this.#skydive?.isRunning()) {
       await this.#skydive
         .stopSession({
@@ -288,22 +238,6 @@ export class HybridCuaCoordinatorModule implements Module {
             error: error instanceof Error ? error.message : String(error),
           });
         });
-    }
-  }
-
-  #invokeExternalBrakeHandlers(): void {
-    for (const handler of this.#externalBrakeHandlers) {
-      try {
-        void Promise.resolve(handler()).catch((error) => {
-          this.#ctx?.log.warn("hybrid_cua.external_brake_failed", {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
-      } catch (error) {
-        this.#ctx?.log.warn("hybrid_cua.external_brake_failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
     }
   }
 
@@ -337,10 +271,7 @@ export class HybridCuaCoordinatorModule implements Module {
     }
     const serverVersion = this.#latestRawStatus?.hostIpcProtocolVersion ?? 1;
     if (serverVersion < HOST_IPC_CLIENT_PROTOCOL_VERSION) return;
-    const features: string[] = [...BASE_HOST_IPC_CLIENT_FEATURES];
-    if (this.#delegationHandlers.size > 0) {
-      features.push("delegate_background_v1");
-    }
+    const features = [...HOST_IPC_CLIENT_FEATURES];
     const key = `${String(this.#latestChildPid ?? 0)}:${features.join(",")}`;
     if (key === this.#lastHelloKey) return;
     this.#lastHelloKey = key;
@@ -369,53 +300,11 @@ export class HybridCuaCoordinatorModule implements Module {
       });
       this.#releaseActiveLease("skydive_global_brake");
       this.#daemon?.stopAllComputerUse();
-      this.#invokeExternalBrakeHandlers();
       return;
     }
 
     if (event === "event.request_foreground_lease") {
       void this.#handleForegroundLeaseRequest(data);
-      return;
-    }
-
-    if (event === "event.delegate_background_task") {
-      if (!this.hasFeature("delegate_background_v1")) {
-        this.#ctx?.log.warn("hybrid_cua.delegation_rejected_unsupported");
-        return;
-      }
-      if (this.#delegationHandlers.size === 0) {
-        const reqId =
-          data &&
-          typeof data === "object" &&
-          typeof (data as { requestId?: unknown }).requestId === "string"
-            ? (data as { requestId: string }).requestId
-            : undefined;
-        if (reqId && this.#skydive?.isRunning()) {
-          void this.#skydive
-            .callHybridRpc("host.resolve_delegation", {
-              requestId: reqId,
-              ok: false,
-              accepted: false,
-              rejectionCode: "DELEGATION_NOT_CONFIGURED",
-              error: "Background delegation coordinator is not yet enabled",
-            })
-            .catch(() => {});
-        }
-        return;
-      }
-      for (const handler of this.#delegationHandlers) {
-        try {
-          void Promise.resolve(handler(data)).catch((error) => {
-            this.#ctx?.log.warn("hybrid_cua.delegation_handler_failed", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
-        } catch (error) {
-          this.#ctx?.log.warn("hybrid_cua.delegation_handler_failed", {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
     }
   }
 
@@ -428,8 +317,34 @@ export class HybridCuaCoordinatorModule implements Module {
       typeof record?.requestId === "string" ? record.requestId.trim() : "";
     if (!requestId || !this.#daemon || !this.#skydive?.isRunning()) return;
 
+    const requestedMode =
+      typeof record?.mode === "string" ? record.mode.trim() : undefined;
+    if (
+      (requestedMode && requestedMode !== "drive") ||
+      !isSkydiveDriveEligible(this.#latestRunning, this.#latestRawStatus)
+    ) {
+      await this.#skydive
+        .callHybridRpc("host.resolve_foreground_lease", {
+          requestId,
+          granted: false,
+          error: "not_in_drive_mode",
+        })
+        .catch(() => {});
+      return;
+    }
+
     const mintedHere = !this.#activeLeaseHolderId;
     const holderId = this.#ensureLeaseHolderId();
+    if (mintedHere) {
+      if (isSkydiveDriveActive(this.#latestRunning, this.#latestRawStatus)) {
+        this.#leaseSource = "active";
+        this.#barrierLeaseUntilMs = 0;
+      } else {
+        this.#leaseSource = "barrier";
+        this.#barrierLeaseUntilMs = Date.now() + this.#leaseTtlMs;
+      }
+    }
+
     const ack = await this.#daemon.acquireForegroundLeaseAsync(
       {
         holderId,
@@ -442,9 +357,18 @@ export class HybridCuaCoordinatorModule implements Module {
     );
 
     // If a concurrent stop/brake/mode-switch revoked or replaced this lease
-    // while awaiting the daemon ACK, never start the heartbeat and never tell
-    // Skydive to cache a revoked lease.
-    if (this.#stopped || this.#activeLeaseHolderId !== holderId) {
+    // while awaiting the daemon ACK, release the exact holderId in the daemon
+    // (idempotent no-op if not held) and never tell Skydive to cache it.
+    if (
+      this.#stopped ||
+      this.#activeLeaseHolderId !== holderId ||
+      !isSkydiveDriveEligible(this.#latestRunning, this.#latestRawStatus)
+    ) {
+      if (this.#activeLeaseHolderId === holderId) {
+        this.#releaseActiveLease("lease_revoked");
+      } else {
+        this.#daemon.releaseForegroundLease(holderId);
+      }
       if (!this.#stopped && this.#skydive?.isRunning()) {
         await this.#skydive
           .callHybridRpc("host.resolve_foreground_lease", {
@@ -458,10 +382,16 @@ export class HybridCuaCoordinatorModule implements Module {
     }
 
     if (!ack.ok) {
-      // Roll back a newly minted holderId on acquire failure so subsequent
-      // status reconciles retry acquiring the lease instead of stalling.
+      // Roll back a newly minted holderId on acquire failure AND send an
+      // exact-holder release to the daemon so a local ACK timeout cannot leave
+      // a queued stdin acquire active for 15s and lock out generation N+1.
       if (mintedHere && this.#activeLeaseHolderId === holderId) {
+        this.#clearLeaseHeartbeat();
+        this.#clearBarrierExpiryTimer();
         this.#activeLeaseHolderId = undefined;
+        this.#leaseSource = undefined;
+        this.#barrierLeaseUntilMs = 0;
+        this.#daemon.releaseForegroundLease(holderId);
       }
       await this.#skydive
         .callHybridRpc("host.resolve_foreground_lease", {
@@ -473,16 +403,34 @@ export class HybridCuaCoordinatorModule implements Module {
       return;
     }
 
-    this.#startLeaseHeartbeat();
-    const expiresAtMs = ack.lease?.expiresAt
+    const parsedExpiryMs = ack.lease?.expiresAt
       ? Date.parse(ack.lease.expiresAt)
       : Date.now() + this.#leaseTtlMs;
+    const expiresAtMs = Number.isFinite(parsedExpiryMs)
+      ? Math.min(parsedExpiryMs, Date.now() + this.#leaseTtlMs)
+      : Date.now() + this.#leaseTtlMs;
+
+    if (isSkydiveDriveActive(this.#latestRunning, this.#latestRawStatus)) {
+      this.#leaseSource = "active";
+      this.#barrierLeaseUntilMs = 0;
+      this.#clearBarrierExpiryTimer();
+      this.#startLeaseHeartbeat();
+    } else {
+      // Single-TTL barrier lease while Skydive is in drive+idle: do not start
+      // the periodic 5s heartbeat so a turn that never transitions to working
+      // cannot hold the lease forever.
+      this.#leaseSource = "barrier";
+      this.#clearLeaseHeartbeat();
+      this.#barrierLeaseUntilMs = expiresAtMs;
+      this.#armBarrierExpiryTimer(holderId, expiresAtMs);
+    }
+
     await this.#skydive
       .callHybridRpc("host.resolve_foreground_lease", {
         requestId,
         granted: true,
         holderId,
-        ...(Number.isFinite(expiresAtMs) ? { expiresAtMs } : {}),
+        expiresAtMs,
       })
       .catch(() => {});
   }
@@ -496,31 +444,37 @@ export class HybridCuaCoordinatorModule implements Module {
   }
 
   #reconcileLeaseState(): void {
-    const shouldHold = isSkydiveDriveActive(
+    const shouldHoldActive = isSkydiveDriveActive(
       this.#latestRunning,
       this.#latestRawStatus,
     );
-    if (shouldHold) {
-      if (!this.#activeLeaseHolderId) {
+    if (shouldHoldActive) {
+      const promotedFromBarrier = this.#leaseSource === "barrier";
+      this.#clearBarrierExpiryTimer();
+      this.#barrierLeaseUntilMs = 0;
+      this.#leaseSource = "active";
+      if (!this.#activeLeaseHolderId || promotedFromBarrier) {
         const holderId = this.#ensureLeaseHolderId();
-        void this.#daemon
-          ?.acquireForegroundLeaseAsync(
-            {
-              holderId,
-              ownerKind: "skydive",
-              mode: "drive",
-              ttlMs: this.#leaseTtlMs,
-              deferLocalUnifiedMemory: this.#platform === "darwin",
-            },
-            this.#leaseAckTimeoutMs,
-          )
-          .catch(() => {});
-        this.#startLeaseHeartbeat();
+        this.#daemon?.acquireForegroundLease({
+          holderId,
+          ownerKind: "skydive",
+          mode: "drive",
+          ttlMs: this.#leaseTtlMs,
+          deferLocalUnifiedMemory: this.#platform === "darwin",
+        });
       }
+      this.#startLeaseHeartbeat();
       return;
     }
 
     if (this.#activeLeaseHolderId) {
+      if (
+        this.#leaseSource === "barrier" &&
+        isSkydiveDriveEligible(this.#latestRunning, this.#latestRawStatus) &&
+        Date.now() < this.#barrierLeaseUntilMs
+      ) {
+        return;
+      }
       this.#releaseActiveLease("skydive_inactive");
     }
   }
@@ -528,20 +482,60 @@ export class HybridCuaCoordinatorModule implements Module {
   #reacquireActiveLease(reason: string): void {
     const holderId = this.#activeLeaseHolderId;
     if (!holderId || !this.#daemon || this.#stopped) return;
+    if (!isSkydiveDriveEligible(this.#latestRunning, this.#latestRawStatus)) {
+      this.#releaseActiveLease("ineligible_on_reacquire");
+      return;
+    }
+    const ttlMs =
+      this.#leaseSource === "barrier"
+        ? Math.max(0, this.#barrierLeaseUntilMs - Date.now())
+        : this.#leaseTtlMs;
+    if (ttlMs <= 0) {
+      this.#releaseActiveLease("barrier_expired_on_reacquire");
+      return;
+    }
     this.#ctx?.log.info("hybrid_cua.lease_reacquire", { holderId, reason });
     this.#daemon.acquireForegroundLease({
       holderId,
       ownerKind: "skydive",
       mode: "drive",
-      ttlMs: this.#leaseTtlMs,
+      ttlMs,
       deferLocalUnifiedMemory: this.#platform === "darwin",
     });
+  }
+
+  #armBarrierExpiryTimer(holderId: string, expiresAtMs: number): void {
+    this.#clearBarrierExpiryTimer();
+    const delayMs = Math.max(0, expiresAtMs - Date.now());
+    this.#barrierExpiryTimer = setTimeout(() => {
+      this.#barrierExpiryTimer = undefined;
+      if (
+        this.#stopped ||
+        this.#activeLeaseHolderId !== holderId ||
+        this.#leaseSource !== "barrier"
+      ) {
+        return;
+      }
+      this.#releaseActiveLease("barrier_ttl_expired");
+    }, delayMs);
+    this.#barrierExpiryTimer.unref?.();
+  }
+
+  #clearBarrierExpiryTimer(): void {
+    if (!this.#barrierExpiryTimer) return;
+    clearTimeout(this.#barrierExpiryTimer);
+    this.#barrierExpiryTimer = undefined;
   }
 
   #startLeaseHeartbeat(): void {
     if (this.#heartbeatTimer) return;
     this.#heartbeatTimer = setInterval(() => {
-      if (this.#stopped || !this.#activeLeaseHolderId || !this.#daemon) {
+      if (
+        this.#stopped ||
+        !this.#activeLeaseHolderId ||
+        !this.#daemon ||
+        !isSkydiveDriveActive(this.#latestRunning, this.#latestRawStatus)
+      ) {
         this.#clearLeaseHeartbeat();
         return;
       }
@@ -564,8 +558,11 @@ export class HybridCuaCoordinatorModule implements Module {
 
   #releaseActiveLease(_reason: string): void {
     this.#clearLeaseHeartbeat();
+    this.#clearBarrierExpiryTimer();
     const holderId = this.#activeLeaseHolderId;
     this.#activeLeaseHolderId = undefined;
+    this.#leaseSource = undefined;
+    this.#barrierLeaseUntilMs = 0;
     if (holderId && this.#daemon) {
       // Always pass explicit holderId — never pass undefined (release_all).
       this.#daemon.releaseForegroundLease(holderId);
@@ -591,7 +588,7 @@ export class HybridCuaCoordinatorModule implements Module {
 
   async #pushBackgroundStateNow(): Promise<void> {
     if (this.#stopped || !this.#daemon || !this.#skydive?.isRunning()) return;
-    if (!this.hasFeature("background_state_v1")) return;
+    if (!this.#hasFeature("background_state_v1")) return;
 
     const apps = this.#daemon.computerUseApps();
     const browserOps = this.#daemon.activeBrowserOps();
@@ -628,7 +625,7 @@ export class HybridCuaCoordinatorModule implements Module {
     const bgActive = this.#activeBackgroundCount() > 0;
     const skydiveIdleOrLegacy =
       !this.#latestRunning ||
-      !this.hasFeature("global_brake_v1") ||
+      !this.#hasFeature("global_brake_v1") ||
       !isSkydiveDriveActive(this.#latestRunning, this.#latestRawStatus);
     const shouldRegister = bgActive && skydiveIdleOrLegacy;
     if (shouldRegister && !this.#fallbackBrakeRegistered) {

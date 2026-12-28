@@ -110,30 +110,38 @@ func (m *Manager) clearBrowserUseOperation(op *operation) {
 // recordBrowserUseOperation retains a task Operation in browserUseOps across
 // inter-step LLM gaps until op.close() or StopAllComputerUse(), preventing
 // polling flicker and Global Brake blind spots between Playwright calls.
-func (m *Manager) recordBrowserUseOperation(op *operation) {
+func (m *Manager) recordBrowserUseOperation(op *operation) bool {
 	if m == nil || op == nil {
-		return
+		return false
 	}
 	m.computerUseMu.Lock()
+	defer m.computerUseMu.Unlock()
+	if op.ctx != nil && op.ctx.Err() != nil {
+		return false
+	}
 	if m.browserUseOps == nil {
 		m.browserUseOps = map[*operation]int{}
 	}
 	if m.browserUseOps[op] < 1 {
 		m.browserUseOps[op] = 1
 	}
-	m.computerUseMu.Unlock()
+	return true
 }
 
-func (m *Manager) recordBrowserUseStart(op *operation) {
+func (m *Manager) recordBrowserUseStart(op *operation) bool {
 	if m == nil || op == nil {
-		return
+		return false
 	}
 	m.computerUseMu.Lock()
+	defer m.computerUseMu.Unlock()
+	if op.ctx != nil && op.ctx.Err() != nil {
+		return false
+	}
 	if m.browserUseOps == nil {
 		m.browserUseOps = map[*operation]int{}
 	}
 	m.browserUseOps[op]++
-	m.computerUseMu.Unlock()
+	return true
 }
 
 func (m *Manager) recordBrowserUseEnd(op *operation) {

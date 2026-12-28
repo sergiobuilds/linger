@@ -289,9 +289,16 @@ func (d *Daemon) invokeModelWithLease(ctx context.Context, stream transport.Stre
 	}
 	var inferencePriority string
 	if command.RuntimeType == "pi" && native.IsManagedLocalKitModel(model) {
-		if d.ExternalForegroundLeaseStatus().Active {
-			inferencePriority = native.SkydivePriorityBackground
-		} else if request.StreamDeltas || request.ExpectedSessionInstanceID != "" {
+		isResidentInteractive := request.ExpectedSessionInstanceID != "" ||
+			(request.StreamDeltas && request.SessionKey != "")
+		if isResidentInteractive {
+			// Keep resident interactive sessions (such as Voice Mode warmup +
+			// pinned turns) on a stable priority: piModelSessionSignature hashes
+			// LINGER_PI_SKYDIVE_PRIORITY, so toggling priority across a
+			// foreground lease change would rotate and kill the live Pi process
+			// (ErrModelSessionMismatch -> HTTP 409 session_stale).
+			inferencePriority = native.SkydivePriorityForeground
+		} else if request.StreamDeltas && !d.ExternalForegroundLeaseStatus().Active {
 			inferencePriority = native.SkydivePriorityForeground
 		} else {
 			inferencePriority = native.SkydivePriorityBackground

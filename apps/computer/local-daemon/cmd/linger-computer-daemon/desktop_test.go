@@ -524,8 +524,9 @@ func TestDesktopChannelDispatchesForegroundLeaseAndReleasesOnEOF(t *testing.T) {
 	desktop := startFakeDesktop(t, time.Second)
 	leaseCalls := make(chan localtools.ExternalForegroundLeaseRequest, 2)
 	releasedAll := make(chan struct{}, 1)
-	desktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+	desktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 		leaseCalls <- req
+		return localtools.ExternalForegroundLeaseSnapshot{}, nil
 	}
 	desktop.channel.onForegroundLeaseReleaseAll = func() {
 		select {
@@ -560,14 +561,17 @@ func TestDesktopChannelDispatchesForegroundLeaseAndReleasesOnEOF(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = manager.Close() })
 	fifoDesktop := startFakeDesktop(t, time.Second)
-	fifoDesktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) {
+	fifoDesktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 		switch req.Action {
 		case "acquire", "renew":
-			_, _ = manager.AcquireExternalForegroundLease(req)
+			return manager.AcquireExternalForegroundLease(req)
 		case "release":
-			manager.ReleaseExternalForegroundLease(req.HolderID)
+			return manager.ReleaseExternalForegroundLease(req.HolderID), nil
 		case "release_all":
 			manager.ReleaseAllExternalForegroundLeases()
+			return manager.ExternalForegroundLeaseStatus(), nil
+		default:
+			return manager.ExternalForegroundLeaseStatus(), nil
 		}
 	}
 	fifoDesktop.channel.onForegroundLeaseReleaseAll = manager.ReleaseAllExternalForegroundLeases
@@ -626,7 +630,7 @@ func TestDesktopChannelForegroundLeaseSyncAck(t *testing.T) {
 	t.Cleanup(func() { _ = manager.Close() })
 
 	desktop := startFakeDesktop(t, time.Second)
-	desktop.channel.onForegroundLeaseWithResult = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
+	desktop.channel.onForegroundLease = func(req localtools.ExternalForegroundLeaseRequest) (localtools.ExternalForegroundLeaseSnapshot, error) {
 		switch req.Action {
 		case "acquire", "renew":
 			return manager.AcquireExternalForegroundLease(req)
