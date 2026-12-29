@@ -174,7 +174,10 @@ type Daemon struct {
 	byokEndpoint atomic.Bool
 	// byokConcurrency holds whether the current Agent Service declared
 	// serviceFeatureByokConcurrency in its welcome.
-	byokConcurrency  atomic.Bool
+	byokConcurrency atomic.Bool
+	// byokMultiModel holds whether the current Agent Service declared
+	// serviceFeatureByokMultiModel in its welcome.
+	byokMultiModel   atomic.Bool
 	selfHostedModels atomic.Bool
 	// directPiModelSource holds whether the current Agent Service declared
 	// serviceFeatureDirectPiModelSource in its welcome.

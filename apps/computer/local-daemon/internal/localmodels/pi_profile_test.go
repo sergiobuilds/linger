@@ -287,7 +287,7 @@ func TestEnsureGatewayRewritesStaleModelsJSONMissingCompat(t *testing.T) {
 		"environment":   map[string]string{"PI_CODING_AGENT_DIR": piDir},
 	})
 	// Simulate an existing pre-fix models.json entry lacking compat.
-	staleEntry := buildByokProviderEntry(creds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions", nil)
+	staleEntry := buildByokProviderEntry(creds, "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-completions", piProviderEntry{})
 	staleEntry.Models[0].Compat = nil
 	if err := writePrivateJSON(filepath.Join(piDir, "models.json"), piModelsFile{
 		Providers: map[string]piProviderEntry{byokPiProviderID: staleEntry},
@@ -1187,7 +1187,7 @@ func TestBuildByokProviderEntryDisablesOffWhenSupportedEffortsExcludeNone(t *tes
 	entry := buildByokProviderEntry(ByokCredentials{
 		ModelID:          "demo",
 		SupportedEfforts: []string{"low", "high"},
-	}, "http://localhost:8000/v1", "openai-completions", nil)
+	}, "http://localhost:8000/v1", "openai-completions", piProviderEntry{})
 	levels := entry.Models[0].ThinkingLevelMap
 	if off, present := levels["off"]; !present || off != nil {
 		t.Fatalf("expected explicit null for unsupported off, got %v", levels)

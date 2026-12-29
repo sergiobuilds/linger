@@ -59,3 +59,40 @@ test("stays usable while only its trailing control is disabled", () => {
   expect(field.parentElement).not.toHaveClass("pointer-events-none");
   expect(field.parentElement).not.toHaveClass("opacity-50");
 });
+
+test("toggles multiple options without closing the listbox in multi-select mode", () => {
+  const toggled: string[] = [];
+  const onOpenChange = vi.fn();
+  const view = render(
+    <ByokCombobox
+      disabled={false}
+      id="multi-model"
+      label="Model"
+      onOpenChange={onOpenChange}
+      onToggleOption={(value) => toggled.push(value)}
+      onValueChange={() => {}}
+      open
+      options={[
+        { value: "openai/gpt-5" },
+        { value: "anthropic/claude-sonnet-4-5" },
+      ]}
+      placeholder="Add another model…"
+      selectedValues={["openai/gpt-5"]}
+      value=""
+    />,
+  );
+  const listbox = view.getByRole("listbox");
+  expect(listbox).toHaveAttribute("aria-multiselectable", "true");
+  expect(view.getByRole("option", { name: "openai/gpt-5" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(
+    view.getByRole("option", { name: "anthropic/claude-sonnet-4-5" }),
+  ).toHaveAttribute("aria-selected", "false");
+  fireEvent.click(
+    view.getByRole("option", { name: "anthropic/claude-sonnet-4-5" }),
+  );
+  expect(toggled).toEqual(["anthropic/claude-sonnet-4-5"]);
+  expect(onOpenChange).not.toHaveBeenCalledWith(false);
+});

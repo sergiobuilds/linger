@@ -1,4 +1,6 @@
 import {
+  Add01Icon,
+  Cancel01Icon,
   ServerStack01Icon,
   RefreshIcon,
   ViewIcon,
@@ -29,9 +31,12 @@ import { ByokCombobox } from "./byok-combobox";
 import {
   byokContextLabel,
   type ByokDraftState,
+  effectiveByokModelIds,
   initialByokDraft,
   isByokDraftDirty,
+  savedByokModelIds,
   savedEndpoint,
+  supportsByokMultiModelVersion,
   normalizeByokFullUrl,
   parseByokFullUrl,
   parseHostedUrl,
@@ -72,12 +77,18 @@ function abortController(ref: { current: AbortController | null }) {
   ref.current = null;
 }
 
+const MAX_BYOK_ENABLED_MODELS = 64;
+
 type ByokDraftAction =
+  | { type: "addModel"; value?: string }
+  | { type: "removeModel"; value: string }
   | { type: "setAudio"; value: boolean }
+  | { type: "setDefaultModel"; value: string }
   | { type: "normalizeUrl" }
   | { type: "setApiKey"; value: string }
-  | { type: "setModelId"; value: string }
+  | { type: "setModelId"; singleModel?: boolean; value: string }
   | { type: "setUrl"; value: string }
+  | { type: "toggleModel"; value: string }
   | { type: "trimModelId" };
 
 function byokDraftReducer(
@@ -94,9 +105,56 @@ function byokDraftReducer(
     case "setApiKey":
       return { ...state, apiKey: action.value };
     case "setModelId":
-      return { ...state, modelId: action.value };
+      return {
+        ...state,
+        modelId: action.value,
+        ...(action.singleModel ? { modelIds: [] } : {}),
+      };
     case "trimModelId":
       return { ...state, modelId: state.modelId.trim() };
+    case "addModel": {
+      const target = (action.value ?? state.modelId).trim();
+      const next = effectiveByokModelIds(state);
+      if (
+        target &&
+        !next.includes(target) &&
+        next.length < MAX_BYOK_ENABLED_MODELS
+      ) {
+        next.push(target);
+      }
+      return { ...state, modelId: "", modelIds: next };
+    }
+    case "toggleModel": {
+      const target = action.value.trim();
+      if (!target) return state;
+      const effective = effectiveByokModelIds(state);
+      const exists = effective.includes(target);
+      const next = exists
+        ? effective.filter((id) => id !== target)
+        : effective.length < MAX_BYOK_ENABLED_MODELS
+          ? [...effective, target]
+          : effective;
+      return { ...state, modelId: "", modelIds: next };
+    }
+    case "removeModel": {
+      const target = action.value.trim();
+      const next = (state.modelIds ?? []).filter((id) => id !== target);
+      return {
+        ...state,
+        modelId: state.modelId.trim() === target ? "" : state.modelId,
+        modelIds: next,
+      };
+    }
+    case "setDefaultModel": {
+      const target = action.value.trim();
+      const effective = effectiveByokModelIds(state);
+      if (!effective.includes(target)) return state;
+      return {
+        ...state,
+        modelId: "",
+        modelIds: [target, ...effective.filter((id) => id !== target)],
+      };
+    }
   }
 }
 
@@ -108,6 +166,7 @@ function byokDraftReducer(
 export function ByokPanel({
   hosted = false,
   computerId,
+  daemonVersion,
   disabled,
   draft,
   onDraftChange,
@@ -116,6 +175,7 @@ export function ByokPanel({
   tenantId,
 }: {
   computerId: string;
+  daemonVersion?: string;
   hosted?: boolean;
   disabled: boolean;
   /** Preserved form state across Local model ↔ BYOK tab switches on one Computer. */
@@ -131,10 +191,11 @@ export function ByokPanel({
   const saved = savedEndpoint(status, hosted);
   const initialDraft = initialByokDraft(status, hosted);
   const initialUrl = initialDraft.urlValue;
-  const initialModelId = initialDraft.modelId;
+  const savedModels = savedByokModelIds(saved);
   const hasSavedConfig = !initialDraft.editing;
   const currentDraft = draft ?? initialDraft;
   const { apiKey, modelId, urlValue } = currentDraft;
+  const committedModelIds = currentDraft.modelIds ?? [];
 
   function dispatchDraft(action: ByokDraftAction) {
     const next = byokDraftReducer(currentDraft, action);
@@ -175,9 +236,6 @@ export function ByokPanel({
       }
     : null;
   const trimmedModelId = modelId.trim();
-  const input: ByokInput | null = address
-    ? { ...address, model_id: trimmedModelId }
-    : null;
   // The Computer decides whether the endpoint needs a key: one on this
   // computer or the local network may have none.
   const active = hosted
@@ -258,14 +316,38 @@ export function ByokPanel({
       (unchanged && models.isIdle ? status.self_hosted?.kit : undefined))
     : undefined;
   const audio = kit && (models.data?.audio ?? status.self_hosted?.kit);
+  const supportsMultiModel =
+    status.direct_pi === true &&
+    (!hosted || kit === false) &&
+    supportsByokMultiModelVersion(daemonVersion);
+  const enabledModels = supportsMultiModel
+    ? effectiveByokModelIds(currentDraft)
+    : trimmedModelId
+      ? [trimmedModelId]
+      : [];
+  const primaryModelId = enabledModels[0] ?? "";
+  const input: ByokInput | null =
+    address && primaryModelId
+      ? {
+          ...address,
+          model_id: primaryModelId,
+          ...(supportsMultiModel && enabledModels.length > 1
+            ? { model_ids: enabledModels }
+            : {}),
+        }
+      : null;
+  const modelsMatchSaved =
+    enabledModels.length === savedModels.length &&
+    enabledModels.every((id, index) => id === savedModels[index]);
   const complete = Boolean(
     input &&
-    trimmedModelId &&
+    enabledModels.length > 0 &&
     (!hosted ||
       (kit !== undefined &&
+        (!kit || enabledModels.length === 1) &&
         (models.data
-          ? listed.some((item) => item.id === trimmedModelId)
-          : unchanged && modelId === initialModelId))),
+          ? enabledModels.every((id) => listed.some((item) => item.id === id))
+          : unchanged && modelsMatchSaved))),
   );
 
   const modelOptions = listed.map((model) => ({
@@ -443,46 +525,160 @@ export function ByokPanel({
           </div>
         </ByokRow>
 
-        <ByokRow htmlFor={`${ids}-model`} label={t(m.model)}>
+        <ByokRow
+          alignTop={supportsMultiModel && committedModelIds.length > 0}
+          description={
+            supportsMultiModel && enabledModels.length > 1
+              ? t(m.byokModelsCount, { count: enabledModels.length })
+              : undefined
+          }
+          htmlFor={`${ids}-model`}
+          label={t(m.model)}
+        >
           <ByokCombobox
             aria-describedby={models.isError ? modelHintId : undefined}
             disabled={disabled}
             id={`${ids}-model`}
             label={t(m.model)}
             onCommit={() => dispatchDraft({ type: "trimModelId" })}
+            onEnter={
+              supportsMultiModel &&
+              trimmedModelId !== "" &&
+              committedModelIds.length > 0
+                ? () => {
+                    dispatchDraft({ type: "addModel" });
+                    resetTest();
+                    return true;
+                  }
+                : undefined
+            }
             onOpenChange={setMenuOpen}
+            onToggleOption={
+              supportsMultiModel
+                ? (optionValue) => {
+                    dispatchDraft({ type: "toggleModel", value: optionValue });
+                    resetTest();
+                  }
+                : undefined
+            }
             onValueChange={(value) => {
-              dispatchDraft({ type: "setModelId", value });
+              dispatchDraft({
+                singleModel: !supportsMultiModel,
+                type: "setModelId",
+                value,
+              });
               resetTest();
             }}
             open={menuOpen}
             options={modelOptions}
-            placeholder="provider/model-name"
+            placeholder={
+              supportsMultiModel && committedModelIds.length > 0
+                ? t(m.byokAddModelPlaceholder)
+                : "provider/model-name"
+            }
+            selectedValues={supportsMultiModel ? enabledModels : undefined}
             trailing={
-              <Button
-                aria-busy={models.isPending || undefined}
-                aria-label={t(m.listModels)}
-                disabled={disabled || !address || models.isPending}
-                onClick={() => {
-                  if (!address) return;
-                  models.mutate(address, {
-                    onSuccess: () => setMenuOpen(true),
-                  });
-                }}
-                className="size-7!"
-                size="compactIcon"
-                title={t(m.listModels)}
-                tone="ghost"
-              >
-                {models.isPending ? (
-                  <Spinner size={14} />
-                ) : (
-                  <Icon icon={RefreshIcon} size={14} />
-                )}
-              </Button>
+              <>
+                {supportsMultiModel &&
+                trimmedModelId !== "" &&
+                !committedModelIds.includes(trimmedModelId) &&
+                enabledModels.length < MAX_BYOK_ENABLED_MODELS ? (
+                  <Button
+                    aria-label={t(m.byokAddModel)}
+                    className="size-7!"
+                    disabled={disabled}
+                    onClick={() => {
+                      dispatchDraft({ type: "addModel" });
+                      resetTest();
+                    }}
+                    size="compactIcon"
+                    title={t(m.byokAddModel)}
+                    tone="ghost"
+                  >
+                    <Icon icon={Add01Icon} size={14} />
+                  </Button>
+                ) : null}
+                <Button
+                  aria-busy={models.isPending || undefined}
+                  aria-label={t(m.listModels)}
+                  disabled={disabled || !address || models.isPending}
+                  onClick={() => {
+                    if (!address) return;
+                    models.mutate(address, {
+                      onSuccess: () => setMenuOpen(true),
+                    });
+                  }}
+                  className="size-7!"
+                  size="compactIcon"
+                  title={t(m.listModels)}
+                  tone="ghost"
+                >
+                  {models.isPending ? (
+                    <Spinner size={14} />
+                  ) : (
+                    <Icon icon={RefreshIcon} size={14} />
+                  )}
+                </Button>
+              </>
             }
             value={modelId}
           />
+          {supportsMultiModel && committedModelIds.length > 0 ? (
+            <div
+              aria-label={t(m.byokEnabledModels)}
+              className="mt-2 flex flex-wrap gap-1.5"
+              role="list"
+            >
+              {committedModelIds.map((id, index) => {
+                const isPrimary = index === 0;
+                const showDefaultBadge = enabledModels.length > 1;
+                return (
+                  <span
+                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-border/60 bg-muted/45 py-1 pr-1 pl-2.5 text-xs text-foreground"
+                    key={id}
+                    role="listitem"
+                  >
+                    {showDefaultBadge && !isPrimary ? (
+                      <button
+                        aria-label={t(m.byokSetDefaultModel, { model: id })}
+                        className="truncate font-mono text-xs text-foreground transition-colors hover:text-app-link focus-visible:outline-none focus-visible:underline"
+                        disabled={disabled}
+                        onClick={() => {
+                          dispatchDraft({ type: "setDefaultModel", value: id });
+                          resetTest();
+                        }}
+                        title={t(m.byokSetDefaultModel, { model: id })}
+                        type="button"
+                      >
+                        {id}
+                      </button>
+                    ) : (
+                      <span className="truncate font-mono text-xs">{id}</span>
+                    )}
+                    {showDefaultBadge && isPrimary ? (
+                      <span className="shrink-0 rounded bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        {t(m.byokDefaultModel)}
+                      </span>
+                    ) : null}
+                    <button
+                      aria-label={t(m.byokRemoveModel, { model: id })}
+                      className="grid size-5 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                      data-voice-risk="never"
+                      disabled={disabled}
+                      onClick={() => {
+                        dispatchDraft({ type: "removeModel", value: id });
+                        resetTest();
+                      }}
+                      title={t(m.byokRemoveModel, { model: id })}
+                      type="button"
+                    >
+                      <Icon icon={Cancel01Icon} size={12} />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          ) : null}
           {models.isError ? (
             <p
               className="mt-1.5 text-xs text-app-danger [overflow-wrap:anywhere]"
@@ -633,11 +829,13 @@ export function ByokPanel({
 
 /** A BYOK setting laid out like every other Settings row. */
 function ByokRow({
+  alignTop = false,
   children,
   description,
   htmlFor,
   label,
 }: {
+  alignTop?: boolean;
   children: ReactNode;
   description?: string;
   htmlFor: string;
@@ -646,8 +844,14 @@ function ByokRow({
   // A SettingRow whose label is a <label>: fields are 36px, so the padding is
   // trimmed to keep the row at the shared 56px.
   return (
-    <div className="flex min-h-14 flex-col gap-3 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-      <div className="min-w-0">
+    <div
+      className={
+        alignTop
+          ? "flex min-h-14 flex-col gap-3 px-4 py-2.5 sm:flex-row sm:items-start sm:justify-between"
+          : "flex min-h-14 flex-col gap-3 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+      }
+    >
+      <div className={alignTop ? "min-w-0 sm:pt-1.5" : "min-w-0"}>
         <label
           className="block text-sm font-medium text-foreground"
           htmlFor={htmlFor}

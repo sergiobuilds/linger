@@ -376,3 +376,11 @@ Only Kit accepts explicit audio consent. The Computer keeps credentials out
 of status responses and uses a separate provider for each self-hosted target.
 `forget_self_hosted` is a standalone apply operation with mode `byok`. It
 does not reassign Agents or stop the server.
+
+### Multi-model BYOK and self-hosted endpoints (`0.84.0`)
+
+Computer 0.84.0 and later decode `model_ids` on `ByokConfigInput` to enable
+multiple models simultaneously on one BYOK or OpenAI-compatible self-hosted
+endpoint, keeping `model_id` as the primary default model. `runner.welcome`'s
+`service_features` advertises `byok_multi_model` so a `0.84.0`+ Daemon emits
+`ByokSummary.model_ids` only to an Agent Service that accepts that field.

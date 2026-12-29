@@ -22,20 +22,22 @@ const (
 )
 
 type cliByokInput struct {
-	BaseURL       string  `json:"baseUrl"`
-	BaseURLSnake  string  `json:"base_url"`
-	Path          *string `json:"path"`
-	Endpoint      *string `json:"endpoint"`
-	Protocol      string  `json:"protocol"`
-	APIKey        string  `json:"apiKey"`
-	APIKeySnake   string  `json:"api_key"`
-	ModelID       string  `json:"modelId"`
-	ModelIDSnake  string  `json:"model_id"`
-	ContextWindow *uint64 `json:"contextWindow"`
-	ContextWinSnk *uint64 `json:"context_window"`
-	Concurrency   *uint64 `json:"concurrency"`
-	ReuseSavedKey *bool   `json:"reuseSavedKey"`
-	ReuseSavedSnk *bool   `json:"reuse_saved_key"`
+	BaseURL       string   `json:"baseUrl"`
+	BaseURLSnake  string   `json:"base_url"`
+	Path          *string  `json:"path"`
+	Endpoint      *string  `json:"endpoint"`
+	Protocol      string   `json:"protocol"`
+	APIKey        string   `json:"apiKey"`
+	APIKeySnake   string   `json:"api_key"`
+	ModelID       string   `json:"modelId"`
+	ModelIDSnake  string   `json:"model_id"`
+	ModelIDs      []string `json:"modelIds"`
+	ModelIDsSnake []string `json:"model_ids"`
+	ContextWindow *uint64  `json:"contextWindow"`
+	ContextWinSnk *uint64  `json:"context_window"`
+	Concurrency   *uint64  `json:"concurrency"`
+	ReuseSavedKey *bool    `json:"reuseSavedKey"`
+	ReuseSavedSnk *bool    `json:"reuse_saved_key"`
 }
 
 func decodeCLIByokStdin(stdin io.Reader) (*wire.ByokConfigInput, error) {
@@ -59,6 +61,10 @@ func decodeCLIByokStdin(stdin io.Reader) (*wire.ByokConfigInput, error) {
 	if modelID == "" {
 		modelID = payload.ModelIDSnake
 	}
+	modelIDs := payload.ModelIDs
+	if len(modelIDs) == 0 {
+		modelIDs = payload.ModelIDsSnake
+	}
 	contextWindow := payload.ContextWindow
 	if contextWindow == nil {
 		contextWindow = payload.ContextWinSnk
@@ -77,6 +83,7 @@ func decodeCLIByokStdin(stdin io.Reader) (*wire.ByokConfigInput, error) {
 		Protocol:      payload.Protocol,
 		APIKey:        apiKey,
 		ModelID:       modelID,
+		ModelIDs:      modelIDs,
 		ContextWindow: contextWindow,
 		Concurrency:   payload.Concurrency,
 		ReuseSavedKey: reuseSavedKey,

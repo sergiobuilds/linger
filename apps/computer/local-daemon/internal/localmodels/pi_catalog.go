@@ -123,11 +123,11 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 				models := make([]provider.RuntimeModel, 0, len(diagnostic.Models))
 				models = append(models, byokModel)
 				for idx, model := range diagnostic.Models {
-					otherEndpoint := IsByokRuntimeModel(model.ID) && isHostedPiModel(model.ID) != isHostedPiModel(source.RuntimeModel)
-					if idx == i || !otherEndpoint && !IsLocalRuntimeModel(model.ID) {
+					managedEndpoint := IsByokRuntimeModel(model.ID)
+					if idx == i || (!managedEndpoint && !IsLocalRuntimeModel(model.ID)) {
 						continue
 					}
-					if otherEndpoint {
+					if managedEndpoint {
 						model = shapeEndpointModel(model, source, endpoints)
 					}
 					model.IsDefault = false
@@ -168,8 +168,17 @@ func byokRuntimeCatalogs(diagnostics []provider.RuntimeDiagnostic, source *Overl
 func shapeEndpointModel(model provider.RuntimeModel, source *OverlayState, endpoints []PiCapabilities) provider.RuntimeModel {
 	var caps PiCapabilities
 	for _, endpoint := range endpoints {
-		if endpoint.PiModel == model.ID || !isHostedPiModel(endpoint.PiModel) && !isHostedPiModel(model.ID) {
+		if endpoint.PiModel == model.ID {
 			caps = endpoint
+			break
+		}
+	}
+	if caps.PiModel == "" {
+		for _, endpoint := range endpoints {
+			if !isHostedPiModel(endpoint.PiModel) && !isHostedPiModel(model.ID) {
+				caps = endpoint
+				break
+			}
 		}
 	}
 	if source != nil && source.RuntimeModel == model.ID && source.ModelLabel != "" {

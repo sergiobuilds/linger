@@ -33,6 +33,11 @@ const serviceFeatureByokEndpoint = "byok_endpoint"
 // strips concurrency when absent and always omits it in runner.hello.
 const serviceFeatureByokConcurrency = "byok_concurrency"
 
+// serviceFeatureByokMultiModel in runner.welcome's service_features says the
+// Agent Service accepts model_ids on ByokSummary. Older services reject
+// unknown properties on ByokSummary, so the Daemon omits model_ids when absent.
+const serviceFeatureByokMultiModel = "byok_multi_model"
+
 // serviceFeatureDirectPiModelSource in runner.welcome's service_features says
 // the Agent Service accepts direct_pi on ModelSourceStatus. Older services
 // reject unknown properties on ModelSourceStatus, so the Daemon omits it when

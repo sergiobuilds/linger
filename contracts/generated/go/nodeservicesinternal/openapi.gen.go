@@ -2814,6 +2814,9 @@ type ByokInput struct {
 	Endpoint ByokUrlPath `json:"endpoint"`
 	ModelId  string      `json:"model_id"`
 
+	// ModelIds All enabled model IDs served by this endpoint, with model_id first. When omitted, only model_id is enabled.
+	ModelIds *[]string `json:"model_ids,omitempty"`
+
 	// Path A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Path ByokUrlPath `json:"path"`
 
@@ -2855,6 +2858,9 @@ type ByokSummary struct {
 	Endpoint *ByokUrlPath `json:"endpoint,omitempty"`
 	KeySaved bool         `json:"key_saved"`
 	ModelId  *string      `json:"model_id,omitempty"`
+
+	// ModelIds All enabled model IDs configured on this endpoint, with model_id first. Omitted for single-model configurations or older Computers.
+	ModelIds *[]string `json:"model_ids,omitempty"`
 
 	// Path A path appended to a BYOK base URL: empty, or whole segments each led by one slash, so it can only extend the base URL's path.
 	Path *ByokUrlPath `json:"path,omitempty"`

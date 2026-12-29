@@ -895,6 +895,7 @@ function ComputerModels({
               ) : null}
               <ByokPanel
                 computerId={computerId}
+                daemonVersion={computer?.daemon_version}
                 disabled={switching || offline}
                 draft={current?.[shownTab]}
                 hosted={hosted}

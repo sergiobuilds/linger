@@ -1,4 +1,4 @@
-import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -43,7 +43,9 @@ function ByokComboboxMenu({
   label,
   onChoose,
   onClose,
+  onToggleOption,
   options,
+  selectedValues,
   triggerRef,
   value,
 }: {
@@ -53,10 +55,13 @@ function ByokComboboxMenu({
   label: string;
   onChoose: (value: string) => void;
   onClose: (focusTrigger?: boolean) => void;
+  onToggleOption?: (value: string) => void;
   options: readonly ByokComboboxOption[];
+  selectedValues?: readonly string[];
   triggerRef: RefObject<HTMLDivElement | null>;
   value: string;
 }) {
+  const multiSelect = Boolean(onToggleOption);
   const t = useT();
   const { popupRef, portalRoot, position, style, supportsPopover } =
     useAnchoredSelectPopup({
@@ -102,6 +107,7 @@ function ByokComboboxMenu({
   return createPortal(
     <DropdownOptions
       aria-label={t(m.byokSuggestions, { label })}
+      aria-multiselectable={multiSelect || undefined}
       className="z-[100] m-0 rounded-xl border border-border/60 p-1.5 text-app-ink shadow-lg"
       data-select-portal=""
       data-side={position.side}
@@ -119,31 +125,55 @@ function ByokComboboxMenu({
           {heading}
         </p>
       ) : null}
-      {options.map((option) => (
-        <DropdownOption
-          aria-label={
-            option.detail
-              ? `${option.value || "-"} ${option.detail}`
-              : option.value || "-"
-          }
-          aria-selected={option.value === value}
-          className="rounded-lg px-2.5 py-2"
-          key={option.value}
-          labelClassName="w-full max-w-none!"
-          onClick={() => onChoose(option.value)}
-          role="option"
-          tabIndex={-1}
-        >
-          <span className="block truncate font-mono text-xs leading-snug">
-            {option.value || "-"}
-          </span>
-          {option.detail ? (
-            <span className="mt-0.5 block truncate text-xs leading-snug text-muted-foreground">
-              {option.detail}
+      {options.map((option) => {
+        const selected = multiSelect
+          ? Boolean(selectedValues?.includes(option.value))
+          : option.value === value;
+        return (
+          <DropdownOption
+            aria-label={
+              option.detail
+                ? `${option.value || "-"} ${option.detail}`
+                : option.value || "-"
+            }
+            aria-selected={selected}
+            className="rounded-lg px-2.5 py-2"
+            key={option.value}
+            labelClassName="w-full max-w-none!"
+            onClick={() => {
+              if (onToggleOption) {
+                onToggleOption(option.value);
+              } else {
+                onChoose(option.value);
+              }
+            }}
+            role="option"
+            tabIndex={-1}
+            trailing={
+              multiSelect ? (
+                <span
+                  aria-hidden
+                  className={cn(
+                    "ml-2 grid size-4 shrink-0 place-items-center text-foreground",
+                    !selected && "opacity-0",
+                  )}
+                >
+                  <Icon icon={Tick02Icon} size={14} />
+                </span>
+              ) : undefined
+            }
+          >
+            <span className="block truncate font-mono text-xs leading-snug">
+              {option.value || "-"}
             </span>
-          ) : null}
-        </DropdownOption>
-      ))}
+            {option.detail ? (
+              <span className="mt-0.5 block truncate text-xs leading-snug text-muted-foreground">
+                {option.detail}
+              </span>
+            ) : null}
+          </DropdownOption>
+        );
+      })}
     </DropdownOptions>,
     portalRoot,
   );
@@ -165,11 +195,14 @@ export function ByokCombobox({
   inputStyle,
   label,
   onCommit,
+  onEnter,
   onOpenChange,
+  onToggleOption,
   onValueChange,
   open,
   options,
   placeholder,
+  selectedValues,
   trailing,
   value,
 }: {
@@ -188,11 +221,16 @@ export function ByokCombobox({
   trailing?: ReactNode;
   /** Tidies the typed value once the owner leaves the field. */
   onCommit?: () => void;
+  /** Optional Enter override; return true when handled without closing. */
+  onEnter?: () => boolean;
   onOpenChange: (open: boolean) => void;
+  /** Enables multi-select toggling without closing the suggestion menu. */
+  onToggleOption?: (value: string) => void;
   onValueChange: (value: string) => void;
   open: boolean;
   options: readonly ByokComboboxOption[];
   placeholder: string;
+  selectedValues?: readonly string[];
   value: string;
 }) {
   const t = useT();
@@ -240,6 +278,10 @@ export function ByokCombobox({
       if (isImeComposition(event)) return;
       // Enter settles the typed value rather than submitting the form.
       event.preventDefault();
+      if (onEnter?.()) {
+        setFiltering(false);
+        return;
+      }
       onCommit?.();
       closeMenu(false);
     } else if (event.key === "Escape" && open) {
@@ -321,7 +363,16 @@ export function ByokCombobox({
           label={label}
           onChoose={choose}
           onClose={closeMenu}
+          onToggleOption={
+            onToggleOption
+              ? (optionValue) => {
+                  setFiltering(false);
+                  onToggleOption(optionValue);
+                }
+              : undefined
+          }
           options={visibleOptions}
+          selectedValues={selectedValues}
           triggerRef={rootRef}
           value={value}
         />

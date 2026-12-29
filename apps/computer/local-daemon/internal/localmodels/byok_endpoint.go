@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,6 +44,7 @@ type ByokEndpoint struct {
 	Protocol              string
 	APIKey                string
 	ModelID               string
+	ModelIDs              []string
 	ContextWindow         uint64
 	ExplicitContextWindow bool
 	ThinkingControl       string
@@ -50,12 +52,82 @@ type ByokEndpoint struct {
 	LevelsOnly            bool
 	Concurrency           uint64
 	legacySlots           uint64
+	savedModels           map[string]ByokModelConfig
+}
+
+// matchesEndpoint reports whether e targets the same upstream endpoint and key
+// as saved, regardless of which models are enabled.
+func (e ByokEndpoint) matchesEndpoint(saved *ByokCredentials) bool {
+	return saved != nil && saved.Protocol == e.Protocol &&
+		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && saved.APIKey == e.APIKey
 }
 
 // The same model ID can resolve to different backends for different keys.
 func (e ByokEndpoint) matches(saved *ByokCredentials) bool {
-	return saved != nil && saved.ModelID == e.ModelID && saved.Protocol == e.Protocol &&
-		saved.BaseURL == e.BaseURL && saved.Path == e.Path && saved.Endpoint == e.Endpoint && saved.APIKey == e.APIKey
+	return e.matchesEndpoint(saved) && saved.ModelID == e.ModelID
+}
+
+func (e ByokEndpoint) effectiveModelIDs() []string {
+	if len(e.ModelIDs) > 0 {
+		return e.ModelIDs
+	}
+	if strings.TrimSpace(e.ModelID) != "" {
+		return []string{strings.TrimSpace(e.ModelID)}
+	}
+	return nil
+}
+
+func (e ByokEndpoint) forModel(modelID string) ByokEndpoint {
+	out := e
+	out.ModelID = modelID
+	out.ModelIDs = []string{modelID}
+	if modelID != e.ModelID {
+		out.ContextWindow = defaultByokContextWindow
+		out.ExplicitContextWindow = false
+		out.ThinkingControl = ""
+		out.SupportedEfforts = nil
+		out.LevelsOnly = false
+		if saved, ok := e.savedModels[modelID]; ok {
+			out.ContextWindow = saved.ContextWindow
+			out.ExplicitContextWindow = saved.ExplicitContextWindow
+			out.ThinkingControl = saved.ThinkingControl
+			out.SupportedEfforts = slices.Clone(saved.SupportedEfforts)
+			out.LevelsOnly = saved.LevelsOnly
+		}
+	}
+	return out
+}
+
+func normalizeByokModelIDs(primary string, extra []string) ([]string, error) {
+	primary = strings.TrimSpace(primary)
+	seen := make(map[string]struct{}, len(extra)+1)
+	out := make([]string, 0, len(extra)+1)
+	add := func(raw string) error {
+		id := strings.TrimSpace(raw)
+		if !byokModelIDPattern.MatchString(id) {
+			return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
+		}
+		if _, dup := seen[id]; dup {
+			return nil
+		}
+		if len(out) >= maxByokEnabledModels {
+			return &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Too many BYOK models are enabled on one endpoint."}
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+		return nil
+	}
+	if primary != "" {
+		if err := add(primary); err != nil {
+			return nil, err
+		}
+	}
+	for _, raw := range extra {
+		if err := add(raw); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // RequestURL returns the concrete upstream URL where inference requests go.
@@ -179,6 +251,11 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 	if _, err := ValidateByokURL(c.BaseURL); err != nil {
 		return ByokEndpoint{}, err
 	}
+	models := c.EffectiveModels()
+	savedModels := make(map[string]ByokModelConfig, len(models))
+	for _, m := range models {
+		savedModels[m.ModelID] = cloneByokModelConfig(m)
+	}
 	return ByokEndpoint{
 		BaseURL:               c.BaseURL,
 		Path:                  c.Path,
@@ -186,13 +263,15 @@ func (c ByokCredentials) probeEndpoint() (ByokEndpoint, error) {
 		Protocol:              c.Protocol,
 		APIKey:                c.APIKey,
 		ModelID:               c.ModelID,
+		ModelIDs:              c.EnabledModelIDs(),
 		ContextWindow:         c.ContextWindow,
 		ExplicitContextWindow: c.ExplicitContextWindow,
 		ThinkingControl:       c.ThinkingControl,
-		SupportedEfforts:      c.SupportedEfforts,
+		SupportedEfforts:      slices.Clone(c.SupportedEfforts),
 		LevelsOnly:            c.LevelsOnly,
 		Concurrency:           c.Concurrency,
 		legacySlots:           c.LegacySlots,
+		savedModels:           savedModels,
 	}, nil
 }
 
@@ -234,11 +313,22 @@ func resolveEndpoint(input *wire.ByokConfigInput, requireInput, requireModel boo
 		return ByokEndpoint{}, err
 	}
 	modelID := strings.TrimSpace(input.ModelID)
+	if modelID == "" && len(input.ModelIDs) > 0 {
+		modelID = strings.TrimSpace(input.ModelIDs[0])
+	}
 	if modelID == "" && requireModel && saved != nil {
 		modelID = saved.ModelID
 	}
-	if (requireModel || modelID != "") && !byokModelIDPattern.MatchString(modelID) {
-		return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
+	var modelIDs []string
+	if requireModel || modelID != "" || len(input.ModelIDs) > 0 {
+		if modelID == "" {
+			return ByokEndpoint{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
+		}
+		modelIDs, err = normalizeByokModelIDs(modelID, input.ModelIDs)
+		if err != nil {
+			return ByokEndpoint{}, err
+		}
+		modelID = modelIDs[0]
 	}
 	apiKey, err := resolveByokAPIKey(input.APIKey, input.ReuseSavedKey, saved, baseURL)
 	if err != nil {
@@ -246,13 +336,20 @@ func resolveEndpoint(input *wire.ByokConfigInput, requireInput, requireModel boo
 	}
 	target := ByokEndpoint{
 		BaseURL: baseURL, Path: urlPath, Endpoint: endpoint, Protocol: input.Protocol,
-		APIKey: apiKey, ModelID: modelID, ContextWindow: defaultByokContextWindow,
+		APIKey: apiKey, ModelID: modelID, ModelIDs: modelIDs, ContextWindow: defaultByokContextWindow,
 	}
-	if target.matches(saved) {
-		target.ContextWindow = saved.ContextWindow
-		target.ThinkingControl = saved.ThinkingControl
-		target.SupportedEfforts = saved.SupportedEfforts
-		target.LevelsOnly = saved.LevelsOnly
+	if target.matchesEndpoint(saved) {
+		savedEffective := saved.EffectiveModels()
+		target.savedModels = make(map[string]ByokModelConfig, len(savedEffective))
+		for _, m := range savedEffective {
+			target.savedModels[m.ModelID] = cloneByokModelConfig(m)
+		}
+		if primarySaved, ok := target.savedModels[modelID]; ok {
+			target.ContextWindow = primarySaved.ContextWindow
+			target.ThinkingControl = primarySaved.ThinkingControl
+			target.SupportedEfforts = slices.Clone(primarySaved.SupportedEfforts)
+			target.LevelsOnly = primarySaved.LevelsOnly
+		}
 	}
 	if input.ContextWindow != nil {
 		if *input.ContextWindow < 1 || *input.ContextWindow > maxByokContextWindow {

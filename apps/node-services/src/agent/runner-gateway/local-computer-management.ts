@@ -242,6 +242,9 @@ export const FIRST_LOCAL_MODELS_ENGINE_UPGRADE_COMPUTER_VERSION = "0.76.0";
 // welcomed with `byok_concurrency`.
 export const FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION = "0.77.0";
 export const FIRST_SELF_HOSTED_COMPUTER_VERSION = "0.83.0";
+// The first release that decodes multi-model `model_ids` on `ByokConfigInput`
+// and reports `model_ids` on `ByokSummary` once welcomed with `byok_multi_model`.
+export const FIRST_BYOK_MULTI_MODEL_COMPUTER_VERSION = "0.84.0";
 
 // The first release that decodes `stream_deltas` and
 // `expected_session_instance_id` on `execute:model_invoke`, emits

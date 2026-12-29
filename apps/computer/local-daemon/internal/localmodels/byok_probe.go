@@ -2,19 +2,22 @@ package localmodels
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const (
-	maxByokListedModels  = 1000
-	byokModelListTimeout = 5 * time.Second
+	maxByokListedModels    = 1000
+	byokModelListTimeout   = 5 * time.Second
+	maxByokConcurrentProbe = 4
 )
 
 // ProbeByokUpstream verifies the selected API and the advertised model metadata.
@@ -26,59 +29,150 @@ func probeByokUpstream(ctx context.Context, client *http.Client, endpoint ByokEn
 	if !validByokProtocol(endpoint.Protocol) {
 		return ByokCredentials{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Wire format is invalid."}
 	}
-	window := endpoint.ContextWindow
-	if window == 0 {
-		window = defaultByokContextWindow
+	modelIDs := endpoint.effectiveModelIDs()
+	if len(modelIDs) == 0 {
+		return ByokCredentials{}, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Model ID is invalid."}
 	}
-	// Reserve at least half of the remaining budget for the connection check.
+	// Reserve at least half of the remaining budget for the connection checks.
+	var listed []byokListedModel
 	listBudget := byokModelListTimeout
 	if deadline, ok := ctx.Deadline(); ok {
 		listBudget = min(listBudget, time.Until(deadline)/2)
 	}
 	if listBudget > 250*time.Millisecond {
 		listCtx, cancel := context.WithTimeout(ctx, listBudget)
-		listed, err := fetchByokListedModels(listCtx, client, endpoint)
+		rows, err := fetchByokListedModels(listCtx, client, endpoint)
 		cancel()
 		if err == nil {
-			foundWindow, foundEfforts, levelsOnly := byokListedModelMetadata(listed, endpoint.ModelID)
-			if !endpoint.ExplicitContextWindow && foundWindow > 0 {
-				window = foundWindow
-			}
-			if len(foundEfforts) > 0 {
-				endpoint.SupportedEfforts = foundEfforts
-				endpoint.LevelsOnly = levelsOnly
-			}
+			listed = rows
 		}
 	}
 
-	effort := endpoint.requestEffort()
-	if err := checkByokConnection(ctx, client, endpoint, effort); err != nil {
-		return ByokCredentials{}, err
+	probeOne := func(probeCtx context.Context, index int, modelID string) (ByokModelConfig, error) {
+		target := endpoint.forModel(modelID)
+		window := target.ContextWindow
+		if window == 0 {
+			window = defaultByokContextWindow
+		}
+		if len(listed) > 0 {
+			foundWindow, foundEfforts, levelsOnly := byokListedModelMetadata(listed, modelID)
+			if !target.ExplicitContextWindow && foundWindow > 0 {
+				window = foundWindow
+			}
+			if len(foundEfforts) > 0 {
+				target.SupportedEfforts = foundEfforts
+				target.LevelsOnly = levelsOnly
+			}
+		}
+
+		savedCfg, wasSaved := endpoint.savedModels[modelID]
+		// Primary model always verifies connectivity; during Apply (probeCapabilities=true),
+		// already-saved secondary models on the same endpoint and key reuse their
+		// verified connectivity and native JSON schema capability without extra billed probes.
+		needsProbe := index == 0 || !probeCapabilities || !wasSaved
+		effort := target.requestEffort()
+		nativeJSONSchema := ""
+		if wasSaved {
+			nativeJSONSchema = savedCfg.NativeJSONSchema
+		}
+		if needsProbe {
+			if err := checkByokConnection(probeCtx, client, target, effort); err != nil {
+				return ByokModelConfig{}, err
+			}
+			if probeCapabilities && target.Protocol == "openai-chat" {
+				nativeJSONSchema = probeByokSchema(probeCtx, client, target, effort)
+			}
+		} else if probeCapabilities && target.Protocol == "openai-chat" && nativeJSONSchema == "" {
+			nativeJSONSchema = probeByokSchema(probeCtx, client, target, effort)
+		}
+
+		return ByokModelConfig{
+			ModelID:               modelID,
+			ContextWindow:         window,
+			ExplicitContextWindow: target.ExplicitContextWindow,
+			ThinkingControl:       target.ThinkingControl,
+			SupportedEfforts:      slices.Clone(target.SupportedEfforts),
+			LevelsOnly:            target.LevelsOnly,
+			NativeJSONSchema:      normalizePiNativeJSONSchema(nativeJSONSchema),
+		}, nil
 	}
 
-	var nativeJSONSchema string
-	if probeCapabilities && endpoint.Protocol == "openai-chat" {
-		nativeJSONSchema = probeByokSchema(ctx, client, endpoint, effort)
+	results := make([]ByokModelConfig, len(modelIDs))
+	if len(modelIDs) == 1 {
+		cfg, err := probeOne(ctx, 0, modelIDs[0])
+		if err != nil {
+			return ByokCredentials{}, err
+		}
+		results[0] = cfg
+	} else {
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var (
+			errMu    sync.Mutex
+			firstErr error
+		)
+		recordErr := func(err error) {
+			if err == nil {
+				return
+			}
+			errMu.Lock()
+			if firstErr == nil || (errors.Is(firstErr, context.Canceled) && !errors.Is(err, context.Canceled)) {
+				firstErr = err
+			}
+			errMu.Unlock()
+			cancel()
+		}
+		sem := make(chan struct{}, maxByokConcurrentProbe)
+		var wg sync.WaitGroup
+		for i, modelID := range modelIDs {
+			wg.Add(1)
+			go func(idx int, id string) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+				case <-probeCtx.Done():
+					return
+				}
+				defer func() { <-sem }()
+				cfg, err := probeOne(probeCtx, idx, id)
+				if err != nil {
+					recordErr(err)
+					return
+				}
+				results[idx] = cfg
+			}(i, modelID)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return ByokCredentials{}, firstErr
+		}
+		if err := ctx.Err(); err != nil {
+			return ByokCredentials{}, err
+		}
 	}
 
-	return ByokCredentials{
+	primary := results[0]
+	creds := ByokCredentials{
 		Schema:                byokCredentialsSchema,
 		Protocol:              endpoint.Protocol,
 		BaseURL:               endpoint.BaseURL,
 		Path:                  endpoint.Path,
 		Endpoint:              endpoint.Endpoint,
 		APIKey:                endpoint.APIKey,
-		ModelID:               endpoint.ModelID,
-		ContextWindow:         window,
-		ExplicitContextWindow: endpoint.ExplicitContextWindow,
-		ThinkingControl:       endpoint.ThinkingControl,
-		SupportedEfforts:      endpoint.SupportedEfforts,
-		LevelsOnly:            endpoint.LevelsOnly,
+		ModelID:               primary.ModelID,
+		ContextWindow:         primary.ContextWindow,
+		ExplicitContextWindow: primary.ExplicitContextWindow,
+		ThinkingControl:       primary.ThinkingControl,
+		SupportedEfforts:      slices.Clone(primary.SupportedEfforts),
+		LevelsOnly:            primary.LevelsOnly,
 		Concurrency:           endpoint.Concurrency,
 		LegacySlots:           endpoint.legacySlots,
-		NativeJSONSchema:      nativeJSONSchema,
+		NativeJSONSchema:      primary.NativeJSONSchema,
+		Models:                results,
 		KeySaved:              endpoint.APIKey != "",
-	}, nil
+	}
+	creds.normalizeModels()
+	return creds, nil
 }
 
 func checkByokConnection(ctx context.Context, client *http.Client, endpoint ByokEndpoint, effort string) error {

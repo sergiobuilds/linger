@@ -1,6 +1,7 @@
 package native
 
 import (
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"strings"
@@ -47,4 +48,33 @@ func TestProbePiProtocolAndModelsPreservesExitErrorAndStderr(t *testing.T) {
 			t.Fatalf("Stderr did not retain tail marker %q: len=%d", marker, len(result.Stderr))
 		}
 	})
+}
+
+func TestPiCatalogListReturnsAllEnabledByokModels(t *testing.T) {
+	state := piCatalogState{
+		Model:         piCatalogModel{Provider: "localmodels-byok", ID: "openai/gpt-5"},
+		ThinkingLevel: "low",
+	}
+	entries := []json.RawMessage{
+		json.RawMessage(`{"provider":"localmodels-byok","id":"openai/gpt-5","name":"openai/gpt-5","reasoning":true,"contextWindow":200000,"thinkingLevelMap":{"off":null,"minimal":null,"low":"low","medium":"medium","high":"high"}}`),
+		json.RawMessage(`{"provider":"localmodels-byok","id":"anthropic/claude-sonnet-4-5","name":"anthropic/claude-sonnet-4-5","reasoning":true,"contextWindow":128000,"thinkingLevelMap":{"off":"none","minimal":null,"low":"low","medium":null,"high":"high"}}`),
+		json.RawMessage(`{"provider":"localmodels-byok-0123456789abcdef01234567","id":"vllm/qwen3","name":"vllm/qwen3","reasoning":false,"contextWindow":65536}`),
+		json.RawMessage(`{"provider":"openai","id":"unmanaged-model","name":"Unmanaged","reasoning":false,"contextWindow":128000}`),
+	}
+	list, err := piCatalogList(state, entries)
+	if err != nil {
+		t.Fatalf("piCatalogList: %v", err)
+	}
+	if len(list.Models) != 3 {
+		t.Fatalf("len(Models) = %d, want 3: %+v", len(list.Models), list.Models)
+	}
+	if list.Models[0].ID != "localmodels-byok/openai/gpt-5" || !list.Models[0].Default || list.Models[0].ContextWindow != 200000 {
+		t.Fatalf("model 0 = %+v", list.Models[0])
+	}
+	if list.Models[1].ID != "localmodels-byok/anthropic/claude-sonnet-4-5" || list.Models[1].Default || list.Models[1].ContextWindow != 128000 {
+		t.Fatalf("model 1 = %+v", list.Models[1])
+	}
+	if list.Models[2].ID != "localmodels-byok-0123456789abcdef01234567/vllm/qwen3" || list.Models[2].Default || list.Models[2].ContextWindow != 65536 {
+		t.Fatalf("model 2 = %+v", list.Models[2])
+	}
 }

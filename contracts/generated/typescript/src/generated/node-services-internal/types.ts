@@ -2485,6 +2485,8 @@ export interface components {
       path?: components["schemas"]["ByokUrlPath"];
       endpoint?: components["schemas"]["ByokUrlPath"];
       model_id?: string;
+      /** @description All enabled model IDs configured on this endpoint, with model_id first. Omitted for single-model configurations or older Computers. */
+      model_ids?: string[];
       context_window?: number;
       key_saved: boolean;
     };
@@ -2527,6 +2529,8 @@ export interface components {
       protocol: components["schemas"]["ByokProtocol"];
       api_key?: string;
       model_id: string;
+      /** @description All enabled model IDs served by this endpoint, with model_id first. When omitted, only model_id is enabled. */
+      model_ids?: string[];
       context_window?: number;
       reuse_saved_key?: boolean;
     };

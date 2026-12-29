@@ -1,6 +1,7 @@
 package localmodels
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1482,4 +1483,118 @@ func TestSavedByokThinkingControlSurvivesReload(t *testing.T) {
 			t.Fatalf("effort mapping: %v", body)
 		}
 	}
+}
+
+func TestProbeByokUpstreamMultiModelReturnsTriggeringError(t *testing.T) {
+	t.Run("secondary failure wins over canceled primary", func(t *testing.T) {
+		slowStarted := make(chan struct{})
+		release := make(chan struct{})
+		var slowOnce sync.Once
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"data":[{"id":"model-slow","context_length":65536},{"id":"model-missing","context_length":65536}]}`)
+				return
+			}
+			var req struct {
+				Model string `json:"model"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			switch req.Model {
+			case "model-slow":
+				slowOnce.Do(func() { close(slowStarted) })
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			case "model-missing":
+				select {
+				case <-slowStarted:
+				case <-r.Context().Done():
+					return
+				case <-release:
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"message":"model-missing not found"}}`)
+			default:
+				http.Error(w, "unexpected model", http.StatusBadRequest)
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+
+		endpoint := ByokEndpoint{
+			Protocol: "openai-chat",
+			BaseURL:  srv.URL,
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			APIKey:   "sk-test",
+			ModelID:  "model-slow",
+			ModelIDs: []string{"model-slow", "model-missing"},
+		}
+		_, err := probeByokUpstream(t.Context(), srv.Client(), endpoint, true)
+		if err == nil {
+			t.Fatal("expected error from failing secondary model")
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("expected triggering ModelSourceError, got context.Canceled: %v", err)
+		}
+		var sourceErr *ModelSourceError
+		if !errors.As(err, &sourceErr) {
+			t.Fatalf("expected *ModelSourceError, got %T: %v", err, err)
+		}
+		if sourceErr.Code != "BYOK_NOT_FOUND" {
+			t.Fatalf("error code = %q, want BYOK_NOT_FOUND (%v)", sourceErr.Code, sourceErr)
+		}
+		if !strings.Contains(sourceErr.Message, "model-missing not found") {
+			t.Fatalf("error message = %q, want detail from secondary model", sourceErr.Message)
+		}
+	})
+
+	t.Run("parent cancellation is honored", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := make(chan struct{})
+		var started sync.WaitGroup
+		started.Add(2)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"data":[{"id":"model-a"},{"id":"model-b"}]}`)
+				return
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			started.Done()
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+
+		go func() {
+			started.Wait()
+			cancel()
+		}()
+
+		endpoint := ByokEndpoint{
+			Protocol: "openai-chat",
+			BaseURL:  srv.URL,
+			Path:     "/v1",
+			Endpoint: "/chat/completions",
+			APIKey:   "sk-test",
+			ModelID:  "model-a",
+			ModelIDs: []string{"model-a", "model-b"},
+		}
+		_, err := probeByokUpstream(ctx, srv.Client(), endpoint, true)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled when parent context is canceled, got %v", err)
+		}
+	})
 }

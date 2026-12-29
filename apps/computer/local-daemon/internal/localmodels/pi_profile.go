@@ -794,17 +794,23 @@ func (caps PiCapabilities) profileEntry(id, name string, existing *piModelEntry)
 	}
 }
 
-func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string, existing *piModelEntry) piProviderEntry {
+func buildByokProviderEntry(creds ByokCredentials, piBaseURL, piAPI string, existingEntry piProviderEntry) piProviderEntry {
 	key := creds.APIKey
 	if key == "" {
 		key = defaultDirectAPIKey
 	}
-	caps := creds.piCapabilities(piBaseURL, piAPI)
+	effective := creds.EffectiveModels()
+	models := make([]piModelEntry, 0, len(effective))
+	for _, m := range effective {
+		caps := creds.modelCapabilities(m, piBaseURL, piAPI)
+		existing := findExistingPiModel(existingEntry, m.ModelID)
+		models = append(models, caps.profileEntry(m.ModelID, m.ModelID, existing))
+	}
 	return piProviderEntry{
 		BaseURL: piBaseURL,
 		API:     piAPI,
 		APIKey:  escapePiConfigLiteral(key),
-		Models:  []piModelEntry{caps.profileEntry(creds.ModelID, creds.ModelID, existing)},
+		Models:  models,
 	}
 }
 
@@ -865,8 +871,7 @@ func writeByokPiProfile(stateDir string, creds ByokCredentials, piBaseURL, piAPI
 			}
 		}
 	}
-	existingModel := findExistingPiModel(doc.typedProviders[providerID], creds.ModelID)
-	byokEntry := buildByokProviderEntry(creds, piBaseURL, piAPI, existingModel)
+	byokEntry := buildByokProviderEntry(creds, piBaseURL, piAPI, doc.typedProviders[providerID])
 	mergedByokRaw, err := mergeProviderEntryIntoRaw(doc.rawProviders[providerID], byokEntry)
 	if err != nil {
 		return "", "", &ModelSourceError{Code: CodeToolFailed, Message: "Could not encode the managed Pi models configuration."}
@@ -983,7 +988,7 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 		providers[byokPiProviderID] = existingByok
 	} else if creds, credErr := LoadByokCredentials(stateDir); credErr == nil && creds != nil {
 		if directBase, directAPI, direct := DirectPiByokTarget(*creds); direct {
-			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI, nil)
+			byokEntry := buildByokProviderEntry(*creds, directBase, directAPI, existingProviders[byokPiProviderID])
 			mergedByok, encErr := mergeProviderEntryIntoRaw(doc.rawProviders[byokPiProviderID], byokEntry)
 			if encErr != nil {
 				return "", "", encErr
@@ -1115,7 +1120,11 @@ func syncLocalPiProfileInternal(stateDir string, specs []DirectPiModelSpec, pref
 				settingsDoc.DefaultThinkingLevel = existingLevel
 			}
 		} else if existingSettings.DefaultProvider == byokPiProviderID && strings.TrimSpace(settingsDoc.DefaultThinkingLevel) == "" {
-			settingsDoc.DefaultThinkingLevel = byokDefaultThinkingLevel(providers[byokPiProviderID].Models[0])
+			modelEntry := findExistingPiModel(providers[byokPiProviderID], existingSettings.DefaultModel)
+			if modelEntry == nil {
+				modelEntry = &providers[byokPiProviderID].Models[0]
+			}
+			settingsDoc.DefaultThinkingLevel = byokDefaultThinkingLevel(*modelEntry)
 		}
 	case selected != nil:
 		defaultPiModel = selected.PiModel
@@ -1241,19 +1250,25 @@ func managedPiMatchesByok(stateDir string, creds ByokCredentials, piBaseURL, piA
 	if !ok {
 		return false
 	}
-	expected := buildByokProviderEntry(creds, piBaseURL, piAPI, findExistingPiModel(entry, creds.ModelID))
+	expected := buildByokProviderEntry(creds, piBaseURL, piAPI, entry)
 	if entry.BaseURL != expected.BaseURL || entry.API != expected.API || entry.APIKey != expected.APIKey {
 		return false
 	}
-	if len(entry.Models) != 1 || len(expected.Models) != 1 {
+	if len(entry.Models) != len(expected.Models) || len(expected.Models) == 0 {
 		return false
 	}
-	return entry.Models[0].ID == expected.Models[0].ID &&
-		entry.Models[0].Reasoning == expected.Models[0].Reasoning &&
-		entry.Models[0].ContextWindow == expected.Models[0].ContextWindow &&
-		entry.Models[0].MaxTokens == expected.Models[0].MaxTokens &&
-		samePiModelCompat(entry.Models[0].Compat, expected.Models[0].Compat) &&
-		thinkingLevelMapsEqual(entry.Models[0].ThinkingLevelMap, expected.Models[0].ThinkingLevelMap)
+	for i := range expected.Models {
+		got, want := entry.Models[i], expected.Models[i]
+		if got.ID != want.ID ||
+			got.Reasoning != want.Reasoning ||
+			got.ContextWindow != want.ContextWindow ||
+			got.MaxTokens != want.MaxTokens ||
+			!samePiModelCompat(got.Compat, want.Compat) ||
+			!thinkingLevelMapsEqual(got.ThinkingLevelMap, want.ThinkingLevelMap) {
+			return false
+		}
+	}
+	return true
 }
 
 // specsFromSnapshot extracts DirectPiModelSpecs from parsed status specs or

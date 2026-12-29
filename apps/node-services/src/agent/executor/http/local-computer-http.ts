@@ -1319,6 +1319,7 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
           ...BYOK_ADDRESS_KEYS,
           "api_key",
           "model_id",
+          "model_ids",
           "context_window",
           "reuse_saved_key",
         ].includes(key),
@@ -1340,10 +1341,56 @@ const parseByokInput = (value: unknown): ByokConfigInput => {
       "BYOK configuration is invalid",
     );
   }
+  const primaryModelId = value.model_id.trim();
+  let modelIds: [string, ...string[]] | undefined;
+  if (value.model_ids !== undefined) {
+    if (
+      !Array.isArray(value.model_ids) ||
+      value.model_ids.length < 1 ||
+      value.model_ids.length > 64
+    ) {
+      throw new LocalComputerHttpError(
+        400,
+        "BYOK_INVALID_CONFIG",
+        "BYOK configuration is invalid",
+      );
+    }
+    const seen = new Set<string>();
+    const parsed: string[] = [];
+    for (const entry of value.model_ids) {
+      if (typeof entry !== "string") {
+        throw new LocalComputerHttpError(
+          400,
+          "BYOK_INVALID_CONFIG",
+          "BYOK configuration is invalid",
+        );
+      }
+      const trimmed = entry.trim();
+      if (!BYOK_MODEL_ID_PATTERN.test(trimmed) || seen.has(trimmed)) {
+        throw new LocalComputerHttpError(
+          400,
+          "BYOK_INVALID_CONFIG",
+          "BYOK configuration is invalid",
+        );
+      }
+      seen.add(trimmed);
+      parsed.push(trimmed);
+    }
+    const [firstModelId, ...restModelIds] = parsed;
+    if (!firstModelId || !seen.has(primaryModelId)) {
+      throw new LocalComputerHttpError(
+        400,
+        "BYOK_INVALID_CONFIG",
+        "BYOK configuration is invalid",
+      );
+    }
+    modelIds = [firstModelId, ...restModelIds];
+  }
   return {
     ...address,
     ...(value.api_key !== undefined ? { api_key: value.api_key } : {}),
-    model_id: value.model_id.trim(),
+    model_id: primaryModelId,
+    ...(modelIds ? { model_ids: modelIds } : {}),
     ...(value.context_window !== undefined
       ? { context_window: Number(value.context_window) }
       : {}),

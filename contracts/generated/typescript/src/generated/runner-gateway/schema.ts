@@ -354,6 +354,7 @@ export const runnerGatewayEnvelopeSchema = {
         "local_models_inactive",
         "self_hosted_models",
         "byok_concurrency",
+        "byok_multi_model",
         "model_invoke_delta",
         "antigravity_model_source",
         "activity_progress",
@@ -1992,6 +1993,18 @@ export const runnerGatewayEnvelopeSchema = {
           minLength: 1,
           maxLength: 256,
         },
+        model_ids: {
+          description:
+            "All enabled model IDs served by this endpoint, with model_id first; sent only to Computer 0.84.0 and later.",
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 256,
+          },
+        },
         context_window: {
           type: "integer",
           minimum: 1,
@@ -2011,7 +2024,7 @@ export const runnerGatewayEnvelopeSchema = {
     },
     ByokSummary: {
       description:
-        "path and endpoint are sent only to an Agent Service that declares byok_endpoint, and are omitted when empty: a configured summary without them appends nothing there. concurrency is sent only to an Agent Service that declares byok_concurrency.",
+        "path and endpoint are sent only to an Agent Service that declares byok_endpoint, and are omitted when empty: a configured summary without them appends nothing there. concurrency is sent only to an Agent Service that declares byok_concurrency. model_ids is sent only to an Agent Service that declares byok_multi_model.",
       type: "object",
       additionalProperties: false,
       required: ["configured", "key_saved"],
@@ -2035,6 +2048,18 @@ export const runnerGatewayEnvelopeSchema = {
         model_id: {
           type: "string",
           maxLength: 256,
+        },
+        model_ids: {
+          description:
+            "All enabled model IDs on this endpoint, with model_id first; sent only to an Agent Service that declares byok_multi_model.",
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 256,
+          },
         },
         context_window: {
           type: "integer",
@@ -2181,6 +2206,18 @@ export const runnerGatewayEnvelopeSchema = {
           type: "string",
           minLength: 1,
           maxLength: 256,
+        },
+        model_ids: {
+          description:
+            "All enabled model IDs served by this endpoint, with model_id first; sent only to Computer 0.84.0 and later.",
+          type: "array",
+          minItems: 1,
+          maxItems: 64,
+          items: {
+            type: "string",
+            minLength: 1,
+            maxLength: 256,
+          },
         },
         context_window: {
           type: "integer",

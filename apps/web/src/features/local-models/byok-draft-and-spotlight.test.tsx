@@ -52,9 +52,11 @@ function LocationProbe() {
 }
 
 async function renderModelsInDataRouter({
+  daemonVersion,
   source,
   view,
 }: {
+  daemonVersion?: string;
   source?:
     | Record<string, unknown>
     | (() => Record<string, unknown> | undefined);
@@ -66,6 +68,7 @@ async function renderModelsInDataRouter({
     {
       ...template,
       computer_id: view.computer.computer_id,
+      ...(daemonVersion !== undefined ? { daemon_version: daemonVersion } : {}),
       display_name: view.computer.display_name,
       status: view.computer.status,
     },
@@ -464,5 +467,300 @@ describe("Models BYOK draft retention & FeaturedModelSpotlight controls", () => 
     expect(
       screen.queryByRole("region", { name: "Featured model: Inkling 2 Mini" }),
     ).toBeNull();
+  });
+
+  it("enables multiple BYOK models from /models and manual entry, promotes default, and saves model_ids", async () => {
+    const modelsPath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models";
+    const switches: unknown[] = [];
+    const savedSource: Record<string, unknown> = {
+      byok: {
+        base_url: "https://router.example.com",
+        configured: true,
+        endpoint: "/chat/completions",
+        key_saved: true,
+        model_id: "openai/gpt-5",
+        path: "/v1",
+        protocol: "openai-chat",
+      },
+      direct_pi: true,
+      mode: "byok",
+      runtime: "pi",
+      runtime_model: "localmodels-byok/openai/gpt-5",
+    };
+
+    const { runtime } = await renderModelsInDataRouter({
+      source: () => savedSource,
+      view: labView(),
+    });
+    runtime.server
+      .on("POST", modelsPath, () =>
+        Response.json({
+          models: [
+            { context_window: 200000, id: "openai/gpt-5" },
+            { context_window: 128000, id: "anthropic/claude-sonnet-4-5" },
+            { context_window: 65536, id: "qwen/qwen3-coder" },
+          ],
+          url: "https://router.example.com/v1/models",
+        }),
+      )
+      .on("POST", modelSourcePath, ({ body, params }) => {
+        switches.push(body);
+        const byok = (
+          body as { byok?: { model_id?: string; model_ids?: string[] } }
+        ).byok;
+        const nextByok = {
+          ...(savedSource.byok as Record<string, unknown>),
+          model_id: byok?.model_id,
+          ...(byok?.model_ids ? { model_ids: byok.model_ids } : {}),
+        };
+        if (!byok?.model_ids) delete nextByok.model_ids;
+        savedSource.byok = nextByok;
+        savedSource.runtime_model = `localmodels-byok/${byok?.model_id}`;
+        return Response.json({
+          computer_id: params.computerId,
+          online: true,
+          status: savedSource,
+          updated_agent_count: 0,
+          viewer_is_owner: true,
+        });
+      });
+
+    // Starts clean as a single saved model with no extra chip clutter.
+    expect(await screen.findByRole("combobox", { name: "Model" })).toHaveValue(
+      "openai/gpt-5",
+    );
+    expect(screen.queryByRole("list", { name: "Enabled models" })).toBeNull();
+
+    // Open /v1/models list and toggle on a second model.
+    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(
+      await screen.findByRole("option", {
+        name: /anthropic\/claude-sonnet-4-5/,
+      }),
+    );
+    const enabledList = await screen.findByRole("list", {
+      name: "Enabled models",
+    });
+    expect(within(enabledList).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByText("2 models enabled")).toBeVisible();
+
+    // Add a custom model ID manually via the inline Add model button.
+    const modelInput = screen.getByRole("combobox", { name: "Model" });
+    fireEvent.change(modelInput, { target: { value: "custom/reasoning-v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add model" }));
+    expect(within(enabledList).getAllByRole("listitem")).toHaveLength(3);
+
+    // Promote the second model to Default and remove the first.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Set anthropic/claude-sonnet-4-5 as default",
+      }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove openai/gpt-5" }),
+    );
+    expect(within(enabledList).getAllByRole("listitem")).toHaveLength(2);
+
+    // Save sends primary model_id + ordered model_ids.
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(switches).toHaveLength(1));
+    expect(switches[0]).toEqual({
+      byok: {
+        base_url: "https://router.example.com",
+        endpoint: "/chat/completions",
+        model_id: "anthropic/claude-sonnet-4-5",
+        model_ids: ["anthropic/claude-sonnet-4-5", "custom/reasoning-v2"],
+        path: "/v1",
+        protocol: "openai-chat",
+        reuse_saved_key: true,
+      },
+      mode: "byok",
+      runtime: "pi",
+    });
+    expect(
+      await screen.findByText(
+        /BYOK · anthropic\/claude-sonnet-4-5 \(\+1 more\)/,
+      ),
+    ).toBeVisible();
+  });
+
+  it("allows switching a saved multi-model self-hosted server to a Kit server without deadlocking Save", async () => {
+    const modelsPath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models";
+    const switches: unknown[] = [];
+    const savedSource: Record<string, unknown> = {
+      byok: { configured: false, key_saved: false },
+      direct_pi: true,
+      mode: "byok",
+      runtime: "pi",
+      runtime_model: "localmodels-byok-vllm/vllm/qwen3",
+      self_hosted: {
+        active: true,
+        audio: false,
+        endpoint: {
+          base_url: "https://vllm.example.com",
+          configured: true,
+          endpoint: "/chat/completions",
+          key_saved: false,
+          model_id: "vllm/qwen3",
+          model_ids: ["vllm/qwen3", "vllm/llama4"],
+          path: "/v1",
+          protocol: "openai-chat",
+        },
+        kit: false,
+      },
+    };
+
+    const { runtime } = await renderModelsInDataRouter({
+      daemonVersion: "0.84.0",
+      source: () => savedSource,
+      view: labView(),
+    });
+    runtime.server
+      .on("POST", modelsPath, () =>
+        Response.json({
+          audio: false,
+          kit: true,
+          models: [{ context_window: 32768, id: "qwen3-4b:Q4_K_M" }],
+          url: "https://kit.example.com/v1/models",
+        }),
+      )
+      .on("POST", modelSourcePath, ({ body, params }) => {
+        switches.push(body);
+        return Response.json({
+          computer_id: params.computerId,
+          online: true,
+          status: {
+            byok: { configured: false, key_saved: false },
+            direct_pi: true,
+            mode: "local",
+            runtime: "pi",
+            runtime_model: "localmodels-lib-qwen3/qwen3-4b:Q4_K_M",
+            self_hosted: {
+              active: true,
+              audio: false,
+              endpoint: {
+                base_url: "https://kit.example.com",
+                configured: true,
+                endpoint: "/chat/completions",
+                key_saved: false,
+                model_id: "qwen3-4b:Q4_K_M",
+                path: "/v1",
+                protocol: "openai-chat",
+              },
+              kit: true,
+            },
+          },
+          updated_agent_count: 1,
+          viewer_is_owner: true,
+        });
+      });
+
+    // Starts on Self-hosted with two saved multi-model chips.
+    const enabledList = await screen.findByRole("list", {
+      name: "Enabled models",
+    });
+    expect(within(enabledList).getAllByRole("listitem")).toHaveLength(2);
+
+    // Point the self-hosted URL at a Kit server and probe its /v1/models list.
+    fireEvent.change(screen.getByLabelText("Server URL"), {
+      target: { value: "https://kit.example.com" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "List models" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: /qwen3-4b:Q4_K_M/ }),
+    );
+
+    // Hidden multi-model state is cleared and Save is enabled.
+    expect(screen.queryByRole("list", { name: "Enabled models" })).toBeNull();
+    const saveButton = screen.getByRole("button", { name: "Save" });
+    expect(saveButton).toBeEnabled();
+    fireEvent.click(saveButton);
+
+    await waitFor(() => expect(switches).toHaveLength(1));
+    expect(switches[0]).toEqual({
+      kit_audio: false,
+      mode: "local",
+      runtime: "pi",
+      self_hosted: {
+        base_url: "https://kit.example.com",
+        endpoint: "/chat/completions",
+        model_id: "qwen3-4b:Q4_K_M",
+        path: "/v1",
+        protocol: "openai-chat",
+      },
+    });
+  });
+
+  it("disables multi-model BYOK selection below daemon 0.84.0 and enables it at 0.84.0 and dev", async () => {
+    const modelsPath =
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/model-source/models";
+    const baseSource = {
+      byok: {
+        base_url: "https://router.example.com",
+        configured: true,
+        endpoint: "/chat/completions",
+        key_saved: true,
+        model_id: "openai/gpt-5",
+        path: "/v1",
+        protocol: "openai-chat",
+      },
+      direct_pi: true,
+      mode: "byok",
+      runtime: "pi",
+      runtime_model: "localmodels-byok/openai/gpt-5",
+    };
+
+    const runCase = async (
+      daemonVersion: string | undefined,
+      expectMultiModel: boolean,
+    ) => {
+      cleanup();
+      const { runtime } = await renderModelsInDataRouter({
+        daemonVersion,
+        source: baseSource,
+        view: labView(),
+      });
+      runtime.server.on("POST", modelsPath, () =>
+        Response.json({
+          models: [
+            { id: "openai/gpt-5" },
+            { id: "anthropic/claude-sonnet-4-5" },
+          ],
+          url: "https://router.example.com/v1/models",
+        }),
+      );
+
+      expect(
+        await screen.findByRole("combobox", { name: "Model" }),
+      ).toHaveValue("openai/gpt-5");
+      fireEvent.click(screen.getByRole("button", { name: "List models" }));
+      fireEvent.click(
+        await screen.findByRole("option", {
+          name: /anthropic\/claude-sonnet-4-5/,
+        }),
+      );
+
+      if (expectMultiModel) {
+        const list = await screen.findByRole("list", {
+          name: "Enabled models",
+        });
+        expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+      } else {
+        expect(
+          screen.queryByRole("list", { name: "Enabled models" }),
+        ).toBeNull();
+        expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue(
+          "anthropic/claude-sonnet-4-5",
+        );
+      }
+    };
+
+    await runCase("0.83.0", false);
+    await runCase("0.84.0", true);
+    await runCase("0.85.0", true);
+    await runCase("dev", true);
+    await runCase(undefined, true);
   });
 });

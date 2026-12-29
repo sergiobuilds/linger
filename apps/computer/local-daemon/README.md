@@ -681,6 +681,11 @@ retargeting any Agents. For Kit, `last_kit` in `model-source.json` remembers the
 when switching away. The key remains in the private connection file.
 Computer 0.83.0 sends the redacted summary only to an Agent Service that
 advertises `self_hosted_models`. Older clients keep the existing controls.
+Computer 0.84.0 accepts optional `model_ids` on BYOK and ordinary self-hosted
+OpenAI-compatible inputs, persists per-model context windows and capabilities
+in `models` (while keeping single-model files unchanged), materializes all
+enabled models into `pi-home/.pi/agent/models.json` and Pi's model catalog,
+and reports `ByokSummary.model_ids` only when welcomed with `byok_multi_model`.
 
 To connect from the command line, run the following with the Computer
 stopped, then start it with the same state directory. Supply the origin

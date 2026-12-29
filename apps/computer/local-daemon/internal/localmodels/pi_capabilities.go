@@ -211,20 +211,69 @@ func (m *ModelSource) ResolvePiModel(piModel string) PiModelBinding {
 	}
 	if selector != "" {
 		b.Directory = ManagedPiDir(m.stateDir)
-		if selector != byokPiProviderID && !strings.HasSuffix(selector, "/"+byokPiProviderID) && selector != creds.selector() {
+		if selector == byokPiProviderID || strings.HasSuffix(selector, "/"+byokPiProviderID) {
+			b.PiCapabilities = creds.PiCapabilities()
 			return b
 		}
+		provider, modelID, ok := strings.Cut(selector, "/")
+		if !ok || provider != creds.providerID() {
+			return b
+		}
+		caps, found := creds.PiCapabilitiesForModel(modelID)
+		if !found {
+			return b
+		}
+		b.PiCapabilities = caps
+		return b
 	}
 	b.PiCapabilities = creds.PiCapabilities()
 	return b
 }
 
-// PiCapabilities resolves saved BYOK metadata using the endpoint protocol alone.
+// PiCapabilities resolves saved BYOK metadata for the primary model using the
+// endpoint protocol alone.
 func (c *ByokCredentials) PiCapabilities() PiCapabilities {
 	if c == nil {
 		return PiCapabilities{}
 	}
 	return c.piCapabilities(c.BaseURL+c.Path, piAPIForProtocol(c.Protocol))
+}
+
+// AllPiCapabilities returns one PiCapabilities entry for every enabled model
+// on this endpoint.
+func (c *ByokCredentials) AllPiCapabilities() []PiCapabilities {
+	if c == nil {
+		return nil
+	}
+	models := c.EffectiveModels()
+	out := make([]PiCapabilities, 0, len(models))
+	piBaseURL, piAPI := c.BaseURL+c.Path, piAPIForProtocol(c.Protocol)
+	for _, m := range models {
+		out = append(out, c.modelCapabilities(m, piBaseURL, piAPI))
+	}
+	return out
+}
+
+// PiCapabilitiesForModel returns the saved capabilities for one enabled model
+// ID on this endpoint.
+func (c *ByokCredentials) PiCapabilitiesForModel(modelID string) (PiCapabilities, bool) {
+	if c == nil {
+		return PiCapabilities{}, false
+	}
+	m, ok := c.ModelConfig(modelID)
+	if !ok {
+		return PiCapabilities{}, false
+	}
+	return c.modelCapabilities(m, c.BaseURL+c.Path, piAPIForProtocol(c.Protocol)), true
+}
+
+func (c *ByokCredentials) modelCapabilities(m ByokModelConfig, piBaseURL, piAPI string) PiCapabilities {
+	mc := c.modelCredentials(m)
+	caps := mc.piCapabilities(piBaseURL, piAPI)
+	// Always bind PiModel to the endpoint's providerID so secondary self-hosted
+	// models share the endpoint provider hash rather than deriving a new one.
+	caps.PiModel = c.ModelSelector(m.ModelID)
+	return caps
 }
 
 func (c *ByokCredentials) piCapabilities(piBaseURL, piAPI string) PiCapabilities {

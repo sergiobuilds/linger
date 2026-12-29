@@ -689,6 +689,9 @@ func (m *ModelSource) Apply(ctx context.Context, apply ModelSourceApply) (wire.M
 			return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "Invalid self-hosted model selection."}
 		}
 		if apply.Mode == "local" {
+			if len(input.ModelIDs) > 1 {
+				return wire.ModelSourceStatus{}, &ModelSourceError{Code: "MODEL_SOURCE_INVALID", Message: "A remote Kit accepts one local model ID."}
+			}
 			endpoint, err := m.hostedEndpoint(*input, true)
 			if err != nil {
 				return wire.ModelSourceStatus{}, err

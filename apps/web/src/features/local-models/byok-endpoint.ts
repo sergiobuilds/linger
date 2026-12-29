@@ -7,6 +7,7 @@ import {
 } from "@linger/service-kit/byok-endpoint";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 
+import { compareComputerVersion } from "@/features/local-computer/computer-version";
 import type { Translate } from "@/i18n/language";
 
 import { localModelsMessages as m } from "./local-models.messages";
@@ -151,7 +152,34 @@ export interface ByokDraftState {
   apiKey: string;
   editing: boolean;
   modelId: string;
+  modelIds?: readonly string[];
   urlValue: string;
+}
+
+/** Ordered, deduplicated enabled model IDs saved for an endpoint. */
+export function savedByokModelIds(saved: ModelSourceStatus["byok"]): string[] {
+  const out: string[] = [];
+  const add = (raw?: string) => {
+    const trimmed = raw?.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  };
+  add(saved.model_id);
+  for (const id of saved.model_ids ?? []) add(id);
+  return out;
+}
+
+/** Effective enabled model IDs represented by the current form draft. */
+export function effectiveByokModelIds(
+  draft: Pick<ByokDraftState, "modelId" | "modelIds">,
+): string[] {
+  const out: string[] = [];
+  const add = (raw?: string) => {
+    const trimmed = raw?.trim();
+    if (trimmed && !out.includes(trimmed)) out.push(trimmed);
+  };
+  for (const id of draft.modelIds ?? []) add(id);
+  add(draft.modelId);
+  return out;
 }
 
 export function savedEndpoint(
@@ -170,15 +198,16 @@ export function initialByokDraft(
 ): ByokDraftState {
   const saved = savedEndpoint(status, hosted);
   const initialUrl = hosted ? (saved.base_url ?? "") : formatByokFullUrl(saved);
-  const initialModelId = saved.model_id ?? "";
+  const savedModels = savedByokModelIds(saved);
   const hasSavedConfig = Boolean(
-    saved.configured && initialUrl && initialModelId,
+    saved.configured && initialUrl && savedModels.length > 0,
   );
   return {
     ...(hosted ? { audio: status.self_hosted?.audio ?? false } : {}),
     apiKey: "",
     editing: !hasSavedConfig,
-    modelId: initialModelId,
+    modelId: savedModels.length > 1 ? "" : (savedModels[0] ?? ""),
+    modelIds: savedModels.length > 1 ? savedModels : [],
     urlValue: initialUrl,
   };
 }
@@ -190,12 +219,35 @@ export function isByokDraftDirty(
 ): boolean {
   if (!draft.editing) return false;
   const baseline = initialByokDraft(status, hosted);
+  const currentModels = effectiveByokModelIds(draft);
+  const baselineModels = effectiveByokModelIds(baseline);
+  const modelsChanged =
+    currentModels.length !== baselineModels.length ||
+    currentModels.some((id, index) => id !== baselineModels[index]);
   return (
     draft.urlValue !== baseline.urlValue ||
-    draft.modelId !== baseline.modelId ||
+    modelsChanged ||
     draft.apiKey !== baseline.apiKey ||
     draft.audio !== baseline.audio
   );
+}
+
+const FIRST_BYOK_MULTI_MODEL_COMPUTER_VERSION = "0.84.0";
+
+/**
+ * Reports whether a Computer daemon version supports multi-model BYOK
+ * (`model_ids.length > 1`). Missing versions and `"dev"` builds are treated as
+ * supported; versions below `0.84.0` stay single-model to match the Runner
+ * Gateway capability gate.
+ */
+export function supportsByokMultiModelVersion(daemonVersion?: string): boolean {
+  const trimmed = daemonVersion?.trim();
+  if (!trimmed || trimmed === "dev") return true;
+  const order = compareComputerVersion(
+    trimmed,
+    FIRST_BYOK_MULTI_MODEL_COMPUTER_VERSION,
+  );
+  return order !== undefined && order >= 0;
 }
 
 /** A context window as the BYOK form shows it. */

@@ -252,6 +252,9 @@ request. The Live route must not retry it again, with or without tools.
   Send self-hosted discovery and apply requests only to Computer 0.83.0
   or later. Advertise `self_hosted_models` to these Computers so they can
   include a separate redacted connection summary in model-source status.
+  Multi-model BYOK/self-hosted `model_ids` (>1 entry) go only to Computer
+  0.84.0 or later (`FIRST_BYOK_MULTI_MODEL_COMPUTER_VERSION`); `runner.welcome`
+  advertises `byok_multi_model` so Daemons emit `ByokSummary.model_ids`.
 - One-click managed Runtime setup (`execute` `runtime_setup` in
   `runner-gateway/runner-local-capabilities.ts`, `runtimeSetup`) and
   `execute` `model_source` with `runtime: "antigravity"` go only to

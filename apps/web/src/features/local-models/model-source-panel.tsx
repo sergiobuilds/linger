@@ -45,12 +45,20 @@ const modes: readonly ModelsPageTab[] = ["local", "self_hosted", "byok"];
 /** What the page says the Computer's Agents run on now. */
 function activeSourceLabel(status: ModelSourceStatus, t: Translate) {
   const runtime = modelSourceRuntimeLabels[status.runtime];
-  if (status.self_hosted?.active)
-    return t(m.sourceHosted, {
-      model: status.self_hosted.endpoint.model_id ?? runtime,
-    });
-  if (status.mode === "byok")
-    return t(m.sourceByok, { model: status.byok.model_id ?? runtime });
+  if (status.self_hosted?.active) {
+    const primary = status.self_hosted.endpoint.model_id ?? runtime;
+    const extra = (status.self_hosted.endpoint.model_ids?.length ?? 0) - 1;
+    return extra > 0
+      ? t(m.sourceHostedMulti, { count: extra, model: primary })
+      : t(m.sourceHosted, { model: primary });
+  }
+  if (status.mode === "byok") {
+    const primary = status.byok.model_id ?? runtime;
+    const extra = (status.byok.model_ids?.length ?? 0) - 1;
+    return extra > 0
+      ? t(m.sourceByokMulti, { count: extra, model: primary })
+      : t(m.sourceByok, { model: primary });
+  }
   if (status.mode === "subscription")
     return t(m.sourceSubscription, { runtime });
   return t(m.modeLocal);

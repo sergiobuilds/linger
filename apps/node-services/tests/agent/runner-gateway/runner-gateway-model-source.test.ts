@@ -348,4 +348,93 @@ describe("Runner Gateway model source", () => {
       });
     }
   });
+
+  it("advertises byok_multi_model in runner.welcome and gates multi-model model_ids at 0.84.0", async () => {
+    const legacy = await connect("0.83.0");
+    const legacyWelcome = legacy.sent.find(
+      (frame) => frame.type === "runner.welcome",
+    );
+    expect(
+      legacyWelcome && "service_features" in legacyWelcome
+        ? legacyWelcome.service_features
+        : [],
+    ).toContain("byok_multi_model");
+
+    await expect(
+      legacy.gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "byok",
+        runtime: "pi",
+        byok: {
+          base_url: "https://router.example.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          model_id: "openai/gpt-5",
+          model_ids: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+        },
+      }),
+    ).rejects.toBeInstanceOf(LocalComputerCapabilityError);
+    expect(legacy.sent.some(isModelSourceCommand)).toBe(false);
+
+    for (const version of ["0.84.0", "dev"]) {
+      const current = await connect(version);
+      const pending = current.gateway.modelSource({
+        ...target,
+        action: "apply",
+        mode: "byok",
+        runtime: "pi",
+        byok: {
+          base_url: "https://router.example.com",
+          path: "/v1",
+          endpoint: "/chat/completions",
+          protocol: "openai-chat",
+          model_id: "openai/gpt-5",
+          model_ids: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+        },
+      });
+      await vi.waitFor(() =>
+        expect(current.sent.some(isModelSourceCommand)).toBe(true),
+      );
+      const request = current.sent.find(isModelSourceCommand);
+      if (!request) throw new Error("Missing model source command");
+      expect(request.byok?.model_ids).toEqual([
+        "openai/gpt-5",
+        "anthropic/claude-sonnet-4-5",
+      ]);
+      await current.connection.receive({
+        type: "executed",
+        kind: "model_source",
+        outcome: "succeeded",
+        protocol_version: request.protocol_version,
+        command_id: request.command_id,
+        runner_id: request.runner_id,
+        tenant_id: request.tenant_id,
+        owner_actor_id: request.owner_actor_id,
+        connection_epoch: request.connection_epoch,
+        expires_at: request.expires_at,
+        action: "apply",
+        status: {
+          mode: "byok",
+          runtime: "pi",
+          runtime_model: "localmodels-byok/openai/gpt-5",
+          byok: {
+            configured: true,
+            key_saved: true,
+            model_id: "openai/gpt-5",
+            model_ids: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+          },
+        },
+      });
+      await expect(pending).resolves.toMatchObject({
+        status: {
+          byok: {
+            model_id: "openai/gpt-5",
+            model_ids: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+          },
+        },
+      });
+    }
+  });
 });

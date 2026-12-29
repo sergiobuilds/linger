@@ -194,6 +194,7 @@ export const localModelsMessages = defineMessages("localModels", {
   hostedSave: "Save & Switch",
   modeHosted: "Self-hosted",
   sourceHosted: "Self-hosted \u00b7 {model}",
+  sourceHostedMulti: "Self-hosted \u00b7 {model} (+{count} more)",
   hostedSaved: "Model saved. Choose Pi in chat to use it.",
   hostedUrl: "Server URL",
   hostedHint:
@@ -208,6 +209,7 @@ export const localModelsMessages = defineMessages("localModels", {
   modeLocal: "Local model",
   modeSubscription: "Subscription",
   sourceByok: "BYOK · {model}",
+  sourceByokMulti: "BYOK · {model} (+{count} more)",
   sourceSubscription: "Subscription · {runtime}",
   byokExplanation:
     "Use your own OpenAI- or Anthropic-compatible endpoint with Pi.",
@@ -253,6 +255,16 @@ export const localModelsMessages = defineMessages("localModels", {
     "You have unsaved changes. Leave this page and discard them?",
   byokDiscardChanges: "Discard",
   model: "Model",
+  byokAddModel: "Add model",
+  byokAddModelPlaceholder: "Add another model…",
+  byokEnabledModels: "Enabled models",
+  byokModelsCount: {
+    one: "{count} model enabled",
+    other: "{count} models enabled",
+  },
+  byokDefaultModel: "Default",
+  byokSetDefaultModel: "Set {model} as default",
+  byokRemoveModel: "Remove {model}",
   listModels: "List models",
   byokContextTokens: "{tokens}-token context",
   byokContextKilo: "{thousands}K context",

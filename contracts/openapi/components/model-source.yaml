@@ -75,6 +75,17 @@ components:
           type: string
           minLength: 1
           maxLength: 256
+        model_ids:
+          description: >-
+            All enabled model IDs served by this endpoint, with model_id first.
+            When omitted, only model_id is enabled.
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
         context_window:
           type: integer
           minimum: 1
@@ -182,6 +193,17 @@ components:
         model_id:
           type: string
           maxLength: 256
+        model_ids:
+          description: >-
+            All enabled model IDs configured on this endpoint, with model_id
+            first. Omitted for single-model configurations or older Computers.
+          type: array
+          minItems: 1
+          maxItems: 64
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
         context_window:
           type: integer
           minimum: 1

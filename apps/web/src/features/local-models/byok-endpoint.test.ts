@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  effectiveByokModelIds,
   formatByokFullUrl,
+  initialByokDraft,
+  isByokDraftDirty,
   normalizeByokFullUrl,
   parseByokFullUrl,
   parseHostedUrl,
+  savedByokModelIds,
+  supportsByokMultiModelVersion,
 } from "./byok-endpoint";
 
 describe("self-hosted model URLs", () => {
@@ -209,5 +214,71 @@ describe("byok-endpoint full URL parsing", () => {
     expect(
       parseByokFullUrl("https://api.example.com/v1/chat completions"),
     ).toBeNull();
+  });
+
+  it("tracks multi-model BYOK drafts, ordering, and dirty state cleanly", () => {
+    const status = {
+      byok: {
+        base_url: "https://router.example.com",
+        configured: true,
+        endpoint: "/chat/completions",
+        key_saved: true,
+        model_id: "openai/gpt-5",
+        model_ids: ["openai/gpt-5", "anthropic/claude-sonnet-4-5"],
+        path: "/v1",
+        protocol: "openai-chat" as const,
+      },
+      direct_pi: true,
+      mode: "byok" as const,
+      runtime: "pi" as const,
+      runtime_model: "localmodels-byok/openai/gpt-5",
+    };
+
+    expect(savedByokModelIds(status.byok)).toEqual([
+      "openai/gpt-5",
+      "anthropic/claude-sonnet-4-5",
+    ]);
+    const baseline = initialByokDraft(status);
+    expect(baseline.modelId).toBe("");
+    expect(baseline.modelIds).toEqual([
+      "openai/gpt-5",
+      "anthropic/claude-sonnet-4-5",
+    ]);
+    expect(effectiveByokModelIds(baseline)).toEqual([
+      "openai/gpt-5",
+      "anthropic/claude-sonnet-4-5",
+    ]);
+    expect(isByokDraftDirty({ ...baseline, editing: true }, status)).toBe(
+      false,
+    );
+    expect(
+      isByokDraftDirty(
+        {
+          ...baseline,
+          editing: true,
+          modelIds: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"],
+        },
+        status,
+      ),
+    ).toBe(true);
+    expect(
+      effectiveByokModelIds({
+        modelId: " deepseek/r1 ",
+        modelIds: ["openai/gpt-5"],
+      }),
+    ).toEqual(["openai/gpt-5", "deepseek/r1"]);
+  });
+
+  it("gates BYOK multi-model UI on daemon version >= 0.84.0", () => {
+    expect(supportsByokMultiModelVersion("0.78.0")).toBe(false);
+    expect(supportsByokMultiModelVersion("0.83.0")).toBe(false);
+    expect(supportsByokMultiModelVersion("0.84.0-rc.1")).toBe(false);
+    expect(supportsByokMultiModelVersion("0.84.0")).toBe(true);
+    expect(supportsByokMultiModelVersion("0.84.1")).toBe(true);
+    expect(supportsByokMultiModelVersion("0.85.0")).toBe(true);
+    expect(supportsByokMultiModelVersion("1.0.0")).toBe(true);
+    expect(supportsByokMultiModelVersion("dev")).toBe(true);
+    expect(supportsByokMultiModelVersion("")).toBe(true);
+    expect(supportsByokMultiModelVersion(undefined)).toBe(true);
   });
 });

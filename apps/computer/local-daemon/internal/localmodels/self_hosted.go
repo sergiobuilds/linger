@@ -38,7 +38,7 @@ func gatewayCredentials(state string, source *OverlayState, model string) (*Byok
 	hosted := isHostedPiModel(model) || (active && source.HostedEndpoint && !IsByokRuntimeModel(model))
 	creds, err := loadEndpointCredentials(state, hosted)
 	primary := active && source.HostedEndpoint == hosted
-	if err == nil && hosted && (creds == nil || (isHostedPiModel(model) && model != creds.selector())) {
+	if err == nil && hosted && (creds == nil || (isHostedPiModel(model) && !creds.MatchesSelector(model))) {
 		return nil, primary, invalidHostedEndpoint()
 	}
 	return creds, primary, err

@@ -81,7 +81,43 @@ type ComputerRuntimeSwitch struct {
 	TenantID, OwnerActorID, ComputerID  string
 	OnlyRuntimeType                     string
 	RuntimeType, Model, ReasoningEffort string
-	TerminateWork                       bool
+	// PreserveModels lists qualified Runtime model selectors that remain
+	// enabled on the target endpoint (for multi-model BYOK/self-hosted
+	// endpoints). Idle or terminated Agents already bound to one of these
+	// models keep their binding intact instead of being overwritten with Model.
+	PreserveModels []string
+	// SkipActiveWorkModels lists qualified Runtime model selectors whose
+	// underlying endpoint did not change and remain enabled after the update.
+	// Agents already bound to one of these models skip active-run checks and
+	// termination and keep their existing binding intact.
+	SkipActiveWorkModels []string
+	TerminateWork        bool
+}
+
+type computerRuntimeAgentPlan struct {
+	terminateWork   bool
+	checkActiveWork bool
+	keepBinding     bool
+}
+
+func (c ComputerRuntimeSwitch) preservesModel(runtimeType, runtimeModel string) bool {
+	return len(c.PreserveModels) > 0 && runtimeType == c.RuntimeType && slices.Contains(c.PreserveModels, runtimeModel)
+}
+
+func (c ComputerRuntimeSwitch) skipsActiveWorkCheck(runtimeType, runtimeModel string) bool {
+	return len(c.SkipActiveWorkModels) > 0 && runtimeType == c.RuntimeType && slices.Contains(c.SkipActiveWorkModels, runtimeModel)
+}
+
+func planComputerRuntimeSwitchForAgent(input ComputerRuntimeSwitch, runtimeType, runtimeModel, reasoningEffort string) computerRuntimeAgentPlan {
+	skipWork := input.skipsActiveWorkCheck(runtimeType, runtimeModel)
+	keepBinding := skipWork ||
+		input.preservesModel(runtimeType, runtimeModel) ||
+		(runtimeType == input.RuntimeType && runtimeModel == input.Model && reasoningEffort == input.ReasoningEffort)
+	return computerRuntimeAgentPlan{
+		terminateWork:   !skipWork && input.TerminateWork,
+		checkActiveWork: !skipWork,
+		keepBinding:     keepBinding,
+	}
 }
 
 // ComputerRuntimeSwitchResult counts the Agents moved, lists the Runs that
@@ -96,7 +132,8 @@ type ComputerRuntimeSwitchResult struct {
 // BusyComputerAgents lists the owner's Agents on a Computer that hold running
 // work, so a switch can be refused before the Computer changes. When
 // onlyRuntimeType is non-empty, only Agents on that Runtime are checked.
-func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID, computerID, onlyRuntimeType string) ([]BusyComputerAgent, error) {
+// Agents already bound to any selector in preserveModels are skipped.
+func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID, computerID, onlyRuntimeType string, preserveModels ...string) ([]BusyComputerAgent, error) {
 	placements, err := s.queries.ListAgentRunnerPlacementsOnComputer(ctx, computerID)
 	if err != nil {
 		return nil, err
@@ -107,6 +144,9 @@ func (s *Service) BusyComputerAgents(ctx context.Context, tenantID, ownerActorID
 			continue
 		}
 		if !matchesModelSourceSwitchScope(onlyRuntimeType, placement.LocalRuntimeType, placement.RuntimeModel) {
+			continue
+		}
+		if len(preserveModels) > 0 && placement.LocalRuntimeType == "pi" && slices.Contains(preserveModels, placement.RuntimeModel) {
 			continue
 		}
 		pending, err := s.queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{TenantID: tenantID, AgentActorID: placement.ActorID})
@@ -266,29 +306,30 @@ func (s *Service) SwitchComputerRuntime(ctx context.Context, input ComputerRunti
 		if !matchesModelSourceSwitchScope(input.OnlyRuntimeType, row.LocalRuntimeType.String, row.RuntimeModel) {
 			continue
 		}
-		if input.TerminateWork {
+		plan := planComputerRuntimeSwitchForAgent(input, row.LocalRuntimeType.String, row.RuntimeModel, row.RuntimeReasoningEffort.String)
+		if plan.terminateWork {
 			ended, err := agentruntimestate.TerminateLocalWorkForModelSourceSwitch(ctx, queries, input.TenantID, placement.ActorID)
 			if err != nil {
 				return ComputerRuntimeSwitchResult{}, err
 			}
 			result.TerminatedRuns = append(result.TerminatedRuns, ended...)
 		}
-		pending, err := queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{TenantID: input.TenantID, AgentActorID: placement.ActorID})
-		if err != nil {
-			return ComputerRuntimeSwitchResult{}, err
-		}
-		if pending {
-			agent, err := busyComputerAgent(ctx, queries, input.TenantID, placement.ActorID, row.AgentManagementID.String)
+		if plan.checkActiveWork {
+			pending, err := queries.HasPendingAgentLocalWork(ctx, store.HasPendingAgentLocalWorkParams{TenantID: input.TenantID, AgentActorID: placement.ActorID})
 			if err != nil {
 				return ComputerRuntimeSwitchResult{}, err
 			}
-			result.BusyAgents = append(result.BusyAgents, agent)
-			continue
+			if pending {
+				agent, err := busyComputerAgent(ctx, queries, input.TenantID, placement.ActorID, row.AgentManagementID.String)
+				if err != nil {
+					return ComputerRuntimeSwitchResult{}, err
+				}
+				result.BusyAgents = append(result.BusyAgents, agent)
+				continue
+			}
 		}
-		if row.LocalRuntimeType.String == input.RuntimeType && row.RuntimeModel == input.Model &&
-			row.RuntimeReasoningEffort.String == input.ReasoningEffort {
-			// Re-applying the same BYOK runtime, model, and effort (for example
-			// after fixing an API key or endpoint URL) clears stale Another Me
+		if plan.keepBinding {
+			// Keep the existing Agent binding intact and clear stale Another Me
 			// background failures without bumping ConfigurationRevision.
 			if row.AgentType == "anotherme" {
 				if err := clearAnotherMeBackgroundFailuresTx(ctx, queries, input.TenantID, placement.ActorID); err != nil {

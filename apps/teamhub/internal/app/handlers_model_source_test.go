@@ -264,3 +264,176 @@ func TestModelSourceRejectsCloudSelectorForPrivateServer(t *testing.T) {
 		t.Fatal("accepted a different model")
 	}
 }
+
+func TestModelSourceMultiModelByokValidationAndPreservation(t *testing.T) {
+	base := httpapi.ByokInput{
+		BaseUrl:  "https://router.example.com",
+		Path:     "/v1",
+		Endpoint: "/chat/completions",
+		Protocol: httpapi.ByokProtocolOpenaiChat,
+		ModelId:  "openai/gpt-5",
+	}
+	validIDs := []string{"openai/gpt-5", "anthropic/claude-sonnet-4-5"}
+	base.ModelIds = &validIDs
+	if !validByokInput(base) {
+		t.Fatal("rejected valid multi-model ByokInput")
+	}
+	for _, bad := range [][]string{
+		{},
+		{"anthropic/claude-sonnet-4-5"},
+		{"openai/gpt-5", "openai/gpt-5"},
+		{"openai/gpt-5", "   "},
+	} {
+		candidate := base
+		ids := bad
+		candidate.ModelIds = &ids
+		if validByokInput(candidate) {
+			t.Fatalf("accepted invalid model_ids %v", bad)
+		}
+	}
+	kitReq := httpapi.ModelSourceSwitchRequest{
+		Mode:       httpapi.ModelSourceModeLocal,
+		SelfHosted: &base,
+	}
+	if validModelSourceSwitch(kitReq) {
+		t.Fatal("accepted multi-model model_ids for remote Kit")
+	}
+	hostedReq := httpapi.ModelSourceSwitchRequest{
+		Mode:       httpapi.ModelSourceModeByok,
+		SelfHosted: &base,
+	}
+	if !validModelSourceSwitch(hostedReq) {
+		t.Fatal("rejected multi-model model_ids for ordinary self-hosted server")
+	}
+
+	byokReq := httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &base}
+	byokStatus := nodeservicesinternal.ModelSourceStatus{
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: "localmodels-byok/openai/gpt-5",
+		Byok: nodeservicesinternal.ByokSummary{
+			Configured: true,
+			KeySaved:   true,
+			BaseUrl:    new("https://router.example.com"),
+			Path:       new("/v1"),
+			Endpoint:   new("/chat/completions"),
+			Protocol:   new(nodeservicesinternal.ByokProtocolOpenaiChat),
+			ModelId:    new("openai/gpt-5"),
+			ModelIds:   &validIDs,
+		},
+	}
+	base.ReuseSavedKey = new(true)
+	preserved := preservedEndpointSelectors(byokReq, byokStatus)
+	if len(preserved) != 2 || preserved[0] != "localmodels-byok/openai/gpt-5" || preserved[1] != "localmodels-byok/anthropic/claude-sonnet-4-5" {
+		t.Fatalf("preservedEndpointSelectors = %v", preserved)
+	}
+	beforeApply := unchangedEndpointPreservedSelectors(byokReq, byokStatus)
+	if len(beforeApply) != 2 || beforeApply[1] != "localmodels-byok/anthropic/claude-sonnet-4-5" {
+		t.Fatalf("unchangedEndpointPreservedSelectors = %v", beforeApply)
+	}
+	skipAfter := postApplySkipActiveWorkSelectors(byokReq, byokStatus, byokStatus)
+	if len(skipAfter) != 2 || skipAfter[0] != "localmodels-byok/openai/gpt-5" || skipAfter[1] != "localmodels-byok/anthropic/claude-sonnet-4-5" {
+		t.Fatalf("postApplySkipActiveWorkSelectors = %v", skipAfter)
+	}
+
+	// Endpoint mutations (rotating API key, dropping saved key, changing URL,
+	// path, endpoint, protocol, or mode) must NOT skip active-run checks or
+	// termination, while still allowing post-termination binding preservation.
+	for name, mutatedReq := range map[string]httpapi.ModelSourceSwitchRequest{
+		"rotated api key": func() httpapi.ModelSourceSwitchRequest {
+			cp := base
+			cp.ApiKey = new("sk-rotated")
+			return httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &cp}
+		}(),
+		"cleared saved key": func() httpapi.ModelSourceSwitchRequest {
+			cp := base
+			cp.ReuseSavedKey = nil
+			return httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &cp}
+		}(),
+		"changed base url": func() httpapi.ModelSourceSwitchRequest {
+			cp := base
+			cp.BaseUrl = "https://other-router.example.com"
+			return httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &cp}
+		}(),
+		"changed path": func() httpapi.ModelSourceSwitchRequest {
+			cp := base
+			cp.Path = "/v2"
+			return httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &cp}
+		}(),
+		"changed endpoint": func() httpapi.ModelSourceSwitchRequest {
+			cp := base
+			cp.Endpoint = "/responses"
+			return httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &cp}
+		}(),
+		"changed protocol": func() httpapi.ModelSourceSwitchRequest {
+			cp := base
+			cp.Protocol = httpapi.ByokProtocolOpenaiResponses
+			return httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &cp}
+		}(),
+	} {
+		if got := unchangedEndpointPreservedSelectors(mutatedReq, byokStatus); len(got) != 0 {
+			t.Fatalf("%s: expected empty pre-apply skip list, got %v", name, got)
+		}
+		if got := postApplySkipActiveWorkSelectors(mutatedReq, byokStatus, byokStatus); len(got) != 0 {
+			t.Fatalf("%s: expected empty post-apply skip list, got %v", name, got)
+		}
+		if got := preservedEndpointSelectors(mutatedReq, byokStatus); len(got) != 2 {
+			t.Fatalf("%s: expected preserved bindings after termination, got %v", name, got)
+		}
+	}
+	localStatus := byokStatus
+	localStatus.Mode = "local"
+	if got := postApplySkipActiveWorkSelectors(byokReq, localStatus, byokStatus); len(got) != 0 {
+		t.Fatalf("mode change local->byok: expected empty skip list, got %v", got)
+	}
+
+	// Shrinking an unchanged multi-model BYOK endpoint from 2 models to 1 must
+	// still skip active-run checks for the kept model so active Agents on it are
+	// not blocked with 409 AGENT_HAS_ACTIVE_RUNS.
+	shrinkToPrimary := base
+	shrinkToPrimary.ModelIds = nil
+	shrinkReq := httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &shrinkToPrimary}
+	shrinkAfter := byokStatus
+	shrinkAfter.Byok.ModelIds = nil
+	if got := unchangedEndpointPreservedSelectors(shrinkReq, byokStatus); len(got) != 1 || got[0] != "localmodels-byok/openai/gpt-5" {
+		t.Fatalf("shrink 2->1 pre-apply = %v, want [localmodels-byok/openai/gpt-5]", got)
+	}
+	if got := postApplySkipActiveWorkSelectors(shrinkReq, byokStatus, shrinkAfter); len(got) != 1 || got[0] != "localmodels-byok/openai/gpt-5" {
+		t.Fatalf("shrink 2->1 post-apply = %v, want [localmodels-byok/openai/gpt-5]", got)
+	}
+
+	// Shrinking regular BYOK to the secondary model preserves the kept model,
+	// whereas shrinking self-hosted to a different primary model changes the
+	// provider hash and must not skip active-run checks.
+	shrinkToSecondary := base
+	shrinkToSecondary.ModelId = "anthropic/claude-sonnet-4-5"
+	shrinkToSecondary.ModelIds = nil
+	if got := unchangedEndpointPreservedSelectors(httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &shrinkToSecondary}, byokStatus); len(got) != 1 || got[0] != "localmodels-byok/anthropic/claude-sonnet-4-5" {
+		t.Fatalf("regular BYOK shrink to secondary = %v", got)
+	}
+	hostedStatus := nodeservicesinternal.ModelSourceStatus{
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: "localmodels-byok-studio/openai/gpt-5",
+		SelfHosted: &nodeservicesinternal.SelfHostedStatus{
+			Active:   true,
+			Kit:      false,
+			Endpoint: byokStatus.Byok,
+		},
+	}
+	if got := unchangedEndpointPreservedSelectors(httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, SelfHosted: &shrinkToPrimary}, hostedStatus); len(got) != 1 || got[0] != "localmodels-byok-studio/openai/gpt-5" {
+		t.Fatalf("self-hosted shrink keeping primary = %v", got)
+	}
+	if got := unchangedEndpointPreservedSelectors(httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, SelfHosted: &shrinkToSecondary}, hostedStatus); len(got) != 0 {
+		t.Fatalf("self-hosted shrink changing primary must not skip active work, got %v", got)
+	}
+
+	// Expanding [A, B] -> [A, B, C] only skips active work for models that were
+	// already enabled before the switch.
+	expanded := base
+	expandedIDs := []string{"openai/gpt-5", "anthropic/claude-sonnet-4-5", "qwen/qwen3-coder"}
+	expanded.ModelIds = &expandedIDs
+	if got := unchangedEndpointPreservedSelectors(httpapi.ModelSourceSwitchRequest{Mode: httpapi.ModelSourceModeByok, Byok: &expanded}, byokStatus); len(got) != 2 {
+		t.Fatalf("expanded unchanged selectors = %v, want 2 previously enabled models", got)
+	}
+}

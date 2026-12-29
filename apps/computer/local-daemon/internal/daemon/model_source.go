@@ -238,6 +238,15 @@ func (d *Daemon) handleModelSourceCommand(ctx context.Context, stream transport.
 			// An Agent Service that predates BYOK concurrency rejects the unknown key.
 			status.Byok.Concurrency = nil
 		}
+		if !d.byokMultiModel.Load() {
+			// An Agent Service that predates multi-model BYOK rejects the unknown key.
+			status.Byok.ModelIDs = nil
+			if status.SelfHosted != nil {
+				hostedCopy := *status.SelfHosted
+				hostedCopy.Endpoint.ModelIDs = nil
+				status.SelfHosted = &hostedCopy
+			}
+		}
 		if d.directPiModelSource.Load() {
 			directPi := true
 			status.DirectPi = &directPi

@@ -247,8 +247,11 @@ tool completions and the next call, until a narrative beat or Run stop.
   manual model ID entry even when endpoints list models, and disabling BYOK
   edits while offline). BYOK addresses requests as base URL + path + endpoint
   and sends the format the address's ending names (else the Runtime's own);
-  it edits the saved endpoint in place, lists models only on request, and
-  shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
+  it edits the saved endpoint in place, lists models only on request, supports
+  enabling multiple models concurrently on direct-Pi BYOK and OpenAI-compatible
+  self-hosted endpoints (with inline custom model entry, multi-select `/models`
+  toggling, default promotion, and per-model removal while keeping single-model
+  editing uncluttered), and shows a Test result beside the Test button, with the Computer's own message for endpoint refusals; switch
   failures also surface the Computer's diagnostic detail for
   `BYOK_GATEWAY_FAILED` (from the `gateway` detail entry) and BYOK endpoint
   refusals. A switch

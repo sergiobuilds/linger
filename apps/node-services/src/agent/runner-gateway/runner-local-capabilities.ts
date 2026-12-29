@@ -30,6 +30,7 @@ import {
   FIRST_BROWSER_PAIRING_COMPUTER_VERSION,
   FIRST_BYOK_CONCURRENCY_COMPUTER_VERSION,
   FIRST_BYOK_ENDPOINT_COMPUTER_VERSION,
+  FIRST_BYOK_MULTI_MODEL_COMPUTER_VERSION,
   FIRST_SELF_HOSTED_COMPUTER_VERSION,
   FIRST_DOWNLOAD_SOURCE_COMPUTER_VERSION,
   FIRST_MODEL_SOURCE_COMPUTER_VERSION,
@@ -316,6 +317,29 @@ export class RunnerLocalCapabilities {
         "Local Computer must be upgraded to configure BYOK concurrency",
       );
     }
+    const supportsByokMultiModel = isComputerVersionAtLeast(
+      connection.hello.daemon_version,
+      FIRST_BYOK_MULTI_MODEL_COMPUTER_VERSION,
+    );
+    if (
+      ((command.byok?.model_ids?.length ?? 0) > 1 ||
+        (command.selfHosted?.model_ids?.length ?? 0) > 1) &&
+      !supportsByokMultiModel
+    ) {
+      throw new LocalComputerCapabilityError(
+        "Local Computer must be upgraded to enable multiple BYOK models",
+      );
+    }
+    const wireByok =
+      command.byok && !supportsByokMultiModel && command.byok.model_ids
+        ? (({ model_ids: _ignored, ...rest }) => rest)(command.byok)
+        : command.byok;
+    const wireSelfHosted =
+      command.selfHosted &&
+      !supportsByokMultiModel &&
+      command.selfHosted.model_ids
+        ? (({ model_ids: _ignored, ...rest }) => rest)(command.selfHosted)
+        : command.selfHosted;
     if (
       command.runtime === "antigravity" &&
       !isComputerVersionAtLeast(
@@ -344,9 +368,9 @@ export class RunnerLocalCapabilities {
           ...(command.localModelId
             ? { local_model_id: command.localModelId }
             : {}),
-          ...(command.byok ? { byok: command.byok } : {}),
+          ...(wireByok ? { byok: wireByok } : {}),
           ...(command.forgetSelfHosted ? { forget_self_hosted: true } : {}),
-          ...(command.selfHosted ? { self_hosted: command.selfHosted } : {}),
+          ...(wireSelfHosted ? { self_hosted: wireSelfHosted } : {}),
           ...(command.kitAudio !== undefined
             ? { kit_audio: command.kitAudio }
             : {}),

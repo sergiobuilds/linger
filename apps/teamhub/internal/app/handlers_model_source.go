@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -156,8 +157,10 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 		return
 	}
 	directPi := false
+	var currentStatus nodeservicesinternal.ModelSourceStatus
 	if request.Mode == httpapi.ModelSourceModeByok || request.Mode == httpapi.ModelSourceModeLocal {
-		currentStatus, err := management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
+		var err error
+		currentStatus, err = management.LocalComputerModelSource(c.Request.Context(), modelSourceTarget(computer))
 		if err != nil {
 			a.writeModelSourceFailure(c, computer.ComputerID, "status", err)
 			return
@@ -171,8 +174,9 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 	onlyRuntime := modelSourceSwitchOnlyRuntime(request.Mode, directPi)
 	terminate := request.ForceTerminate != nil && *request.ForceTerminate
 	tenantID := computer.Owner.TenantID
+	unchangedSelectors := unchangedEndpointPreservedSelectors(request, currentStatus)
 	if !terminate && request.ForgetSelfHosted == nil {
-		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID, onlyRuntime)
+		busy, err := a.agents.BusyComputerAgents(c.Request.Context(), tenantID, viewerID, computer.ComputerID, onlyRuntime, unchangedSelectors...)
 		if err != nil {
 			a.internalError(c, "read busy Agents on a Local Computer", err)
 			return
@@ -217,11 +221,15 @@ func (a *App) switchLocalComputerModelSource(c *gin.Context) {
 		effort = *status.ReasoningEffort
 	}
 	effectiveDirectPi := directPi || (status.DirectPi != nil && *status.DirectPi)
+	preservedModels := preservedEndpointSelectors(request, status)
+	skipActiveWorkModels := postApplySkipActiveWorkSelectors(request, currentStatus, status)
 	result, err := a.agents.SwitchComputerRuntime(applyCtx, agentregistry.ComputerRuntimeSwitch{
 		TenantID: tenantID, OwnerActorID: viewerID, ComputerID: computer.ComputerID,
 		OnlyRuntimeType: modelSourceSwitchOnlyRuntime(request.Mode, effectiveDirectPi),
 		RuntimeType:     string(status.Runtime), Model: status.RuntimeModel, ReasoningEffort: effort,
-		TerminateWork: terminate,
+		PreserveModels:       preservedModels,
+		SkipActiveWorkModels: skipActiveWorkModels,
+		TerminateWork:        terminate,
 	})
 	if err != nil {
 		a.internalError(c, "switch Agents to a Local Computer's model source", err)
@@ -529,6 +537,176 @@ func modelSourceCommandRuntime(request httpapi.ModelSourceSwitchRequest, directP
 	return request.Runtime
 }
 
+func byokSummaryModelIDs(summary nodeservicesinternal.ByokSummary) []string {
+	var out []string
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	if summary.ModelId != nil {
+		add(*summary.ModelId)
+	}
+	if summary.ModelIds != nil {
+		for _, id := range *summary.ModelIds {
+			add(id)
+		}
+	}
+	return out
+}
+
+func byokInputModelIDs(input httpapi.ByokInput) []string {
+	var out []string
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	if input.ModelIds != nil && len(*input.ModelIds) > 0 {
+		for _, id := range *input.ModelIds {
+			add(id)
+		}
+	} else {
+		add(input.ModelId)
+	}
+	return out
+}
+
+func unchangedEndpointPreservedSelectors(request httpapi.ModelSourceSwitchRequest, current nodeservicesinternal.ModelSourceStatus) []string {
+	if request.Mode != httpapi.ModelSourceModeByok || current.Mode != "byok" || current.Runtime != "pi" {
+		return nil
+	}
+	var input *httpapi.ByokInput
+	var saved nodeservicesinternal.ByokSummary
+	if request.SelfHosted != nil {
+		if current.SelfHosted == nil || !current.SelfHosted.Active || current.SelfHosted.Kit {
+			return nil
+		}
+		input = request.SelfHosted
+		saved = current.SelfHosted.Endpoint
+	} else if request.Byok != nil {
+		if current.SelfHosted != nil && current.SelfHosted.Active {
+			return nil
+		}
+		input = request.Byok
+		saved = current.Byok
+	} else {
+		return nil
+	}
+	if input.ApiKey != nil && *input.ApiKey != "" {
+		return nil
+	}
+	if saved.KeySaved && (input.ReuseSavedKey == nil || !*input.ReuseSavedKey) {
+		return nil
+	}
+	if !saved.Configured || saved.BaseUrl == nil || *saved.BaseUrl != input.BaseUrl ||
+		saved.Protocol == nil || string(*saved.Protocol) != string(input.Protocol) {
+		return nil
+	}
+	savedPath := ""
+	if saved.Path != nil {
+		savedPath = *saved.Path
+	}
+	savedEndpoint := ""
+	if saved.Endpoint != nil {
+		savedEndpoint = *saved.Endpoint
+	}
+	if savedPath != input.Path || savedEndpoint != input.Endpoint {
+		return nil
+	}
+	if input.ContextWindow != nil && (saved.ContextWindow == nil || *saved.ContextWindow != *input.ContextWindow) {
+		return nil
+	}
+	provider, _, ok := strings.Cut(current.RuntimeModel, "/")
+	if !ok || provider == "" {
+		return nil
+	}
+	// Self-hosted provider hashes include the primary model_id, so changing
+	// the primary model on self-hosted changes its provider prefix.
+	if request.SelfHosted != nil && (saved.ModelId == nil || *saved.ModelId != strings.TrimSpace(input.ModelId)) {
+		return nil
+	}
+	currentIDs := byokSummaryModelIDs(saved)
+	requestedIDs := byokInputModelIDs(*input)
+	if len(currentIDs) == 0 || len(requestedIDs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(requestedIDs))
+	for _, id := range requestedIDs {
+		if slices.Contains(currentIDs, id) {
+			out = append(out, provider+"/"+id)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func enabledEndpointSelectors(request httpapi.ModelSourceSwitchRequest, status nodeservicesinternal.ModelSourceStatus) []string {
+	if request.Mode != httpapi.ModelSourceModeByok || status.Runtime != "pi" {
+		return nil
+	}
+	provider, _, ok := strings.Cut(status.RuntimeModel, "/")
+	if !ok || provider == "" {
+		return nil
+	}
+	var summary nodeservicesinternal.ByokSummary
+	if request.SelfHosted != nil && status.SelfHosted != nil {
+		summary = status.SelfHosted.Endpoint
+	} else {
+		summary = status.Byok
+	}
+	ids := byokSummaryModelIDs(summary)
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, provider+"/"+id)
+	}
+	return out
+}
+
+func postApplySkipActiveWorkSelectors(request httpapi.ModelSourceSwitchRequest, current, after nodeservicesinternal.ModelSourceStatus) []string {
+	unchanged := unchangedEndpointPreservedSelectors(request, current)
+	if len(unchanged) == 0 {
+		return nil
+	}
+	afterEnabled := enabledEndpointSelectors(request, after)
+	if len(afterEnabled) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(unchanged))
+	for _, selector := range unchanged {
+		if slices.Contains(afterEnabled, selector) {
+			out = append(out, selector)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func preservedEndpointSelectors(request httpapi.ModelSourceSwitchRequest, status nodeservicesinternal.ModelSourceStatus) []string {
+	if request.Mode != httpapi.ModelSourceModeByok || status.Runtime != "pi" {
+		return nil
+	}
+	var summary nodeservicesinternal.ByokSummary
+	if request.SelfHosted != nil && status.SelfHosted != nil {
+		summary = status.SelfHosted.Endpoint
+	} else {
+		summary = status.Byok
+	}
+	if len(byokSummaryModelIDs(summary)) <= 1 {
+		return nil
+	}
+	return enabledEndpointSelectors(request, status)
+}
+
 func matchesHostedSelection(request httpapi.ModelSourceSwitchRequest, status nodeservicesinternal.ModelSourceStatus) bool {
 	if request.SelfHosted == nil {
 		return true
@@ -552,7 +730,8 @@ func validModelSourceSwitch(request httpapi.ModelSourceSwitchRequest) bool {
 		return (kit || request.Mode == httpapi.ModelSourceModeByok) &&
 			request.Byok == nil && request.LocalModelId == nil && (kit || request.KitAudio == nil) &&
 			(request.Runtime == nil || *request.Runtime == httpapi.ModelSourceRuntimePi) &&
-			validByokInput(*hosted) && (!kit || localModelIDPattern.MatchString(hosted.ModelId))
+			validByokInput(*hosted) && (!kit || (localModelIDPattern.MatchString(hosted.ModelId) &&
+			(hosted.ModelIds == nil || (len(*hosted.ModelIds) == 1 && strings.TrimSpace((*hosted.ModelIds)[0]) == strings.TrimSpace(hosted.ModelId)))))
 	}
 	if request.KitAudio != nil {
 		return false
@@ -585,10 +764,33 @@ func validByokAddress(baseURL, path, endpoint string, protocol httpapi.ByokProto
 }
 
 func validByokInput(input httpapi.ByokInput) bool {
-	return validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) &&
-		strings.TrimSpace(input.ModelId) != "" && len(input.ModelId) <= 256 &&
-		(input.ApiKey == nil || len(*input.ApiKey) <= 4096) &&
-		(input.ContextWindow == nil || *input.ContextWindow >= 1)
+	primary := strings.TrimSpace(input.ModelId)
+	if !validByokAddress(input.BaseUrl, input.Path, input.Endpoint, input.Protocol) ||
+		primary == "" || len(input.ModelId) > 256 ||
+		(input.ApiKey != nil && len(*input.ApiKey) > 4096) ||
+		(input.ContextWindow != nil && *input.ContextWindow < 1) {
+		return false
+	}
+	if input.ModelIds != nil {
+		if len(*input.ModelIds) < 1 || len(*input.ModelIds) > 64 {
+			return false
+		}
+		seen := make(map[string]struct{}, len(*input.ModelIds))
+		for _, raw := range *input.ModelIds {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" || len(raw) > 256 {
+				return false
+			}
+			if _, dup := seen[trimmed]; dup {
+				return false
+			}
+			seen[trimmed] = struct{}{}
+		}
+		if _, hasPrimary := seen[primary]; !hasPrimary {
+			return false
+		}
+	}
+	return true
 }
 
 func publicModelSourceStatus(status nodeservicesinternal.ModelSourceStatus) (httpapi.ModelSourceStatus, error) {

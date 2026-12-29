@@ -569,3 +569,85 @@ func TestHandleModelSourceCommandGatesAntigravityRuntimeOnServiceFeature(t *test
 		t.Fatal("expected clearDiagnosticsStream to reset antigravityModelSource")
 	}
 }
+
+func TestHandleModelSourceCommandGatesByokMultiModelOnServiceFeature(t *testing.T) {
+	statusWithMulti := &wire.ModelSourceStatus{
+		Mode:         "byok",
+		Runtime:      "pi",
+		RuntimeModel: "localmodels-byok/openai/gpt-5",
+		Byok: wire.ByokSummary{
+			Configured: true,
+			KeySaved:   true,
+			ModelID:    "openai/gpt-5",
+			ModelIDs:   []string{"openai/gpt-5", "anthropic/claude-sonnet-4-5"},
+		},
+		SelfHosted: &wire.SelfHostedStatus{
+			Active: false,
+			Kit:    false,
+			Endpoint: wire.ByokSummary{
+				Configured: true,
+				KeySaved:   true,
+				ModelID:    "vllm/qwen3",
+				ModelIDs:   []string{"vllm/qwen3", "vllm/llama4"},
+			},
+		},
+	}
+	manager := &fakeModelSourceManager{status: statusWithMulti}
+	d := &Daemon{
+		computerID:      "comp-1",
+		protocolVersion: protocol.Version,
+		modelSource:     manager,
+		owners:          []ComputerOwner{{TenantID: "tenant-1", OwnerActorID: "owner-1"}},
+	}
+	d.directPiModelSource.Store(true)
+	d.selfHostedModels.Store(true)
+	expires := time.Now().Add(time.Minute).UTC().Truncate(time.Millisecond)
+	statusPayload, _ := json.Marshal(wire.CapabilityModelSource{
+		ProtocolVersion: protocol.Version,
+		CommandID:       "cmd-status-multi",
+		RunnerID:        "comp-1",
+		TenantID:        "tenant-1",
+		OwnerActorID:    "owner-1",
+		ConnectionEpoch: 1,
+		ExpiresAt:       expires.Format(time.RFC3339Nano),
+		Type:            wire.TypeExecute,
+		Kind:            wire.KindModelSource,
+		Action:          "status",
+	})
+
+	// Without byok_multi_model, model_ids must be stripped from both BYOK and self-hosted summaries.
+	stream := &browserEventStream{}
+	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-status-multi", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: statusPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var withoutFeature wire.CapabilityModelSourceSucceeded
+	if err := json.Unmarshal(stream.events[0].Payload, &withoutFeature); err != nil {
+		t.Fatal(err)
+	}
+	if len(withoutFeature.Status.Byok.ModelIDs) != 0 || len(withoutFeature.Status.SelfHosted.Endpoint.ModelIDs) != 0 {
+		t.Fatalf("expected model_ids stripped without feature, got %+v", withoutFeature.Status)
+	}
+
+	// With byok_multi_model, model_ids pass through on both summaries.
+	d.byokMultiModel.Store(true)
+	if err := d.handleModelSourceCommand(t.Context(), stream, protocol.Command{
+		Type: protocol.CommandCapabilityModelSource, CommandID: "cmd-status-multi", RunnerID: "comp-1", ConnectionEpoch: 1, Payload: statusPayload,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var withFeature wire.CapabilityModelSourceSucceeded
+	if err := json.Unmarshal(stream.events[1].Payload, &withFeature); err != nil {
+		t.Fatal(err)
+	}
+	if len(withFeature.Status.Byok.ModelIDs) != 2 || len(withFeature.Status.SelfHosted.Endpoint.ModelIDs) != 2 {
+		t.Fatalf("expected model_ids preserved with feature, got %+v", withFeature.Status)
+	}
+
+	d.diagnosticsStream = stream
+	d.clearDiagnosticsStream(stream)
+	if d.byokMultiModel.Load() {
+		t.Fatal("expected clearDiagnosticsStream to reset byokMultiModel")
+	}
+}

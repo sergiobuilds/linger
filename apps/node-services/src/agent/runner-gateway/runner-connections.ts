@@ -636,6 +636,7 @@ export class RunnerConnections {
               "local_models_engine_upgrade",
               "local_models_inactive",
               "byok_concurrency",
+              "byok_multi_model",
               "model_invoke_delta",
               "antigravity_model_source",
               "activity_progress",

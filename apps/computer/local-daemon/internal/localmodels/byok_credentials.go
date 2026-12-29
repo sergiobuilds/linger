@@ -24,7 +24,20 @@ const (
 	maxByokContextWindow     = uint64(2147483647)
 	minByokConcurrency       = uint64(1)
 	maxByokConcurrency       = uint64(32)
+	maxByokEnabledModels     = 64
 )
+
+// ByokModelConfig holds per-model metadata persisted for one enabled model on
+// a BYOK or self-hosted endpoint.
+type ByokModelConfig struct {
+	ModelID               string   `json:"model_id"`
+	ContextWindow         uint64   `json:"context_window"`
+	ExplicitContextWindow bool     `json:"explicit_context_window"`
+	ThinkingControl       string   `json:"thinking_control,omitempty"`
+	SupportedEfforts      []string `json:"supported_efforts,omitempty"`
+	LevelsOnly            bool     `json:"reasoning_levels_only,omitempty"`
+	NativeJSONSchema      string   `json:"native_json_schema,omitempty"`
+}
 
 // ByokCredentials holds validated BYOK endpoint settings persisted in
 // <state_dir>/byok.json with owner-only permissions.
@@ -48,7 +61,172 @@ type ByokCredentials struct {
 
 	NativeJSONSchema string `json:"native_json_schema,omitempty"`
 
+	// Models persists all enabled models when more than one model is active on
+	// this endpoint. Index 0 matches the top-level primary ModelID fields.
+	Models []ByokModelConfig `json:"models,omitempty"`
+
 	KeySaved bool `json:"key_saved"`
+}
+
+func cloneByokModelConfig(m ByokModelConfig) ByokModelConfig {
+	m.SupportedEfforts = slices.Clone(m.SupportedEfforts)
+	return m
+}
+
+func (c ByokCredentials) clone() ByokCredentials {
+	c.SupportedEfforts = slices.Clone(c.SupportedEfforts)
+	if len(c.Models) > 0 {
+		models := make([]ByokModelConfig, len(c.Models))
+		for i, m := range c.Models {
+			models[i] = cloneByokModelConfig(m)
+		}
+		c.Models = models
+	}
+	return c
+}
+
+func normalizeByokModelConfig(m ByokModelConfig) ByokModelConfig {
+	m.ModelID = strings.TrimSpace(m.ModelID)
+	if m.ContextWindow == 0 || m.ContextWindow > maxByokContextWindow {
+		m.ContextWindow = defaultByokContextWindow
+	}
+	m.SupportedEfforts = sanitizeByokEfforts(m.SupportedEfforts)
+	m.NativeJSONSchema = normalizePiNativeJSONSchema(m.NativeJSONSchema)
+	return m
+}
+
+func (c ByokCredentials) primaryModelConfig() ByokModelConfig {
+	return normalizeByokModelConfig(ByokModelConfig{
+		ModelID:               c.ModelID,
+		ContextWindow:         c.ContextWindow,
+		ExplicitContextWindow: c.ExplicitContextWindow,
+		ThinkingControl:       c.ThinkingControl,
+		SupportedEfforts:      c.SupportedEfforts,
+		LevelsOnly:            c.LevelsOnly,
+		NativeJSONSchema:      c.NativeJSONSchema,
+	})
+}
+
+// EffectiveModels returns the normalized list of enabled models on this
+// endpoint with the primary ModelID first. Single-model credentials without
+// Models populated synthesize a 1-element slice from the top-level fields.
+func (c ByokCredentials) EffectiveModels() []ByokModelConfig {
+	primaryID := strings.TrimSpace(c.ModelID)
+	if len(c.Models) == 0 {
+		if primaryID == "" {
+			return nil
+		}
+		return []ByokModelConfig{c.primaryModelConfig()}
+	}
+	seen := make(map[string]struct{}, len(c.Models)+1)
+	out := make([]ByokModelConfig, 0, len(c.Models))
+	primaryIdx := -1
+	for _, raw := range c.Models {
+		m := normalizeByokModelConfig(raw)
+		if m.ModelID == "" {
+			continue
+		}
+		if _, dup := seen[m.ModelID]; dup {
+			continue
+		}
+		seen[m.ModelID] = struct{}{}
+		if m.ModelID == primaryID {
+			primaryIdx = len(out)
+		}
+		out = append(out, m)
+		if len(out) >= maxByokEnabledModels {
+			break
+		}
+	}
+	if primaryID != "" {
+		if primaryIdx > 0 {
+			primary := out[primaryIdx]
+			copy(out[1:primaryIdx+1], out[:primaryIdx])
+			out[0] = primary
+		} else if primaryIdx < 0 {
+			if len(out) >= maxByokEnabledModels {
+				out = out[:maxByokEnabledModels-1]
+			}
+			out = append([]ByokModelConfig{c.primaryModelConfig()}, out...)
+		}
+	}
+	return out
+}
+
+// EnabledModelIDs returns the ordered unique enabled model IDs on this endpoint.
+func (c ByokCredentials) EnabledModelIDs() []string {
+	models := c.EffectiveModels()
+	if len(models) == 0 {
+		return nil
+	}
+	ids := make([]string, len(models))
+	for i, m := range models {
+		ids[i] = m.ModelID
+	}
+	return ids
+}
+
+// ModelConfig looks up the per-model configuration for modelID.
+func (c ByokCredentials) ModelConfig(modelID string) (ByokModelConfig, bool) {
+	trimmed := strings.TrimSpace(modelID)
+	for _, m := range c.EffectiveModels() {
+		if m.ModelID == trimmed {
+			return m, true
+		}
+	}
+	return ByokModelConfig{}, false
+}
+
+// HasModel reports whether modelID is enabled on this endpoint.
+func (c ByokCredentials) HasModel(modelID string) bool {
+	_, ok := c.ModelConfig(modelID)
+	return ok
+}
+
+// ModelSelector returns the qualified Pi selector for one enabled model ID.
+func (c ByokCredentials) ModelSelector(modelID string) string {
+	return c.providerID() + "/" + modelID
+}
+
+// MatchesSelector reports whether selector identifies any enabled model on
+// this endpoint.
+func (c ByokCredentials) MatchesSelector(selector string) bool {
+	provider, modelID, ok := strings.Cut(strings.TrimSpace(selector), "/")
+	return ok && provider == c.providerID() && c.HasModel(modelID)
+}
+
+func (c ByokCredentials) modelCredentials(m ByokModelConfig) ByokCredentials {
+	normalized := normalizeByokModelConfig(m)
+	out := c
+	out.ModelID = normalized.ModelID
+	out.ContextWindow = normalized.ContextWindow
+	out.ExplicitContextWindow = normalized.ExplicitContextWindow
+	out.ThinkingControl = normalized.ThinkingControl
+	out.SupportedEfforts = slices.Clone(normalized.SupportedEfforts)
+	out.LevelsOnly = normalized.LevelsOnly
+	out.NativeJSONSchema = normalized.NativeJSONSchema
+	return out
+}
+
+func (c *ByokCredentials) normalizeModels() {
+	models := c.EffectiveModels()
+	if len(models) == 0 {
+		c.Models = nil
+		return
+	}
+	primary := models[0]
+	c.ModelID = primary.ModelID
+	c.ContextWindow = primary.ContextWindow
+	c.ExplicitContextWindow = primary.ExplicitContextWindow
+	c.ThinkingControl = primary.ThinkingControl
+	c.SupportedEfforts = slices.Clone(primary.SupportedEfforts)
+	c.LevelsOnly = primary.LevelsOnly
+	c.NativeJSONSchema = primary.NativeJSONSchema
+	if len(models) > 1 {
+		c.Models = models
+	} else {
+		c.Models = nil
+	}
 }
 
 // EffectiveConcurrency prefers a manual limit, then a saved legacy limit.
@@ -83,12 +261,13 @@ func (s *OverlayState) EndpointCredentials(stateDir string) (*ByokCredentials, e
 	return loadEndpointCredentials(stateDir, s != nil && s.HostedEndpoint)
 }
 
-// EndpointCapabilities describes each saved endpoint, active or not.
+// EndpointCapabilities describes each enabled model of each saved endpoint,
+// active or not.
 func EndpointCapabilities(stateDir string) []PiCapabilities {
 	var endpoints []PiCapabilities
 	for _, hosted := range []bool{false, true} {
 		if creds, _ := loadEndpointCredentials(stateDir, hosted); creds != nil {
-			endpoints = append(endpoints, creds.PiCapabilities())
+			endpoints = append(endpoints, creds.AllPiCapabilities()...)
 		}
 	}
 	return endpoints
@@ -101,7 +280,7 @@ func (c ByokCredentials) providerID() string {
 	return byokPiProviderID
 }
 
-func (c ByokCredentials) selector() string { return c.providerID() + "/" + c.ModelID }
+func (c ByokCredentials) selector() string { return c.ModelSelector(c.ModelID) }
 
 func credentialsPath(stateDir string, hosted bool) string {
 	if hosted {
@@ -129,8 +308,8 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		// BYOK secrets from metadata alone.
 		if runtime.GOOS != "windows" {
 			if cached, ok := byokCredentialsCache.get(path, info); ok {
-				cached.SupportedEfforts = slices.Clone(cached.SupportedEfforts)
-				return &cached, nil
+				cloned := cached.clone()
+				return &cloned, nil
 			}
 		}
 	} else {
@@ -143,7 +322,7 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		_ = privatefs.ProtectFile(path)
 	}
 	preReadInfo, preReadErr := os.Lstat(path)
-	raw, err := privatefs.ReadFile(path, 64*1024)
+	raw, err := privatefs.ReadFile(path, 128*1024)
 	if errors.Is(err, os.ErrNotExist) {
 		byokCredentialsCache.invalidate(path)
 		return nil, nil
@@ -152,25 +331,33 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		byokCredentialsCache.invalidate(path)
 		return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK credentials could not be read."}
 	}
-	var doc struct {
-		Schema                string `json:"schema"`
-		Protocol              string `json:"protocol"`
-		BaseURL               string `json:"base_url"`
-		UpstreamURL           string `json:"upstream_url"`
-		Path                  string `json:"path"`
-		Endpoint              string `json:"endpoint"`
-		APIKey                string `json:"api_key"`
+	type rawModelConfig struct {
 		ModelID               string `json:"model_id"`
 		ContextWindow         uint64 `json:"context_window"`
 		ExplicitContextWindow *bool  `json:"explicit_context_window"`
 		ThinkingControl       string `json:"thinking_control"`
 		SupportedEfforts      any    `json:"supported_efforts"`
 		LevelsOnly            bool   `json:"reasoning_levels_only"`
-		Concurrency           uint64 `json:"concurrency"`
-
-		LegacySlots json.RawMessage `json:"probed_slots"`
-
-		NativeJSONSchema string `json:"native_json_schema"`
+		NativeJSONSchema      string `json:"native_json_schema"`
+	}
+	var doc struct {
+		Schema                string           `json:"schema"`
+		Protocol              string           `json:"protocol"`
+		BaseURL               string           `json:"base_url"`
+		UpstreamURL           string           `json:"upstream_url"`
+		Path                  string           `json:"path"`
+		Endpoint              string           `json:"endpoint"`
+		APIKey                string           `json:"api_key"`
+		ModelID               string           `json:"model_id"`
+		ContextWindow         uint64           `json:"context_window"`
+		ExplicitContextWindow *bool            `json:"explicit_context_window"`
+		ThinkingControl       string           `json:"thinking_control"`
+		SupportedEfforts      any              `json:"supported_efforts"`
+		LevelsOnly            bool             `json:"reasoning_levels_only"`
+		Concurrency           uint64           `json:"concurrency"`
+		LegacySlots           json.RawMessage  `json:"probed_slots"`
+		NativeJSONSchema      string           `json:"native_json_schema"`
+		Models                []rawModelConfig `json:"models"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil || !validByokProtocol(doc.Protocol) {
 		byokCredentialsCache.invalidate(path)
@@ -225,6 +412,35 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		}
 	}
 
+	var parsedModels []ByokModelConfig
+	if len(doc.Models) > 0 {
+		parsedModels = make([]ByokModelConfig, 0, len(doc.Models))
+		for _, item := range doc.Models {
+			id := strings.TrimSpace(item.ModelID)
+			if !byokModelIDPattern.MatchString(id) {
+				byokCredentialsCache.invalidate(path)
+				return nil, &ModelSourceError{Code: "BYOK_INVALID_CONFIG", Message: "Saved BYOK model ID is invalid."}
+			}
+			itemWindow := item.ContextWindow
+			itemExplicit := itemWindow > 0
+			if item.ExplicitContextWindow != nil {
+				itemExplicit = *item.ExplicitContextWindow
+			}
+			if itemWindow == 0 || itemWindow > maxByokContextWindow {
+				itemWindow = defaultByokContextWindow
+			}
+			parsedModels = append(parsedModels, ByokModelConfig{
+				ModelID:               id,
+				ContextWindow:         itemWindow,
+				ExplicitContextWindow: itemExplicit,
+				ThinkingControl:       item.ThinkingControl,
+				SupportedEfforts:      sanitizeByokEfforts(item.SupportedEfforts),
+				LevelsOnly:            item.LevelsOnly,
+				NativeJSONSchema:      normalizePiNativeJSONSchema(item.NativeJSONSchema),
+			})
+		}
+	}
+
 	creds := &ByokCredentials{
 		selfHosted:            hosted,
 		Schema:                byokCredentialsSchema,
@@ -243,17 +459,17 @@ func loadEndpointCredentials(stateDir string, hosted bool) (*ByokCredentials, er
 		LegacySlots:           legacySlots,
 
 		NativeJSONSchema: normalizePiNativeJSONSchema(doc.NativeJSONSchema),
+		Models:           parsedModels,
 		KeySaved:         doc.APIKey != "",
 	}
+	creds.normalizeModels()
 	if converted {
 		_ = SaveByokCredentials(stateDir, *creds)
 		return creds, nil
 	}
 	if runtime.GOOS != "windows" && preReadErr == nil && preReadInfo.Mode().IsRegular() {
 		if postReadInfo, postErr := os.Lstat(path); postErr == nil && postReadInfo.Mode().IsRegular() && sameStatInfo(preReadInfo, postReadInfo) {
-			cached := *creds
-			cached.SupportedEfforts = slices.Clone(creds.SupportedEfforts)
-			byokCredentialsCache.setIfGen(path, postReadInfo, cached, cacheGen)
+			byokCredentialsCache.setIfGen(path, postReadInfo, creds.clone(), cacheGen)
 		}
 	}
 	return creds, nil
@@ -266,9 +482,7 @@ func SaveByokCredentials(stateDir string, creds ByokCredentials) error {
 		return &ModelSourceError{Code: CodeToolFailed, Message: "Model source state directory is not configured."}
 	}
 	creds.Schema = byokCredentialsSchema
-
-	creds.SupportedEfforts = sanitizeByokEfforts(creds.SupportedEfforts)
-
+	creds.normalizeModels()
 	creds.KeySaved = creds.APIKey != ""
 	path := credentialsPath(stateDir, creds.selfHosted)
 	err := writePrivateJSON(path, creds)
@@ -294,6 +508,9 @@ func ByokSummaryFrom(creds *ByokCredentials) wire.ByokSummary {
 		ModelID:       creds.ModelID,
 		ContextWindow: &window,
 		KeySaved:      creds.KeySaved,
+	}
+	if ids := creds.EnabledModelIDs(); len(ids) > 1 {
+		summary.ModelIDs = ids
 	}
 	if creds.Concurrency >= minByokConcurrency && creds.Concurrency <= maxByokConcurrency {
 		c := creds.Concurrency
