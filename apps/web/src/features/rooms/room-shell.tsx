@@ -90,6 +90,18 @@ const RoomAddMembersDialog = lazy(async () => ({
   default: (await import("./members/room-add-members-dialog"))
     .RoomAddMembersDialog,
 }));
+const SkydiveLauncherEntry = lazy(async () => ({
+  default: (await import("@/features/skydive/skydive-launcher-entry"))
+    .SkydiveLauncherEntry,
+}));
+
+function hasSkydiveLauncherBridge(): boolean {
+  if (typeof window === "undefined") return false;
+  const desktop = (
+    window as { lingerDesktop?: { platform?: string; skydive?: unknown } }
+  ).lingerDesktop;
+  return Boolean(desktop?.skydive) && desktop?.platform !== "linux";
+}
 
 const EMPTY_ROOMS: TeamHubRoomListItem[] = [];
 
@@ -382,6 +394,11 @@ function RoomShellContent({
             accountMenu={
               <>
                 <DesktopUpdateEntry />
+                {hasSkydiveLauncherBridge() ? (
+                  <Suspense fallback={null}>
+                    <SkydiveLauncherEntry />
+                  </Suspense>
+                ) : null}
                 <AccountMenu
                   hideUpdateDot={hasDesktopUpdateBridge()}
                   identity={identity}

@@ -1245,6 +1245,12 @@ Gateway and runs Agents. The daemon exits with the app.
   the pinned engine's input check, then clears it. It never negotiates
   delegation or handoff. Double Escape and the existing tray Stop All
   reach both owners. An ordinary session stop releases only its own lease.
+  Host preferences also support a Skydive-scoped `byokOverride` (reusing
+  same-origin saved keys without mutating `byok.json` or exposing raw keys
+  to the renderer) and `spokenRepliesEnabled` (decoupling TTS spoken
+  replies from STT dictation), while `discoverVoiceSidecars` reports
+  downloaded `installedSttModels` and `installedTtsModels` alongside
+  `modelsByokConfigured`.
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child
