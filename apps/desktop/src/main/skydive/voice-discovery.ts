@@ -240,96 +240,36 @@ export function discoverVoiceSidecars(options: {
     [stateDir],
   );
 
-  let stt: DiscoveredSttEndpoint | undefined;
-  let tts: DiscoveredTtsEndpoint | undefined;
-  let speechExplicitlyStopped = false;
-  let ttsExplicitlyStopped = false;
-
   const sidecars = asRecord(runtimeIndex?.sidecars);
-  if (sidecars) {
-    if (sidecars.speech === null) {
-      speechExplicitlyStopped = !isRuntimeRecordAtLeastAsNew(
-        speechRuntime,
-        runtimeIndex,
-      );
-    } else if (
-      isSidecarRecordStopped(speechRuntime) &&
-      isRuntimeRecordAtLeastAsNew(speechRuntime, runtimeIndex)
-    ) {
-      speechExplicitlyStopped = true;
+  function endpoint(
+    kind: "speech" | "tts",
+    runtime: Record<string, unknown> | undefined,
+  ) {
+    const entry = sidecars?.[kind];
+    // A newer stopped record overrides a stale index. A null index entry
+    // may only be superseded by a newer runtime record.
+    if (entry === null) {
+      if (!isRuntimeRecordAtLeastAsNew(runtime, runtimeIndex)) return undefined;
     } else {
-      const speechObj = asRecord(sidecars.speech);
-      if (speechObj) {
-        const speechParsed = parseSidecarEndpointObject(
-          stateDir,
-          "speech",
-          speechObj,
-          false,
-        );
-        speechExplicitlyStopped = speechParsed.stopped;
-        if (speechParsed.endpoint) {
-          stt = {
-            baseUrl: speechParsed.endpoint.baseUrl,
-            ...(speechParsed.endpoint.model
-              ? { model: speechParsed.endpoint.model }
-              : {}),
-            ...(speechParsed.endpoint.apiKey
-              ? { apiKey: speechParsed.endpoint.apiKey }
-              : {}),
-          };
-        }
+      if (
+        isSidecarRecordStopped(runtime) &&
+        isRuntimeRecordAtLeastAsNew(runtime, runtimeIndex)
+      )
+        return undefined;
+      const record = asRecord(entry);
+      if (record) {
+        const parsed = parseSidecarEndpointObject(stateDir, kind, record);
+        if (parsed.stopped || parsed.endpoint) return parsed.endpoint;
       }
     }
-
-    if (sidecars.tts === null) {
-      ttsExplicitlyStopped = !isRuntimeRecordAtLeastAsNew(
-        ttsRuntime,
-        runtimeIndex,
-      );
-    } else if (
-      isSidecarRecordStopped(ttsRuntime) &&
-      isRuntimeRecordAtLeastAsNew(ttsRuntime, runtimeIndex)
-    ) {
-      ttsExplicitlyStopped = true;
-    } else {
-      const ttsObj = asRecord(sidecars.tts);
-      if (ttsObj) {
-        const ttsParsed = parseSidecarEndpointObject(
-          stateDir,
-          "tts",
-          ttsObj,
-          false,
-        );
-        ttsExplicitlyStopped = ttsParsed.stopped;
-        tts = ttsParsed.endpoint;
-      }
-    }
+    const live =
+      runtime && parseSidecarEndpointObject(stateDir, kind, runtime, true);
+    if (live?.stopped) return undefined;
+    return live?.endpoint ?? discoverSidecarFromRunDir(stateDir, kind);
   }
 
-  if (!stt && !speechExplicitlyStopped) {
-    const parsedRuntime = speechRuntime
-      ? parseSidecarEndpointObject(stateDir, "speech", speechRuntime, true)
-      : undefined;
-    const fallback = parsedRuntime?.stopped
-      ? undefined
-      : (parsedRuntime?.endpoint ??
-        discoverSidecarFromRunDir(stateDir, "speech"));
-    if (fallback) {
-      stt = {
-        baseUrl: fallback.baseUrl,
-        ...(fallback.model ? { model: fallback.model } : {}),
-        ...(fallback.apiKey ? { apiKey: fallback.apiKey } : {}),
-      };
-    }
-  }
-  if (!tts && !ttsExplicitlyStopped) {
-    const parsedRuntime = ttsRuntime
-      ? parseSidecarEndpointObject(stateDir, "tts", ttsRuntime, true)
-      : undefined;
-    tts = parsedRuntime?.stopped
-      ? undefined
-      : (parsedRuntime?.endpoint ?? discoverSidecarFromRunDir(stateDir, "tts"));
-  }
+  let stt = endpoint("speech", speechRuntime);
+  let tts = endpoint("tts", ttsRuntime);
 
   const speechConfig = readJsonObject(
     path.join(stateDir, "speech", "config.json"),

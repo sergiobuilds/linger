@@ -15,6 +15,7 @@ const FORCE_KILL_GRACE_MS = 3_000;
 
 export function spawnSkydiveChild(options: {
   readonly paths: ResolvedSkydiveBundlePaths;
+  readonly nodeExecPath?: string;
   readonly electronExecPath?: string;
   readonly hostAppPath?: string;
   readonly skipCompanionLaunch?: boolean;
@@ -42,19 +43,31 @@ export function spawnSkydiveChild(options: {
     }
   }
 
-  const execPath = options.electronExecPath ?? process.execPath;
-  const child = spawn(execPath, args, {
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      ELECTRON_RUN_AS_NODE: "1",
-      SKYDIVE_SETTINGS_ENABLED: "1",
-      ...(options.hostAppPath
-        ? { SKYDIVE_HOST_APP_PATH: options.hostAppPath }
-        : {}),
+  // The packaged Node binary can load native voice modules on signed macOS builds.
+  const node =
+    !options.electronExecPath &&
+    options.nodeExecPath &&
+    existsSync(options.nodeExecPath)
+      ? options.nodeExecPath
+      : undefined;
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    SKYDIVE_SETTINGS_ENABLED: "1",
+  };
+  if (options.hostAppPath) env.SKYDIVE_HOST_APP_PATH = options.hostAppPath;
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete env[key];
+  }
+  if (!node) env.ELECTRON_RUN_AS_NODE = "1";
+  const child = spawn(
+    node ?? options.electronExecPath ?? process.execPath,
+    args,
+    {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+      env,
     },
-  });
+  );
 
   child.stderr?.setEncoding("utf8");
   let stderrBuf = "";

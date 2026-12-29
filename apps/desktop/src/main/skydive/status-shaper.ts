@@ -1,6 +1,3 @@
-import { rmSync } from "node:fs";
-import path from "node:path";
-
 import type { SkydiveStatus } from "../../shared/api.js";
 import {
   toConfiguredModelSummary,
@@ -9,28 +6,6 @@ import {
 import type { HostIpcStatusFromChild } from "./ipc-client.js";
 import { defaultPermissionsForPlatform } from "./os-bridge.js";
 import type { PersistedHostPrefs } from "./prefs.js";
-
-const OFFLINE_MEMORY_DB_FILES = [
-  "skydive.sqlite3",
-  "skydive.sqlite3-wal",
-  "skydive.sqlite3-shm",
-  "episodic-timeline.sqlite3",
-  "episodic-timeline.sqlite3-wal",
-  "episodic-timeline.sqlite3-shm",
-  "episodic-timeline.sqlite",
-  "episodic-timeline.sqlite-wal",
-  "episodic-timeline.sqlite-shm",
-] as const;
-
-export function clearOfflineSkydiveMemory(storageDir: string): void {
-  for (const name of OFFLINE_MEMORY_DB_FILES) {
-    try {
-      rmSync(path.join(storageDir, name), { force: true });
-    } catch {
-      // Best-effort offline SQLite cleanup when child is stopped.
-    }
-  }
-}
 
 // Machine error codes emitted directly on `HostIpcStatusSnapshot.lastError` by
 // the pinned `linger-skydive` runtime (`v0.3.6` carries `lastError?: string`

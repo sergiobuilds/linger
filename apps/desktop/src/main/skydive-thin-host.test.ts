@@ -27,15 +27,14 @@ vi.mock("electron", () => ({
 import { excludedFromDiagnostics } from "./diagnostics.js";
 import { EventBus, type ModuleContext } from "./modules.js";
 import { normalizeLoopbackV1Url } from "./skydive/fs-helpers.js";
+import { spawnSkydiveChild } from "./skydive/child-process.js";
 import { SkydiveHostIpcClient } from "./skydive/ipc-client.js";
 import {
   discoverLocalModelsInventory,
   resolveSkydiveProvision,
 } from "./skydive-model-provisioner.js";
-import {
-  resolveSkydiveBundlePaths,
-  SkydiveHostSupervisorModule,
-} from "./skydive-host-supervisor.js";
+import { resolveSkydiveBundlePaths } from "./skydive/bundle-paths.js";
+import { SkydiveHostSupervisorModule } from "./skydive-host-supervisor.js";
 
 const tempDirs: string[] = [];
 
@@ -900,6 +899,7 @@ process.stdin.on("end", () => {
       model: "claude-sonnet-4-6",
     });
 
+    await supervisor.clearMemory();
     await supervisor.stop("quit");
     const trace = JSON.parse(readFileSync(tracePath, "utf8")) as {
       rpcs: string[];
@@ -907,6 +907,7 @@ process.stdin.on("end", () => {
       lastProvision?: { visionModel?: { model?: string; protocol?: string } };
     };
     expect(trace.rpcs).toContain("host.update_provision");
+    expect(trace.rpcs).toContain("session.clear_memory");
     expect(trace.rpcs).toContain("host.shutdown");
     expect(trace.gracefulShutdown).toBe(true);
     expect(trace.lastProvision?.visionModel?.model).toBe("claude-sonnet-4-6");
@@ -1020,7 +1021,7 @@ process.stdin.on("end", () => {
     });
     expect(switched.configuredLocalVision?.model).toBe("qwen4-vl-8b");
 
-    // Verify new mouse speed, custom instructions, disabled hotkey ('none'), and clearMemory
+    // Verify new mouse speed, custom instructions, and disabled hotkey ('none')
     const tuned = await supervisor.updatePreferences({
       launcherShortcut: "",
       pointerSpeedMode: "fast",
@@ -1032,11 +1033,6 @@ process.stdin.on("end", () => {
       "Always confirm before sending email.",
     );
 
-    const dbPath = path.join(home, "skydive", "skydive.sqlite3");
-    mkdirSync(path.dirname(dbPath), { recursive: true });
-    writeFileSync(dbPath, "dummy-db", "utf8");
-    await supervisor.clearMemory();
-    expect(existsSync(dbPath)).toBe(false);
     await supervisor.stop("quit");
   });
 
@@ -2158,7 +2154,7 @@ process.stdin.on("end", () => {
     }
   });
 
-  it("removes both skydive.sqlite3* and episodic-timeline.sqlite3* during offline clearMemory and excludes sqlite3 files from diagnostics", async () => {
+  it("refuses offline memory clearing and excludes Skydive databases from diagnostics", async () => {
     const home = makeTempDir("linger-skydive-offline-clear-");
     const storageDir = path.join(home, "skydive");
     mkdirSync(storageDir, { recursive: true });
@@ -2184,10 +2180,10 @@ process.stdin.on("end", () => {
       platform: "darwin",
       skipCompanionLaunch: true,
     });
-    await supervisor.clearMemory();
+    await expect(supervisor.clearMemory()).rejects.toThrow("must be running");
 
     for (const file of dbFiles) {
-      expect(existsSync(path.join(storageDir, file)), file).toBe(false);
+      expect(existsSync(path.join(storageDir, file)), file).toBe(true);
     }
     expect(existsSync(keyFile)).toBe(true);
     expect(excludedFromDiagnostics("skydive/skydive.sqlite3")).toBe(true);
@@ -2918,6 +2914,38 @@ process.stdin.on("end", () => {
       expect(supervisor.getStatus().state).toBe("idle");
     } finally {
       await supervisor.stop("quit");
+    }
+  });
+
+  it("uses bundled Node for native modules and falls back to Electron", async () => {
+    const dir = makeTempDir("linger-skydive-nodeexec-");
+    const entryPath = path.join(dir, "cli.mjs");
+    writeFileSync(
+      entryPath,
+      `process.stdout.write(JSON.stringify({ execPath: process.execPath, envFlag: process.env.ELECTRON_RUN_AS_NODE ?? null }) + "\\n");\n`,
+      "utf8",
+    );
+    const run = async (nodeExecPath: string, electronExecPath?: string) => {
+      const child = spawnSkydiveChild({
+        paths: { bundleDir: dir, runtimeEntry: entryPath },
+        skipCompanionLaunch: true,
+        nodeExecPath,
+        electronExecPath,
+        log: undefined,
+        onExit: () => {},
+      });
+      let output = "";
+      for await (const chunk of child.stdout!.setEncoding("utf8"))
+        output += String(chunk);
+      return (JSON.parse(output) as { envFlag: string | null }).envFlag;
+    };
+    vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
+    try {
+      expect(await run(process.execPath)).toBeNull();
+      expect(await run(path.join(dir, "missing"))).toBe("1");
+      expect(await run(process.execPath, process.execPath)).toBe("1");
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 });

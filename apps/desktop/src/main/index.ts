@@ -361,7 +361,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const bundleStoreRef: { current?: BundleStoreModule } = {};
   const bundleUpdaterRef: { current?: BundleUpdaterModule } = {};
   const releaseOrchestratorRef: { current?: ReleaseOrchestratorModule } = {};
-  const desktopIpcRef: { current?: DesktopIpcModule } = {};
   const shellVersion =
     (!app.isPackaged && process.env.LINGER_SHELL_VERSION) || VERSION;
   const isLocalServerMode = async (): Promise<boolean> =>
@@ -752,9 +751,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   const skydiveSupervisor = new SkydiveHostSupervisorModule({
     userData,
     lingerHomeDir: () => localServer.home,
-    localmodelsStateDir: () =>
-      computerDaemon.localmodelsStateDirectory() ??
-      path.join(localServer.home, "runtime", "localmodels", "state"),
+    localmodelsStateDir: () => computerDaemon.localmodelsStateDirectory(),
     localmodelsBaseDir: () => computerDaemon.localmodelsBaseDirectory(),
     isPackaged: app.isPackaged,
     resourcesPath: app.isPackaged ? process.resourcesPath : undefined,
@@ -772,7 +769,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
           app.focus({ steal: true });
         }
       };
-      if (desktopIpcRef.current?.hasSkydiveModelRequiredListener()) {
+      if (desktopIpc.hasSkydiveModelRequiredListener()) {
         windows.show();
         focusMacApp();
         return;
@@ -1272,7 +1269,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     imessage: imessage !== undefined,
     skydive: true,
   });
-  desktopIpcRef.current = desktopIpc;
 
   const modules: Module[] = [
     {
