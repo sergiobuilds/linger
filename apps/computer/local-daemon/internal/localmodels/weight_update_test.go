@@ -1584,6 +1584,9 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 				approveWeight(t, l, ActionUpdateWeights, weightModelID)
 			}
 			if scene == "sibling pending" {
+				if err := WriteResumeLocalModels(tool.StateDirectory, []string{weightModelID, weightOtherID}); err != nil {
+					t.Fatal(err)
+				}
 				if err := l.weights.saveLocked(weightOtherID, weightGrant{Revision: weightRevision, CommitID: strings.Repeat("b", 32)}); err != nil {
 					t.Fatal(err)
 				}
@@ -1596,6 +1599,14 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 				action := s.actions[len(s.actions)-1]["action"]
 				s.mu.Unlock()
 				if action == "restore" {
+					if scene == "sibling pending" {
+						// Kit consumes busy entries without a live worker.
+						if err := ClearResumeLocalModels(tool.StateDirectory); err != nil {
+							t.Error(err)
+						}
+						_, _ = fmt.Fprintf(w, `{"data":{"schema":"localmodels.model-lifecycle/v1","result":{"skipped":[%q]}}}`+"\n"+`{"exit_code":0}`, weightOtherID)
+						return true
+					}
 					_, _ = fmt.Fprintln(w, `{"data":{"schema":"localmodels.model-lifecycle/v1","result":{}}}`+"\n"+`{"exit_code":0}`)
 					return true
 				}
@@ -1618,6 +1629,13 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 			case "sibling pending":
 				restore["busy"] = []any{weightOtherID}
 				s.expect(t, apply, restore)
+				if ids, _ := ReadResumeLocalModels(tool.StateDirectory); !reflect.DeepEqual(ids, []string{weightOtherID}) {
+					t.Fatalf("lost sibling resume: %v", ids)
+				}
+				l.cancelWeightRestore(t.Context(), weightOtherID, time.Now().Add(time.Second))
+				if ids, ok := ReadResumeLocalModels(tool.StateDirectory); !ok || len(ids) > 0 {
+					t.Fatalf("sibling Stop lost: %v", ids)
+				}
 			default:
 				s.expect(t, apply)
 			}

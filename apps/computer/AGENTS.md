@@ -364,6 +364,7 @@
     rechecking its source, idle state and leases. Stop or a new selection
     supersedes the request. Withdraw only its ID from the shared resume
     list under the lifecycle lock, retaining explicit standby when empty.
+    Keep other queued IDs if Kit skips them for unresolved updates.
     Require both a switched result and a successful
     exit to report success. An interrupted job that explicitly left the old
     deployment intact needs a new approval. Surface checksum failures with

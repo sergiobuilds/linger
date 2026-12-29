@@ -96,6 +96,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 		}
 	}
 	var client *KitClient
+	var deferred []string
 	// Kit may have pending resume entries even without a selected model.
 	// Reconcile an interrupted commit before either form of restore.
 	if jobs := l.weights.commits(); selected || len(jobs) > 0 {
@@ -109,18 +110,15 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 		// unresolved jobs remain fenced in Kit's shared resume list.
 		var model string
 		if selected && l.weights != nil && l.weights.pending(l.now(), true) {
-			model = req.Fallback
-			if req.Selector != "" {
-				_, record, found := findDiskModelByPiModel(tool.StateDirectory, req.Selector)
-				if found {
-					model = record.ID
-				} else {
-					model = ""
-				}
+			if req.Selector == "" {
+				model = req.Fallback
+			} else if _, record, found := findDiskModelByPiModel(tool.StateDirectory, req.Selector); found {
+				model = record.ID
 			}
 		}
 		for id := range jobs {
 			if id != model {
+				deferred = append(deferred, id)
 				req.Busy = append(req.Busy, id)
 			}
 		}
@@ -146,7 +144,11 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 				// We already hold the offline lock. Withdraw before an owner
 				// Stop blocked on that lock can race the normal restore.
 				withdrawWeightResume(tool.StateDirectory, model)
-				return RestoreResult{}, ctx.Err()
+				if queued, _ := ReadResumeLocalModels(tool.StateDirectory); len(queued) == 0 || ctx.Err() != nil {
+					return RestoreResult{}, ctx.Err()
+				}
+				req.Selector, req.Fallback = "", ""
+				req.Busy = append(req.Busy, model)
 			}
 		}
 		// Failed rows do not trigger job polling. Re-read status while Kit
@@ -159,7 +161,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 		}
 	}
 	var result RestoreResult
-	if err := tool.runLifecycle(ctx, client, l.environment, l.jobDirectory, req, &result); err != nil {
+	if err := l.restoreQueued(ctx, tool, client, req, deferred, &result); err != nil {
 		if ctx.Err() == nil {
 			l.scheduleBackgroundRefresh()
 		}
@@ -167,6 +169,32 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 	}
 	active := append(append([]string(nil), result.AlreadyHealthy...), result.Restored...)
 	return l.finishRestore(ctx, opts, tool.StateDirectory, planID, active, result)
+}
+
+// A busy entry can be consumed by Kit when the original worker is no
+// longer visible. Keep only previously queued warmups that this pass
+// deliberately skipped for a weight operation. The lifecycle lock spans
+// the snapshots and the restore, including any competing owner Stop.
+func (l *Library) restoreQueued(ctx context.Context, tool *Tool, client *KitClient, req lifecycleRequest, deferred []string, result *RestoreResult) error {
+	var queued []string
+	if len(deferred) > 0 {
+		queued, _ = ReadResumeLocalModels(tool.StateDirectory)
+	}
+	if err := tool.runLifecycle(ctx, client, l.environment, l.jobDirectory, req, result); err != nil {
+		return err
+	}
+	keep := slices.DeleteFunc(queued, func(id string) bool {
+		return !slices.Contains(deferred, id) || !slices.Contains(result.Skipped, id)
+	})
+	if len(keep) == 0 {
+		return nil
+	}
+	remaining, ok := ReadResumeLocalModels(tool.StateDirectory)
+	if ok && len(remaining) == 0 {
+		return nil
+	}
+	keep = slices.DeleteFunc(keep, func(id string) bool { return slices.Contains(remaining, id) })
+	return persistResumeModels(tool.StateDirectory, keep, false)
 }
 
 // Keep only the startup request that was blocked by this exact receipt.
@@ -203,21 +231,20 @@ func withdrawWeightResume(dir, id string) {
 func (l *Library) cancelWeightRestore(ctx context.Context, id string, deadline time.Time) {
 	l.mu.Lock()
 	intent := l.weightRestore
-	if intent == nil || intent.model != id {
-		l.mu.Unlock()
-		return
+	selected := intent != nil && intent.model == id
+	if selected {
+		l.weightRestore = nil
 	}
-	l.weightRestore = nil
-	deferred := intent.jobID != ""
 	l.mu.Unlock()
-	// Until handoff the startup caller owns both the lock and withdrawal.
-	if !deferred {
+	if !selected && l.weights.commits()[id].CommitID == "" {
 		return
 	}
 	tool, gen := l.toolHandle.Snapshot()
-	if tool == nil || gen != intent.gen {
+	if tool == nil || selected && gen != intent.gen {
 		return
 	}
+	// The startup holder observes cancellation before submitting restore.
+	// Await its handoff so Stop itself does not race the offline commit.
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	unlock, err := AcquireOfflineLifecycleLock(ctx, tool.StateDirectory)
@@ -298,7 +325,7 @@ func (l *Library) resumeWeightRestore(ctx context.Context, client *KitClient, ge
 		return
 	}
 	var result RestoreResult
-	if err := tool.runLifecycle(ctx, client, l.environment, l.jobDirectory, req, &result); err == nil && len(result.Restored) > 0 {
+	if err := l.restoreQueued(ctx, tool, client, req, req.Busy, &result); err == nil && len(result.Restored) > 0 {
 		l.runtimeChanged()
 		l.catalogChanged()
 	}
