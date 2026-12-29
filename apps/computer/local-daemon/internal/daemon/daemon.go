@@ -156,6 +156,13 @@ type browserUseController interface {
 	ActiveBrowserUseCount() int
 }
 
+// backgroundWaitComputerUseReleaser is optional: a LocalToolBinder that can
+// release an Operation's desktop overlay when the Operation enters
+// waiting_background implements it.
+type backgroundWaitComputerUseReleaser interface {
+	ReleaseOperationComputerUse(mcpproxy.OperationIdentity)
+}
+
 type Daemon struct {
 	controlPlane      transport.ControlPlane
 	identityStore     transport.IdentityStore
