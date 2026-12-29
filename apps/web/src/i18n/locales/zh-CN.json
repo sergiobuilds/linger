@@ -3714,7 +3714,8 @@
     "webSiteAuth": "允许使用本机登录态读取 {site} 吗？",
     "roomCreation": "创建 Room“{name}”",
     "agentCreate": "创建 Agent“{name}”",
-    "agentChange": "修改 Agent“{name}”"
+    "agentChange": "修改 Agent“{name}”",
+    "agentModelSwitch": "切换 Agent 模型？"
   },
   "runtimeModel": {
     "hostDefault": "{app} 默认"
