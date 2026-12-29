@@ -2700,24 +2700,10 @@ describe("ComputerDaemonModule external foreground lease", () => {
     ]);
   });
 
-  it("tracks activeBrowserOps and resolves acquireForegroundLeaseAsync via desktop.foreground_lease_result", async () => {
-    const { daemon, ctx, bus, children } = setup();
-    const browserEvents: number[] = [];
-    bus.on("computer_use.browser_changed", (count) => {
-      browserEvents.push(count);
-    });
+  it("resolves foreground leases by request and releases pending callers on disconnect", async () => {
+    const { daemon, ctx, children } = setup();
     await daemon.start(ctx);
     const child = children[0]!;
-
-    child.send({
-      type: "status",
-      gateway_state: "connected",
-      active_operations: 1,
-      active_browser_ops: 2,
-    });
-    expect(daemon.activeBrowserOps()).toBe(2);
-    expect(browserEvents).toEqual([2]);
-
     const ackPromise = daemon.acquireForegroundLeaseAsync(
       {
         holderId: "skydive:sync:1",
@@ -2756,6 +2742,20 @@ describe("ComputerDaemonModule external foreground lease", () => {
     });
     expect(daemon.foregroundLease()?.holderId).toBe("skydive:sync:1");
 
+    const timedOut = daemon.acquireForegroundLeaseAsync(
+      { holderId: "late" },
+      10,
+    );
+    const late = child.written.at(-1) as Record<string, unknown>;
+    expect((await timedOut).ok).toBe(false);
+    child.send({
+      type: "desktop.foreground_lease_result",
+      id: late.id,
+      ok: true,
+      foreground_lease: { active: true, holder_id: "late" },
+    });
+    expect(daemon.foregroundLease()?.holderId).toBe("skydive:sync:1");
+
     // Broken stdin pipe fails fast instead of waiting for timeoutMs.
     child.failWrites = true;
     const t0 = Date.now();
@@ -2767,7 +2767,7 @@ describe("ComputerDaemonModule external foreground lease", () => {
     expect(Date.now() - t0).toBeLessThan(1_000);
     child.failWrites = false;
 
-    // Daemon exit rejects pending lease ACKs cleanly and resets activeBrowserOps to 0.
+    // Daemon exit rejects pending lease ACKs cleanly.
     const exitPending = daemon.acquireForegroundLeaseAsync(
       { holderId: "skydive:sync:2", mode: "drive" },
       2_000,
@@ -2775,8 +2775,6 @@ describe("ComputerDaemonModule external foreground lease", () => {
     child.exit(1, "crashed");
     const exitAck = await exitPending;
     expect(exitAck.ok).toBe(false);
-    expect(daemon.activeBrowserOps()).toBe(0);
-    expect(browserEvents).toEqual([2, 0]);
     await daemon.stop("quit");
   });
 });

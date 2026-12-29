@@ -34,13 +34,8 @@ type desktopStatus struct {
 	GatewayState       string                                      `json:"gateway_state"`
 	ActiveOperations   int                                         `json:"active_operations"`
 	ActiveModelInvokes int                                         `json:"active_model_invokes"`
-	ActiveBrowserOps   int                                         `json:"active_browser_ops,omitempty"`
 	ComputerUseApps    []localtools.ComputerUseApp                 `json:"computer_use_apps,omitempty"`
 	ForegroundLease    *localtools.ExternalForegroundLeaseSnapshot `json:"foreground_lease,omitempty"`
-}
-
-type desktopBrowserUseSource interface {
-	ActiveBrowserUseCount() int
 }
 
 type desktopForegroundLeaseResponse struct {
@@ -230,31 +225,24 @@ func (c *desktopChannel) receive(line desktopLine) {
 		c.mu.Unlock()
 		// Execute synchronously on the stdin reader goroutine so acquire/release
 		// messages and EOF auto-release preserve strict FIFO ordering.
+		var snap localtools.ExternalForegroundLeaseSnapshot
+		var err error
 		if cb != nil {
-			snap, err := cb(req)
-			if reqID != "" {
-				resp := desktopForegroundLeaseResponse{
-					Type: "desktop.foreground_lease_result",
-					ID:   reqID,
-					OK:   err == nil,
-				}
-				if snap.Active {
-					copySnap := snap
-					resp.ForegroundLease = &copySnap
-				}
-				if err != nil {
-					resp.Error = err.Error()
-				}
-				_ = c.encode(resp)
-			}
-		} else if reqID != "" {
-			_ = c.encode(desktopForegroundLeaseResponse{
-				Type:  "desktop.foreground_lease_result",
-				ID:    reqID,
-				OK:    false,
-				Error: "foreground lease handler unavailable",
-			})
+			snap, err = cb(req)
+		} else {
+			err = errors.New("foreground lease handler unavailable")
 		}
+		if reqID == "" {
+			return
+		}
+		resp := desktopForegroundLeaseResponse{Type: "desktop.foreground_lease_result", ID: reqID, OK: err == nil}
+		if snap.Active {
+			resp.ForegroundLease = &snap
+		}
+		if err != nil {
+			resp.Error = err.Error()
+		}
+		_ = c.encode(resp)
 	case "localmodels.apply_unified":
 		cb := c.onApplyUnifiedLocalmodels
 		c.mu.Unlock()
@@ -380,9 +368,6 @@ func reportDesktopStatus(ctx context.Context, encode func(any) error, source des
 			ActiveModelInvokes: source.ActiveModelInvokeCount(),
 			ComputerUseApps:    source.ActiveComputerUseApps(),
 		}
-		if browserSource, ok := source.(desktopBrowserUseSource); ok {
-			current.ActiveBrowserOps = browserSource.ActiveBrowserUseCount()
-		}
 		if leaseSource, ok := source.(desktopForegroundLeaseSource); ok {
 			if lease := leaseSource.ExternalForegroundLeaseStatus(); lease.Active {
 				copyLease := lease
@@ -426,7 +411,7 @@ func cloneComputerUseApps(apps []localtools.ComputerUseApp) []localtools.Compute
 }
 
 func desktopStatusEqual(a, b desktopStatus) bool {
-	if a.Type != b.Type || a.GatewayState != b.GatewayState || a.ActiveOperations != b.ActiveOperations || a.ActiveModelInvokes != b.ActiveModelInvokes || a.ActiveBrowserOps != b.ActiveBrowserOps {
+	if a.Type != b.Type || a.GatewayState != b.GatewayState || a.ActiveOperations != b.ActiveOperations || a.ActiveModelInvokes != b.ActiveModelInvokes {
 		return false
 	}
 	if len(a.ComputerUseApps) != len(b.ComputerUseApps) {

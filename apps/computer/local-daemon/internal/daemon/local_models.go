@@ -330,22 +330,7 @@ func (d *Daemon) applyLocalModelPiProfile(spec *provider.OperationSpec) {
 	if spec == nil || spec.Provider != "pi" {
 		return
 	}
-	effectiveModel := managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel)
-	d.applyPiBindingWithLease(spec, d.resolvePiModel(spec.Provider, effectiveModel))
-}
-
-// applyPiBindingWithLease binds the resolved local-model Pi profile and yields
-// managed local/remote Kit inference priority to an active external foreground
-// driver (e.g. Skydive) so PolyStrata slot preemption prioritizes live
-// foreground interactions over background Pi / CUA runs.
-func (d *Daemon) applyPiBindingWithLease(spec *provider.OperationSpec, binding localmodels.PiModelBinding) {
-	if spec == nil || spec.Provider != "pi" {
-		return
-	}
-	applyPiBinding(spec, binding)
-	if d.ExternalForegroundLeaseStatus().Active && native.IsManagedLocalKitModel(managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel)) {
-		spec.InferencePriority = native.SkydivePriorityBackground
-	}
+	applyPiBinding(spec, d.resolvePiModel(spec.Provider, managedPiSelector(spec.Provider, spec.Model, spec.DefaultModel)))
 }
 
 func applyPiBinding(spec *provider.OperationSpec, binding localmodels.PiModelBinding) {

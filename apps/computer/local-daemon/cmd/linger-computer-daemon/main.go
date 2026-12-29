@@ -907,10 +907,10 @@ func run(args []string) (resultErr error) {
 				}
 				return snap, err
 			case "release":
-				if strings.TrimSpace(req.HolderID) != "" {
-					return localDaemon.ReleaseExternalForegroundLease(req.HolderID), nil
+				if strings.TrimSpace(req.HolderID) == "" {
+					return localDaemon.ExternalForegroundLeaseStatus(), errors.New("release requires holder_id")
 				}
-				return localDaemon.ExternalForegroundLeaseStatus(), nil
+				return localDaemon.ReleaseExternalForegroundLease(req.HolderID), nil
 			case "release_all":
 				localDaemon.ReleaseAllExternalForegroundLeases()
 				return localDaemon.ExternalForegroundLeaseStatus(), nil

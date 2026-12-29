@@ -102,19 +102,25 @@
     drive mode only, 15s default / 60s max TTL) are coordinated over owner-only
     `control.Server` (`GET/POST /desktop/foreground-lease`, `POST /desktop/stop-all`)
     and FIFO Desktop stdio (`desktop.foreground_lease`, auto-released on stdin
-    EOF; when a request carries a non-empty `id`, the daemon replies
-    synchronously on stdout with `desktop.foreground_lease_result` carrying
-    `ok`, `error`, and the active lease snapshot). `status` also reports
-    `active_browser_ops` (tracking active Browser-Use Operations across
-    inter-step LLM gaps after early refusal guards pass), and
-    `computer_use.stop_all` / `StopAllComputerUse()` cancels both desktop CUA
-    and active Browser-Use Operations together. While a lease is active, focused physical CUA inputs fail closed
-    (`COMPUTER_FOREGROUND_LEASE_HELD`, `errNotSent`, clamped `retry_after_ms`,
-    and structured `escalation_hint` preserved across `toolServer` and QuickJS
-    `fatalAutoContextCodes`) while headless browsers and eligible non-focus
+    EOF). For a non-empty `id`, the Daemon replies synchronously with
+    `desktop.foreground_lease_result`, the same `id`, `ok`, any `error` and
+    the active `foreground_lease` snapshot, if present. Older requests without
+    an ID receive no reply. Acquiring or renewing a lease fails immediately
+    when a physical input or windowed browser call holds the focus gate.
+    Unresolved foreground and browser actions also prevent a grant.
+    During the lease, focused desktop inputs and browser calls that use the
+    gate fail closed. Both the owner's Chrome and the dedicated Agent Chrome
+    can activate windows or use the clipboard. The refusal carries
+    `COMPUTER_FOREGROUND_LEASE_HELD`, `errNotSent`, clamped `retry_after_ms`,
+    and structured `escalation_hint`. The `toolServer` and QuickJS
+    `fatalAutoContextCodes` preserve the retry guidance.
+    Independent headless web access and eligible non-focus
     macOS background AX clicks, scrolls, and `AXValue` `type_text` calls
     continue concurrently (falling back to `holdFocusedInput` only if AX typing
-    becomes ineligible). On macOS (`darwin`), `PrefixWarmupRunner` and
+    becomes ineligible). `computer_use.stop_all` and `POST /desktop/stop-all`
+    cancel desktop Operations even before a window is registered. They leave
+    browser-only Operations and unrelated tasks running.
+    On macOS (`darwin`), `PrefixWarmupRunner` and
     non-streaming background `model_invoke` calls targeting a managed local
     loopback Kit defer lock-free up to 8s (exiting immediately on `ctx.Done()`)
     when `defer_local_unified_memory` is set; remote Kits, BYOK, and
@@ -600,14 +606,9 @@
   accept an opt-in `X-Skydive-Priority` HTTP header (`foreground` or `background`)
   forwarded via `LINGER_PI_SKYDIVE_PRIORITY` (consumed once on extension load)
   without mutating JSON request bodies: interactive managed-Kit Runs (`run.start`
-  and `provider.prepare` via `applyPiBindingWithLease` / `applyLocalModelPiProfile`)
-  and stateless streaming (`stream_deltas` without `session_key`) `model_invoke`
-  calls send `foreground` normally and yield to `background` while an external
-  foreground lease is active; resident interactive sessions
-  (`expected_session_instance_id != ""` or `stream_deltas && session_key != ""`,
-  such as Voice Mode) preserve a stable `foreground` priority across foreground
-  lease toggles so `piModelSessionSignature` never rotates and invalidates live
-  pinned Pi sessions; prefix warm-ups (`WarmupPiPrefixWithResult`) and non-streaming
+  and `provider.prepare` via `applyPiBinding`), streaming (`stream_deltas`), and
+  pinned-session (`expected_session_instance_id`) `model_invoke` calls send
+  `foreground`, prefix warm-ups (`WarmupPiPrefixWithResult`) and non-streaming
   stateless or background `session_key` `model_invoke` calls (such as
   `memory-agent`) send `background`, `pi-mcp.mjs` demotes non-foreground
   `CacheWarmer` and idle compaction requests within `foreground` Runs to

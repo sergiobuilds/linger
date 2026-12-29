@@ -35,7 +35,6 @@ export interface BusEvents {
   // The local server's installer reported new runtime or localmodels paths.
   "computer.runtime": [];
   "computer_use.changed": [apps: readonly ComputerUseApp[]];
-  "computer_use.browser_changed": [activeCount: number];
   "foreground_lease.changed": [
     lease: ExternalForegroundLeaseStatus | undefined,
   ];

@@ -144,7 +144,6 @@ type Manager struct {
 	// readLoop to exit.
 	computerUseMu      sync.Mutex
 	computerUseWindows map[*operation]map[uint32]activeComputerUseWindow
-	browserUseOps      map[*operation]int
 	// windowShareMu guards windowShare, the shared macOS ScreenCaptureKit +
 	// floating PiP helper across all active Operations so concurrent CUA tasks
 	// stack in one preview deck. Never hold windowShareMu while calling close().
@@ -249,6 +248,9 @@ type operation struct {
 	// computerErr reports a missing desktop driver. Browser and file tools
 	// stay available without it.
 	computerErr error
+	// Window tracking starts after driver startup and is absent on some
+	// platforms. StopAllComputerUse must still reach these Operations.
+	usedDesktop atomic.Bool
 	// label names this Operation's journal sessions.
 	label string
 	// userChrome is the owner's everyday Chrome, resolved when the Operation
@@ -652,6 +654,7 @@ func (op *operation) computerCall(ctx context.Context, name string, args json.Ra
 	if op.computerErr != nil {
 		return nil, op.computerUnavailable()
 	}
+	op.usedDesktop.Store(true)
 	if op.manager.localLinux() {
 		result, err := op.linuxComputerCall(ctx, name, args)
 		return compactScreenshots(result), err
@@ -916,9 +919,6 @@ func (op *operation) close() error {
 			_ = server.server.Close()
 		}
 		op.active.Wait()
-		// Clear browserUseOps only after op.cancel() and op.active.Wait() so a
-		// concurrent nativeBrowserCall cannot re-insert op before cancellation.
-		op.manager.clearBrowserUseOperation(op)
 		op.preview.close()
 		browser := op.browser
 		proxyOwnedByPool := false

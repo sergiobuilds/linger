@@ -402,7 +402,6 @@ export class ComputerDaemonModule implements Module {
   #connection = "disconnected";
   #running = 0;
   #modelInvokes = 0;
-  #activeBrowserOps = 0;
   #computerUseApps: readonly ComputerUseApp[] = [];
   #foregroundLease: ExternalForegroundLeaseStatus | undefined;
   #failures = 0;
@@ -464,11 +463,6 @@ export class ComputerDaemonModule implements Module {
     return this.#computerUseApps;
   }
 
-  // Count of active Operations currently executing Browser-Use tool calls.
-  activeBrowserOps(): number {
-    return this.#activeBrowserOps;
-  }
-
   // Ask the daemon to stop ScreenCaptureKit overlays and cancel active tasks
   // targeting the given application.
   stopComputerUseApp(app: Pick<ComputerUseApp, "bundleId" | "pid">): void {
@@ -500,7 +494,17 @@ export class ComputerDaemonModule implements Module {
     const child = this.#child;
     const holderId = options.holderId.trim();
     if (!child || !holderId) return;
-    this.#send(child, {
+    this.#sendLeaseRequest(child, options);
+  }
+
+  #sendLeaseRequest(
+    child: DaemonChild,
+    options: ForegroundLeaseAcquireOptions,
+    id?: string,
+  ): boolean {
+    const holderId = options.holderId.trim();
+    return this.#send(child, {
+      ...(id ? { id } : {}),
       type: "desktop.foreground_lease",
       action: "acquire",
       holder_id: holderId,
@@ -513,12 +517,10 @@ export class ComputerDaemonModule implements Module {
     });
   }
 
-  // Acquire or renew an external foreground lease and await the daemon's
-  // immediate synchronous `desktop.foreground_lease_result` ACK (<5ms) rather
-  // than waiting up to 500ms for the periodic status ticker.
+  // Leave time to deliver a denial before the engine's 600 ms input deadline.
   acquireForegroundLeaseAsync(
     options: ForegroundLeaseAcquireOptions,
-    timeoutMs = 600,
+    timeoutMs = 250,
   ): Promise<ForegroundLeaseAckResult> {
     const child = this.#child;
     const holderId = options.holderId.trim();
@@ -536,7 +538,7 @@ export class ComputerDaemonModule implements Module {
     }
     const id = randomUUID();
     const boundedTimeout =
-      Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : 600;
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.trunc(timeoutMs) : 250;
     return new Promise<ForegroundLeaseAckResult>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.#pendingForegroundLeaseAcks.delete(id)) return;
@@ -547,18 +549,7 @@ export class ComputerDaemonModule implements Module {
       }, boundedTimeout);
       timer.unref?.();
       this.#pendingForegroundLeaseAcks.set(id, { resolve, timer });
-      const sent = this.#send(child, {
-        type: "desktop.foreground_lease",
-        id,
-        action: "acquire",
-        holder_id: holderId,
-        owner_kind: options.ownerKind?.trim() || "skydive",
-        mode: options.mode ?? "drive",
-        ...(options.ttlMs !== undefined && Number.isFinite(options.ttlMs)
-          ? { ttl_ms: Math.max(0, Math.trunc(options.ttlMs)) }
-          : {}),
-        defer_local_unified_memory: options.deferLocalUnifiedMemory === true,
-      });
+      const sent = this.#sendLeaseRequest(child, options, id);
       if (!sent) {
         const pending = this.#pendingForegroundLeaseAcks.get(id);
         if (pending) {
@@ -1111,7 +1102,6 @@ export class ComputerDaemonModule implements Module {
         gateway_state?: unknown;
         active_operations?: unknown;
         active_model_invokes?: unknown;
-        active_browser_ops?: unknown;
         computer_use_apps?: unknown;
         foreground_lease?: unknown;
       };
@@ -1121,24 +1111,18 @@ export class ComputerDaemonModule implements Module {
         return;
       }
       if (status.type === "desktop.foreground_lease_result") {
+        if (typeof status.id !== "string") return;
+        const pending = this.#pendingForegroundLeaseAcks.get(status.id);
+        if (!pending) return;
+        this.#pendingForegroundLeaseAcks.delete(status.id);
+        clearTimeout(pending.timer);
         const lease = parseForegroundLease(status.foreground_lease);
-        if (lease) {
-          this.#setForegroundLease(lease);
-        }
-        if (typeof status.id === "string") {
-          const pending = this.#pendingForegroundLeaseAcks.get(status.id);
-          if (pending) {
-            this.#pendingForegroundLeaseAcks.delete(status.id);
-            clearTimeout(pending.timer);
-            pending.resolve({
-              ok: status.ok === true,
-              ...(lease ? { lease } : {}),
-              ...(typeof status.error === "string" && status.error
-                ? { error: status.error }
-                : {}),
-            });
-          }
-        }
+        if (lease && status.ok === true) this.#setForegroundLease(lease);
+        pending.resolve({
+          ok: status.ok === true,
+          ...(lease ? { lease } : {}),
+          ...(typeof status.error === "string" ? { error: status.error } : {}),
+        });
         return;
       }
       if (status.type === "localmodels.apply_unified_result") {
@@ -1204,13 +1188,6 @@ export class ComputerDaemonModule implements Module {
         this.#setRunning(status.active_operations);
       if (typeof status.active_model_invokes === "number")
         this.#setModelInvokes(status.active_model_invokes);
-      this.#setActiveBrowserOps(
-        typeof status.active_browser_ops === "number" &&
-          Number.isFinite(status.active_browser_ops) &&
-          status.active_browser_ops > 0
-          ? Math.trunc(status.active_browser_ops)
-          : 0,
-      );
       this.#setComputerUseApps(parseComputerUseApps(status.computer_use_apps));
       this.#setForegroundLease(parseForegroundLease(status.foreground_lease));
     });
@@ -1227,7 +1204,6 @@ export class ComputerDaemonModule implements Module {
       void this.#closeDriver();
       this.#setRunning(0);
       this.#setModelInvokes(0);
-      this.#setActiveBrowserOps(0);
       this.#setComputerUseApps([]);
       this.#setForegroundLease(undefined);
       this.#setConnection("disconnected");
@@ -1323,7 +1299,6 @@ export class ComputerDaemonModule implements Module {
     this.#child = undefined;
     this.#setRunning(0);
     this.#setModelInvokes(0);
-    this.#setActiveBrowserOps(0);
     this.#setComputerUseApps([]);
     this.#setForegroundLease(undefined);
     this.#setConnection("disconnected");
@@ -1401,12 +1376,6 @@ export class ComputerDaemonModule implements Module {
     if (sameComputerUseApps(this.#computerUseApps, apps)) return;
     this.#computerUseApps = apps;
     this.#ctx?.bus.emit("computer_use.changed", apps);
-  }
-
-  #setActiveBrowserOps(count: number): void {
-    if (this.#activeBrowserOps === count) return;
-    this.#activeBrowserOps = count;
-    this.#ctx?.bus.emit("computer_use.browser_changed", count);
   }
 
   #setForegroundLease(lease: ExternalForegroundLeaseStatus | undefined): void {

@@ -23,7 +23,6 @@ import type { DiagnosticsModule } from "./diagnostics.js";
 import { diagnosticsDialogs } from "./diagnostics-dialogs.js";
 import { sendWithPrompts } from "./diagnostics-upload.js";
 import { EnrollmentError, type EnrollmentModule } from "./enrollment.js";
-import type { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
 import type { LanguageModule } from "./language.js";
 import type { Module, ModuleContext } from "./modules.js";
 import type { PowerGuardModule } from "./power-guard.js";
@@ -381,17 +380,9 @@ export class TrayModule implements Module {
             .get<ComputerDaemonModule>("ComputerDaemon")
             .stopComputerUseApp(app);
         break;
-      case "stop-all-computer-use": {
-        const coordinator = this.#optional<HybridCuaCoordinatorModule>(
-          "HybridCuaCoordinator",
-        );
-        if (coordinator) {
-          void coordinator.triggerDesktopGlobalBrake();
-        } else {
-          ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
-        }
+      case "stop-all-computer-use":
+        ctx.get<ComputerDaemonModule>("ComputerDaemon").stopAllComputerUse();
         break;
-      }
       case "install-update": {
         const updater = ctx.get<UpdaterModule>("Updater");
         const orchestrator = this.#optional<ReleaseOrchestratorModule>(

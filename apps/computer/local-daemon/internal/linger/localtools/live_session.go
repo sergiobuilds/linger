@@ -57,11 +57,6 @@ func (m *Manager) CallLiveBrowser(ctx context.Context, tenantID, ownerID, agentI
 		}
 	}
 	session := m.liveSessions[key]
-	if session != nil && session.op.ctx.Err() != nil {
-		_ = session.op.close()
-		delete(m.liveSessions, key)
-		session = nil
-	}
 	if session == nil {
 		if len(m.liveSessions) >= 16 {
 			return nil, errors.New("too many browser sessions")
@@ -103,13 +98,7 @@ func (m *Manager) CallLiveBrowser(ctx context.Context, tenantID, ownerID, agentI
 	session.used = time.Now()
 	for _, tool := range session.catalog.browser {
 		if tool.Name == name {
-			callCtx, callCancel := context.WithCancel(ctx)
-			stopCancel := context.AfterFunc(session.op.ctx, callCancel)
-			defer func() {
-				stopCancel()
-				callCancel()
-			}()
-			return session.op.wrap(session.op.browserCall)(callCtx, name, args)
+			return session.op.wrap(session.op.browserCall)(ctx, name, args)
 		}
 	}
 	return nil, errors.New("browser tool is not offered")

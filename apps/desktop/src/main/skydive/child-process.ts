@@ -15,7 +15,6 @@ const FORCE_KILL_GRACE_MS = 3_000;
 
 export function spawnSkydiveChild(options: {
   readonly paths: ResolvedSkydiveBundlePaths;
-  readonly nodeExecPath?: string;
   readonly electronExecPath?: string;
   readonly hostAppPath?: string;
   readonly skipCompanionLaunch?: boolean;
@@ -43,40 +42,18 @@ export function spawnSkydiveChild(options: {
     }
   }
 
-  // Prefer Linger's bundled standalone Node binary (notarized inside the app
-  // bundle with disable-library-validation so third-party native addons like
-  // Silero VAD load cleanly under macOS Hardened Runtime), falling back to
-  // Electron with ELECTRON_RUN_AS_NODE=1 only when no standalone Node exists
-  // or when a caller explicitly specifies electronExecPath.
-  const useStandaloneNode = Boolean(
-    !options.electronExecPath &&
-    options.nodeExecPath &&
-    existsSync(options.nodeExecPath),
-  );
-  const execPath = useStandaloneNode
-    ? options.nodeExecPath!
-    : (options.electronExecPath ?? process.execPath);
-  const childEnv: NodeJS.ProcessEnv = {
-    ...process.env,
-    SKYDIVE_SETTINGS_ENABLED: "1",
-    ...(options.hostAppPath
-      ? { SKYDIVE_HOST_APP_PATH: options.hostAppPath }
-      : {}),
-  };
-  if (useStandaloneNode) {
-    for (const key of Object.keys(childEnv)) {
-      if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") {
-        delete childEnv[key];
-      }
-    }
-  } else {
-    childEnv.ELECTRON_RUN_AS_NODE = "1";
-  }
-
+  const execPath = options.electronExecPath ?? process.execPath;
   const child = spawn(execPath, args, {
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
-    env: childEnv,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      SKYDIVE_SETTINGS_ENABLED: "1",
+      ...(options.hostAppPath
+        ? { SKYDIVE_HOST_APP_PATH: options.hostAppPath }
+        : {}),
+    },
   });
 
   child.stderr?.setEncoding("utf8");
