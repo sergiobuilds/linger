@@ -121,7 +121,7 @@ func newWeightServer(t *testing.T) *weightServer {
 				fn()
 			}
 			_, _ = w.Write(data)
-		case r.URL.Path == libraryActions && r.Method == http.MethodPost:
+		case (r.URL.Path == libraryActions || r.URL.Path == lifecycleActions) && r.Method == http.MethodPost:
 			var request map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 				t.Error(err)
@@ -151,7 +151,11 @@ func newWeightServer(t *testing.T) *weightServer {
 					result = fmt.Sprintf(`{"type":"result","ok":true,"staged":%t,"switched":%t}`, req["stage_only"] == true, req["apply_staged"] == true)
 				}
 			}
-			_, _ = fmt.Fprintf(w, "{\"data\":%s}\n{\"exit_code\":0}\n", result)
+			exit := 0
+			if strings.Contains(result, `"type":"error"`) || strings.Contains(result, `"ok":false`) {
+				exit = 1
+			}
+			_, _ = fmt.Fprintf(w, "{\"data\":%s}\n{\"exit_code\":%d}\n", result, exit)
 		default:
 			s.mu.Unlock()
 			t.Errorf("unexpected %s", r.URL.Path)
@@ -515,7 +519,7 @@ func TestWeightUpdateChecksumRequoteRequiresFreshApproval(t *testing.T) {
 			l.commit(snap, true)
 			for _, lib := range []*Library{l, s.library(t, root)} {
 				u := lib.Snapshot().Models[0].WeightUpdate
-				if u.State != "paused" || u.RemainingDownloadBytes != full {
+				if u.State != "paused" || u.RemainingDownloadBytes != full || u.VerificationFailed == nil || !*u.VerificationFailed {
 					t.Fatalf("did not publish increased quote: %+v", u)
 				}
 				stale := Action{Name: tt.action, Model: weightModelID, TargetRevision: weightRevision, ApprovedDownloadBytes: &tt.budget}
@@ -1082,7 +1086,7 @@ func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
 				return true
 			}
 			err := s.beforeRestore(t.Context(), l)
-			if (err != nil) != (test == "status unavailable") || reads.Load() != 2 {
+			if (err != nil) != (test != "no longer offered") || reads.Load() != 2 {
 				t.Fatalf("restore=%v, status reads=%d", err, reads.Load())
 			}
 			g := l.weights.grants[weightModelID]
@@ -1099,10 +1103,140 @@ func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
 			s.mu.Lock()
 			s.status = stagedWeights(t, "idle")
 			s.mu.Unlock()
-			if err := s.beforeRestore(t.Context(), s.library(t, root)); err != nil {
+			restarted := s.library(t, root)
+			if test != "no longer offered" {
+				if err := s.beforeRestore(t.Context(), restarted); err == nil {
+					t.Fatal("a missing job and the same staged row let restore race an orphan")
+				}
+				if !restarted.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
+					t.Fatal("missing receipt permanently blocked owner Start")
+				}
+				if !restarted.waitWeightCommit(t.Context(), weightOtherID, time.Now().Add(time.Second)) {
+					t.Fatal("missing job blocked an unrelated load")
+				}
+				if _, next := restarted.weights.commit(); next.CommitID != g.CommitID {
+					t.Fatal("a missing receipt erased the original job")
+				}
+				s.mu.Lock()
+				s.onJob = nil
+				s.mu.Unlock()
+			}
+			if err := s.beforeRestore(t.Context(), restarted); err != nil {
 				t.Fatal(err)
 			}
 			s.expect(t, weightRequest(weightModelID, "apply_staged"))
 		})
+	}
+}
+
+func TestWeightUpdateOriginalReceiptRequiresTerminalEvidence(t *testing.T) {
+	const switched = `{"data":{"type":"result","ok":true,"switched":true}}` + "\n"
+	const intact = `{"data":{"type":"error","ok":false,"code":"INVALID_STATE","old_intact":true}}` + "\n"
+	for _, tc := range []struct{ name, stream, outcome string }{
+		{"missing exit", switched, "unknown"},
+		{"failure without exit", intact, "unknown"},
+		{"interrupted before commit", intact + `{"exit_code":1}`, "failed"},
+		{"success", switched + `{"exit_code":0}`, "success"},
+		{"conflicting exit", switched + `{"exit_code":1}`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.actions = []map[string]any{weightRequest(weightModelID, "apply_staged")}
+			var reads atomic.Int32
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/jobs/original/events" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				if reads.Add(1) == 1 {
+					_, _ = fmt.Fprint(w, strings.Split(tc.stream, "\n")[0]+"\n")
+				} else {
+					_, _ = fmt.Fprint(w, tc.stream)
+				}
+				return true
+			}
+			result, _ := followWeightJob(t.Context(), &kitJob{client: s.client, id: "original"}, true)
+			if result != tc.outcome || reads.Load() != 2 {
+				t.Fatalf("receipt %s after %d reads, want %s", result, reads.Load(), tc.outcome)
+			}
+		})
+	}
+}
+
+func TestWeightUpdateLateWarmupHonorsCurrentIntentOnce(t *testing.T) {
+	for _, name := range []string{"unchanged", "stopped", "different selection", "active request", "already loaded", "not selected", "stale job"} {
+		t.Run(name, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = weightStatus(t, "idle", nil)
+			root := t.TempDir()
+			l := s.library(t, root)
+			tool := l.currentTool()
+			tool.StateDirectory = filepath.Join(root, "state")
+			l.toolHandle = NewToolHandle(tool)
+			if name != "not selected" {
+				selected := weightModelID
+				if name == "different selection" {
+					selected = weightOtherID
+				}
+				if err := os.WriteFile(PlanFile(tool.StateDirectory), fmt.Appendf(nil, `{"model_id":%q}`, selected), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			gen := l.toolHandle.Generation()
+			l.weightRestore = &weightRestoreIntent{jobID: "original", request: lifecycleRequest{Action: "restore", Fallback: weightModelID}, gen: gen}
+			switch name {
+			case "stopped":
+				l.Act(t.Context(), Action{Name: ActionUnload, Model: weightModelID}, time.Now().Add(time.Second))
+			case "active request":
+				defer l.AcquireUse("localmodels-library/model")()
+			case "already loaded":
+				s.status = weightStatus(t, "loaded", nil)
+			case "stale job":
+				l.weightRestore.jobID = "other"
+			}
+			s.response = `{"schema":"localmodels.model-lifecycle/v1","result":{"restored":["` + weightModelID + `"]}}`
+			defer l.holdKit()()
+			for range 2 {
+				l.resumeWeightRestore(t.Context(), s.client, gen, weightModelID, "original")
+			}
+			if name == "unchanged" {
+				s.expect(t, map[string]any{"action": "restore", "fallback": weightModelID})
+			} else {
+				s.expect(t)
+			}
+		})
+	}
+}
+
+func TestWeightUpdateMissingReceiptDoesNotBlockOtherUpdate(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "idle")
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	missing := weightGrant{Revision: weightRevision, CommitID: strings.Repeat("d", 32), RetryAt: time.Now().Add(time.Minute)}
+	if err := l.weights.saveLocked(weightOtherID, missing); err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+	if _, g := l.weights.commit(); g.CommitID != missing.CommitID {
+		t.Fatalf("unrelated job discarded: %+v", g)
+	}
+}
+
+func TestWeightUpdateReceiptWriteFailurePreservesJobAndBacksOff(t *testing.T) {
+	s := newWeightServer(t)
+	l := s.library(t, t.TempDir())
+	w := l.weights
+	w.load()
+	g := weightGrant{Revision: weightRevision, CommitID: strings.Repeat("a", 32)}
+	if err := w.saveLocked(weightModelID, g); err != nil {
+		t.Fatal(err)
+	}
+	// A full or unwritable state volume must not trigger a receipt read loop.
+	w.path = t.TempDir()
+	l.finishWeightJob(weightModelID, g, true, true, "success")
+	if _, pending := w.commit(); pending.CommitID != g.CommitID || w.pending(l.now(), false) {
+		t.Fatalf("did not retain and defer original receipt: %+v", pending)
 	}
 }

@@ -568,6 +568,12 @@ export const localModelsMessages = defineMessages("localModels", {
   weightVerify:
     "Update needs verification · 0 B expected. Network access may be needed.",
   weightUpdate: "Update model",
+  weightHint: "Update · {size}",
+  weightShortHint: "Update",
+  weightResume: "Resume update",
+  weightVerificationFailed: "Verification failed · {size} to retry",
+  weightRequestFailed:
+    "Could not start this update. Check the latest model status.",
   weightPause: "Pause",
   weightPaused: "Model update paused · {size} left",
   weightQueued: "Queued until idle · {size} left",

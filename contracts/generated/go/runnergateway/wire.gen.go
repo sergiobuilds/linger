@@ -1918,6 +1918,7 @@ type LocalModelWeightUpdate struct {
 	RemainingDownloadBytes uint64 `json:"remaining_download_bytes"`
 	NetworkCost            string `json:"network_cost,omitempty"`
 	CanPause               *bool  `json:"can_pause,omitempty"`
+	VerificationFailed     *bool  `json:"verification_failed,omitempty"`
 	State                  string `json:"state"`
 }
 

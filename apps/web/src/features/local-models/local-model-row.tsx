@@ -39,6 +39,7 @@ import type {
   LocalModelsView,
 } from "./local-models-queries";
 import type { LocalModelStaticMetrics } from "./local-models-static-metrics-queries";
+import { WeightUpdate, type WeightAction } from "./weight-update";
 import { useSteadyModelDownload } from "./steady-download";
 import {
   blockedReason,
@@ -210,126 +211,6 @@ function DownloadProgress({
         />
       </span>
     </div>
-  );
-}
-
-type WeightAction = (
-  action: "update_weights" | "update_weights_any_network" | "pause_weights",
-  targetRevision: string,
-) => void;
-
-function WeightUpdate({
-  update,
-  disabled,
-  act,
-}: {
-  update: NonNullable<LocalModel["weight_update"]>;
-  disabled: boolean;
-  act: WeightAction;
-}) {
-  const t = useT();
-  const {
-    state,
-    target_revision: revision,
-    remaining_download_bytes: bytes,
-  } = update;
-  const descriptionId = useId();
-  // Use decimal units for data plans. Keep small partials visible and
-  // round up. The approval itself carries the exact number of bytes.
-  const size =
-    bytes >= 1_000_000_000
-      ? t(m.gigabytes, { value: Math.ceil(bytes / 100_000_000) / 10 })
-      : bytes >= 1_000_000
-        ? t(m.weightMegabytes, { value: Math.ceil(bytes / 100_000) / 10 })
-        : t(m.weightBytes, { value: bytes });
-  const labels = {
-    available: bytes ? t(m.weightAvailable, { size }) : t(m.weightVerify),
-    paused: t(m.weightPaused, { size }),
-    queued: t(m.weightQueued, { size }),
-    downloading: t(m.weightDownloading, { size }),
-    waiting_for_network: t(m.weightNetwork, { size }),
-    staged: t(m.weightReady),
-    applying: t(m.weightApplying),
-    disk_insufficient: t(m.weightDisk),
-    blocked: t(m.weightBlocked),
-    retrying: t(m.weightRetrying, { size }),
-    failed: bytes ? t(m.weightFailedDownload, { size }) : t(m.weightFailed),
-  };
-  const start =
-    state === "available" || state === "paused" || state === "failed";
-  const waiting = state === "waiting_for_network";
-  const limited =
-    waiting ||
-    (start &&
-      (update.network_cost === "unknown" || update.network_cost === "metered"));
-  const pause =
-    update.can_pause ||
-    state === "queued" ||
-    state === "downloading" ||
-    waiting ||
-    state === "retrying" ||
-    state === "staged";
-  const actionClass =
-    "min-h-6 rounded-sm text-left font-medium text-app-info underline-offset-2 hover:underline focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-50";
-  return (
-    <>
-      <span id={descriptionId} className="inline-flex flex-wrap gap-x-2">
-        <span>{labels[state]}</span>
-        {bytes > 0 && (state === "disk_insufficient" || state === "blocked") ? (
-          <span>{t(m.weightAvailable, { size })}</span>
-        ) : null}
-        {limited ? (
-          <span>
-            {t(
-              update.network_cost === "metered"
-                ? m.weightMetered
-                : m.weightUnknown,
-            )}
-          </span>
-        ) : null}
-      </span>
-      {start ? (
-        <button
-          type="button"
-          aria-describedby={descriptionId}
-          className={actionClass}
-          disabled={disabled}
-          onClick={() => act("update_weights", revision)}
-        >
-          {t(
-            limited
-              ? m.weightWait
-              : state === "paused"
-                ? m.actionResume
-                : state === "failed"
-                  ? commonMessages.retry
-                  : m.weightUpdate,
-          )}
-        </button>
-      ) : null}
-      {limited ? (
-        <button
-          type="button"
-          aria-describedby={descriptionId}
-          className={actionClass}
-          disabled={disabled}
-          onClick={() => act("update_weights_any_network", revision)}
-        >
-          {t(m.weightAnyNetwork)}
-        </button>
-      ) : null}
-      {pause ? (
-        <button
-          type="button"
-          aria-describedby={descriptionId}
-          className={actionClass}
-          disabled={disabled}
-          onClick={() => act("pause_weights", revision)}
-        >
-          {t(state === "staged" ? commonMessages.cancel : m.weightPause)}
-        </button>
-      ) : null}
-    </>
   );
 }
 
@@ -533,9 +414,10 @@ export function ModelRow({
               "load",
               m.retryModel,
             ] as const),
-      idle: resumable
-        ? ([m.actionResume, handlers.onLoad, "load", m.resumeModel] as const)
-        : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
+      idle:
+        resumable && !update
+          ? ([m.actionResume, handlers.onLoad, "load", m.resumeModel] as const)
+          : ([m.actionLoad, handlers.onLoad, "load", m.loadModel] as const),
       loaded: [m.actionUnload, handlers.onUnload, "unload", m.unloadModel],
       loading: null,
       unavailable: null,

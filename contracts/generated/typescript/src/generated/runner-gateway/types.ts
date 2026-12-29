@@ -3934,6 +3934,7 @@ export interface LocalModelWeightUpdate {
   remaining_download_bytes: NonNegativeInteger;
   network_cost?: "unmetered" | "metered" | "unknown";
   can_pause?: boolean;
+  verification_failed?: boolean;
   state:
     | "available"
     | "queued"

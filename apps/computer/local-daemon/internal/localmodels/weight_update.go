@@ -67,16 +67,18 @@ func weightOffer(raw json.RawMessage, model wire.LocalModel) *wire.LocalModelWei
 // last only for this process. An interrupted commit requires reconciliation
 // before a retry so a rolled-back target cannot cycle on every startup.
 type weightGrant struct {
-	Revision   string    `json:"revision"`
-	Approved   bool      `json:"approved"`
-	Limit      uint64    `json:"remaining_bytes"`
-	Staging    bool      `json:"staging,omitempty"`
-	Staged     bool      `json:"staged,omitempty"`
-	CommitID   string    `json:"commit_id,omitempty"`
-	Failures   int       `json:"failures,omitempty"`
-	RetryAt    time.Time `json:"retry_at,omitzero"`
-	anyNetwork bool
-	phase      string
+	Revision           string    `json:"revision"`
+	Approved           bool      `json:"approved"`
+	Limit              uint64    `json:"remaining_bytes"`
+	Staging            bool      `json:"staging,omitempty"`
+	Staged             bool      `json:"staged,omitempty"`
+	CommitID           string    `json:"commit_id,omitempty"`
+	Failures           int       `json:"failures,omitempty"`
+	RetryAt            time.Time `json:"retry_at,omitzero"`
+	VerificationFailed bool      `json:"verification_failed,omitempty"`
+	missingReceipt     bool
+	anyNetwork         bool
+	phase              string
 }
 
 type weightUpdates struct {
@@ -178,6 +180,8 @@ func (l *Library) projectWeights(snapshot *wire.LocalModelsSnapshot) {
 			} else if u.State == "staged" {
 				u.State = "available"
 			}
+		case g.missingReceipt:
+			u.State = "blocked"
 		case g.CommitID != "":
 			u.State = "applying"
 		case u.State == "disk_insufficient" || u.State == "blocked":
@@ -188,6 +192,9 @@ func (l *Library) projectWeights(snapshot *wire.LocalModelsSnapshot) {
 			u.State = "failed"
 		case !g.Approved || u.RemainingDownloadBytes > g.Limit:
 			u.State = "paused"
+			if g.VerificationFailed {
+				u.VerificationFailed = &g.VerificationFailed
+			}
 		case u.State == "staged" || u.State == "downloading":
 			continue
 		case g.phase != "":

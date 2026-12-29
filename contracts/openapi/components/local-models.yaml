@@ -844,6 +844,9 @@ components:
         can_pause:
           description: The owner can withdraw a pending approval, even when temporarily blocked.
           type: boolean
+        verification_failed:
+          description: The last attempt failed verification. Retrying needs approval for the current remaining bytes.
+          type: boolean
         state:
           type: string
           enum:

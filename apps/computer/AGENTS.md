@@ -346,9 +346,16 @@
     After submission the commit has its own bounded wait. Only startup
     restore and an explicit Start join it, never inference or voice.
     Reconnect to the same job after an interrupted response or restart.
-    If Kit lost the job, verify the current deployment before allowing
-    restore. Keep unresolved jobs pending and never replay an uncertain
-    commit. A confirmed rollback stops automatic attempts. Never unload
+    A missing receipt and an unchanged idle deployment still mean pending.
+    Keep the original ID across restarts. Fence automatic restore for that
+    model only, leaving explicit Start to Kit admission if the receipt is
+    missing. A late completion may warm the original selection once, after
+    rechecking its source, idle state and leases. Stop or a new selection
+    supersedes the request. Require both a switched result and a successful
+    exit to report success. An interrupted job that explicitly left the old
+    deployment intact needs a new approval. Surface checksum failures with
+    the current transfer quote. Never replay an uncertain commit. A confirmed
+    rollback stops automatic attempts. Never unload
     a model, change the selection, start a download during restore or
     fall back to a generic upgrade or cancel.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,

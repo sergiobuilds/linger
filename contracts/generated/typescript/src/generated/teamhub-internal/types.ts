@@ -3511,6 +3511,8 @@ export interface components {
       network_cost?: "unmetered" | "metered" | "unknown";
       /** @description The owner can withdraw a pending approval, even when temporarily blocked. */
       can_pause?: boolean;
+      /** @description The last attempt failed verification. Retrying needs approval for the current remaining bytes. */
+      verification_failed?: boolean;
       /** @enum {string} */
       state:
         | "available"

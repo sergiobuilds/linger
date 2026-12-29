@@ -438,6 +438,13 @@ computer` group. An absent model is downloadable unless the Computer refuses
   the current model and revision only. Metered and unknown networks offer
   waiting for an unmetered path or a one-transfer exception that expires on
   pause or daemon restart. A verified update waits for a stopped, idle model.
+  Distinguish starting the model from resuming the transfer. After a checksum
+  failure show the current retry size and require another explicit approval.
+  In direct chats, the sponsor's model button can also show an update hint
+  when its saved Pi selector, online Computer and owner-visible installed
+  model identify one engine and revision. Reuse the existing library query
+  and the same approval controls in Runtime settings. Opening the menu never
+  approves a download. Recheck the cached offer before submitting the action.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for an available owner library.

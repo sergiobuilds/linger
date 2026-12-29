@@ -4072,6 +4072,9 @@ export const runnerGatewayEnvelopeSchema = {
         can_pause: {
           type: "boolean",
         },
+        verification_failed: {
+          type: "boolean",
+        },
         state: {
           enum: [
             "available",

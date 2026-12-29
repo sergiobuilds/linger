@@ -128,6 +128,7 @@ type Library struct {
 	weights                     *weightUpdates
 	weightCancel                context.CancelFunc
 	weightCommit                chan struct{}
+	weightRestore               *weightRestoreIntent
 	weightModel, weightRevision string
 
 	stateDirectory     string
@@ -2015,6 +2016,12 @@ func (l *Library) act(ctx context.Context, action Action, deadline time.Time, ow
 		if u := l.toolHandle.updater; u != nil && !u.disabled {
 			return l.startKitSetup(ctx, deadline)
 		}
+	}
+	if owner && (action.Name == ActionUnload || action.Name == ActionRemove || action.Name == ActionLoad) {
+		// An explicit lifecycle choice supersedes deferred startup prewarming.
+		l.mu.Lock()
+		l.weightRestore = nil
+		l.mu.Unlock()
 	}
 	if err := l.toolHandle.activate(ctx, false); err != nil {
 		return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true

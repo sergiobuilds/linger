@@ -70,24 +70,43 @@ func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time
 			return false
 		}
 	}
-	pending, _ := l.weights.commit()
-	return pending == "" || id != "" && pending != id
+	// A surviving command may still be running on an older Kit. Never infer
+	// settlement from a 404. Only an explicit Start may use the installed
+	// model through Kit's normal load admission while we keep reconciling.
+	jobs := l.weights.commits()
+	return len(jobs) == 0 || id != "" && (jobs[id].CommitID == "" || jobs[id].missingReceipt)
 }
 
-// Only one offline commit can be outstanding on the supervised Kit.
+// A missing receipt fences its own model only. Process the oldest due
+// receipt first so an unreachable job cannot starve a newer one.
 func (w *weightUpdates) commit() (string, weightGrant) {
+	var model string
+	var first weightGrant
+	for id, g := range w.commits() {
+		if model == "" || g.RetryAt.Before(first.RetryAt) {
+			model, first = id, g
+		}
+	}
+	return model, first
+}
+
+func (w *weightUpdates) commits() map[string]weightGrant {
 	if w == nil {
-		return "", weightGrant{}
+		return nil
 	}
 	w.load()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	var jobs map[string]weightGrant
 	for id, g := range w.grants {
 		if g.CommitID != "" {
-			return id, g
+			if jobs == nil {
+				jobs = make(map[string]weightGrant)
+			}
+			jobs[id] = g
 		}
 	}
-	return "", weightGrant{}
+	return jobs
 }
 
 // StartWeightUpdates resumes owner-approved work off the startup and Run paths.
@@ -172,7 +191,10 @@ func (w *weightUpdates) pending(now time.Time, restore bool) bool {
 	ready := false
 	for _, g := range w.grants {
 		if g.CommitID != "" {
-			return restore || !now.Before(g.RetryAt)
+			if restore || !now.Before(g.RetryAt) {
+				return true
+			}
+			continue
 		}
 		if restore && (!g.Approved || !g.Staged && !g.Staging && g.Limit > 0) {
 			continue
@@ -251,11 +273,18 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 		l.weightModel, l.weightRevision = "", ""
 		l.mu.Unlock()
 	}()
-	if id, g := w.commit(); id != "" {
-		if restore || !l.now().Before(g.RetryAt) {
-			job := &kitJob{client: client, id: g.CommitID}
-			result := l.reconcileWeightCommit(ctx, job, id, g)
-			l.finishWeightJob(id, g, true, restore, result)
+	if id, g := w.commit(); id != "" && (restore || !l.now().Before(g.RetryAt)) {
+		job := &kitJob{client: client, id: g.CommitID}
+		result := l.reconcileWeightCommit(ctx, job, id, g)
+		l.finishWeightJob(id, g, true, true, result)
+		if !restore {
+			if result == "success" || result == "settled" {
+				l.resumeWeightRestore(ctx, client, gen, id, g.CommitID)
+			}
+			l.RefreshAsync()
+			if w.pending(l.now(), false) {
+				w.signal()
+			}
 		}
 		return
 	}
@@ -297,6 +326,10 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 		u := model.WeightUpdate
 		w.mu.Lock()
 		g, ok := w.grants[model.ID]
+		if g.CommitID != "" {
+			w.mu.Unlock()
+			continue
+		}
 		if ok && (model.State == "absent" || u != nil && u.TargetRevision != g.Revision) {
 			_ = w.saveLocked(model.ID, weightGrant{})
 		} else if u != nil && g.Approved && g.Staged && !restore && u.RemainingDownloadBytes <= g.Limit && (u.State == "available" || u.State == "paused") {
@@ -407,22 +440,24 @@ func (l *Library) runWeightJob(ctx context.Context, client *KitClient, gen uint6
 	l.finishWeightJob(id, g, apply, restore, result)
 }
 
-func (l *Library) finishWeightJob(id string, g weightGrant, apply, restore bool, result string) {
+func (l *Library) finishWeightJob(id string, g weightGrant, apply, suppressRefresh bool, result string) {
 	w := l.weights
 	w.mu.Lock()
 	if w.grants[id] == g {
 		g.phase = ""
 		g.Staging = !apply && (result == "unconfirmed" || result == "preempted")
-		if result != "unknown" {
+		g.missingReceipt = result == "missing"
+		if result != "unknown" && !g.missingReceipt {
 			g.CommitID = ""
 		}
 		switch {
-		case result == "unknown":
+		case result == "unknown" || g.missingReceipt:
 			g.RetryAt = l.now().Add(30 * time.Second)
-		case result == "unconfirmed" || result == "requote" || !apply && result == "failed" && g.anyNetwork:
+		case result == "unconfirmed" || result == "requote" || result == "checksum" || !apply && result == "failed" && g.anyNetwork:
 			// Never replay an uncertain operation, spend a metered exception
 			// again or charge for discarded bytes on a failed transfer.
 			g.Approved, g.anyNetwork = false, false
+			g.VerificationFailed = result == "checksum"
 		case result == "success" && apply || result == "settled":
 			g = weightGrant{}
 		case result == "success":
@@ -451,14 +486,21 @@ func (l *Library) finishWeightJob(id string, g weightGrant, apply, restore bool,
 		default:
 			g.stageFailed(l.now())
 		}
-		if err := w.saveLocked(id, g); err != nil && !apply {
-			// A storage error must not turn a failure into a hot retry loop.
-			w.grants[id] = weightGrant{Revision: g.Revision, Failures: 3}
+		if err := w.saveLocked(id, g); err != nil {
+			// Retain the durable job ID, but do not immediately wake the
+			// scheduler to reread a receipt we cannot save.
+			if apply {
+				prior := w.grants[id]
+				prior.RetryAt = l.now().Add(30 * time.Second)
+				w.grants[id] = prior
+			} else {
+				w.grants[id] = weightGrant{Revision: g.Revision, Failures: 3}
+			}
 		}
 	}
 	w.mu.Unlock()
 	slog.Info("local_models.weight_update_finished", "model", id, "apply", apply, "outcome", result)
-	if !restore {
+	if !suppressRefresh {
 		l.RefreshAsync()
 	}
 }
@@ -504,6 +546,7 @@ func (l *Library) reconcileWeightCommit(parent context.Context, job *kitJob, id 
 	if result != "unknown" || err != nil && !errors.Is(err, kitHTTPStatus(http.StatusNotFound)) {
 		return result
 	}
+	missing := errors.Is(err, kitHTTPStatus(http.StatusNotFound))
 	data, _, err := job.client.librarySnapshot(ctx)
 	if err != nil {
 		return "unknown"
@@ -516,9 +559,14 @@ func (l *Library) reconcileWeightCommit(parent context.Context, job *kitJob, id 
 		if row.ID != id || row.State != "idle" && row.State != "loaded" {
 			continue
 		}
-		if u := row.WeightUpdate; u == nil || u.TargetRevision != g.Revision {
+		u := row.WeightUpdate
+		if u == nil || u.TargetRevision != g.Revision {
 			return "settled"
-		} else if u.State != "downloading" {
+		}
+		if u.State != "downloading" {
+			if missing {
+				return "missing"
+			}
 			return "unconfirmed"
 		}
 	}
@@ -582,6 +630,7 @@ func followWeightJob(ctx context.Context, job *kitJob, apply bool) (string, erro
 			Switched   bool
 			Staged     bool
 			RolledBack bool `json:"rolled_back"`
+			OldIntact  bool `json:"old_intact"`
 		}
 		if json.Unmarshal(raw, &event) != nil {
 			return
@@ -597,10 +646,14 @@ func followWeightJob(ctx context.Context, job *kitJob, apply bool) (string, erro
 			}
 		case "error":
 			switch {
-			case !apply && (transferred || event.Code == "CHECKSUM_MISMATCH"):
+			case !apply && event.Code == "CHECKSUM_MISMATCH":
+				result = "checksum"
+			case !apply && transferred:
 				result = "requote"
 			case event.RolledBack:
 				result = "rolled_back"
+			case apply && event.OldIntact && event.Code == "INVALID_STATE":
+				result = "failed"
 			case event.Code == "JOB_RUNNING" || event.Code == "INVALID_STATE":
 				result = "busy"
 			case event.Code != "":
@@ -608,7 +661,7 @@ func followWeightJob(ctx context.Context, job *kitJob, apply bool) (string, erro
 			}
 		}
 	})
-	if err != nil || code != 0 && result == "success" {
+	if err != nil || code != 0 && result == "success" || apply && code == 0 && result != "success" {
 		return "unknown", err
 	}
 	return result, nil

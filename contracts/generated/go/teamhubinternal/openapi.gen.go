@@ -5379,6 +5379,9 @@ type LocalModelWeightUpdate struct {
 
 	// TargetRevision Opaque identity of the exact weight files the owner approved.
 	TargetRevision LocalModelWeightRevision `json:"target_revision"`
+
+	// VerificationFailed The last attempt failed verification. Retrying needs approval for the current remaining bytes.
+	VerificationFailed *bool `json:"verification_failed,omitempty"`
 }
 
 // LocalModelWeightUpdateNetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.

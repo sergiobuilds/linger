@@ -371,6 +371,32 @@ describe("LocalModelsPage", () => {
     );
   });
 
+  it("separates starting a stopped model from resuming its update", async () => {
+    const initial = withModel(labView(), "qwen3-coder-30b:Q4_K_M", {
+      state: "idle",
+      weight_update: {
+        state: "paused",
+        network_cost: "unmetered",
+        target_revision: "ab".repeat(32),
+        remaining_download_bytes: 12_582_912,
+      },
+    });
+    const f = setup([initial]);
+    await renderPage(f);
+    await findModels();
+    expect(
+      screen.getByRole("button", { name: "Start Qwen3 Coder 30B" }),
+    ).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Resume update" }));
+    await waitFor(() =>
+      expect(f.actions[0]?.body).toEqual({
+        action: "update_weights",
+        target_revision: "ab".repeat(32),
+        approved_download_bytes: 12_582_912,
+      }),
+    );
+  });
+
   it("binds weight consent, pause and resume to the running row without changing its selection", async () => {
     const id = "qwen4-35b-a3b:UD-Q4_K_XL";
     const revision =
@@ -441,14 +467,18 @@ describe("LocalModelsPage", () => {
     await screen.findByText("Updating model · 5.1 GB left");
     await consent("Pause", "pause_weights");
     publishSnapshot(fixture, update("paused", 5_096_552_544));
-    await consent("Resume", "update_weights", 5_096_552_544);
+    await consent("Resume update", "update_weights", 5_096_552_544);
     publishSnapshot(fixture, update("paused", 8 * 1024 * 1024, "metered"));
     await screen.findByText("Model update paused · 8.4 MB left");
     const allowMetered = "Use any network until paused or Linger restarts";
     await consent(allowMetered, "update_weights_any_network", 8 * 1024 * 1024);
     const approved = fixture.actions.length;
-    publishSnapshot(fixture, update("paused", 12 * 1024 * 1024, "metered"));
-    await screen.findByText("Model update paused · 12.6 MB left");
+    const retry = update("paused", 12 * 1024 * 1024, "metered");
+    retry.models.find(
+      (entry) => entry.model.id === id,
+    )!.model.weight_update!.verification_failed = true;
+    publishSnapshot(fixture, retry);
+    await screen.findByText("Verification failed · 12.6 MB to retry");
     expect(fixture.actions).toHaveLength(approved);
     await consent(allowMetered, "update_weights_any_network", 12 * 1024 * 1024);
     publishSnapshot(fixture, update("staged", 0));

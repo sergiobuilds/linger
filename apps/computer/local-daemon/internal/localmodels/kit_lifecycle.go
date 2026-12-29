@@ -97,14 +97,47 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 	var client *KitClient
 	// Kit may have pending resume entries even without a selected model.
 	// Reconcile an interrupted commit before either form of restore.
-	if pending, _ := l.weights.commit(); selected || pending != "" {
+	if jobs := l.weights.commits(); selected || len(jobs) > 0 {
 		defer l.holdKit()()
 		var err error
 		client, err = l.modelClient(ctx, tool, gen)
 		if err != nil {
 			return RestoreResult{}, err
 		}
-		err = l.beforeWeightRestore(ctx, client, gen)
+		// A missing receipt must not block a different selected model. Kit
+		// also considers pending resume entries, so explicitly exclude the
+		// unresolved ID from that pass.
+		var pending string
+		for id := range jobs {
+			if !selected || req.selectsOtherModel(tool.StateDirectory, id) {
+				req.Busy = append(req.Busy, id)
+			} else {
+				pending = id
+			}
+		}
+		if len(jobs) == 0 || pending != "" {
+			intent := &weightRestoreIntent{request: req, gen: gen}
+			l.mu.Lock()
+			l.weightRestore = intent
+			l.mu.Unlock()
+			err = l.beforeWeightRestore(ctx, client, gen)
+			_, grant := l.weights.commit()
+			if pending != "" {
+				grant = l.weights.commits()[pending]
+				if grant.CommitID == "" && ctx.Err() == nil {
+					err = nil
+				}
+			}
+			l.mu.Lock()
+			if l.weightRestore == intent {
+				if err != nil && ctx.Err() == nil && selected && grant.CommitID != "" {
+					intent.jobID = grant.CommitID
+				} else {
+					l.weightRestore = nil
+				}
+			}
+			l.mu.Unlock()
+		}
 		// Failed rows do not trigger job polling. Re-read status while Kit
 		// takes over pending loads from a previous owner.
 		if ctx.Err() == nil {
@@ -123,4 +156,100 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 	}
 	active := append(append([]string(nil), result.AlreadyHealthy...), result.Restored...)
 	return l.finishRestore(ctx, opts, tool.StateDirectory, planID, active, result)
+}
+
+// Keep only the startup request that was blocked by this exact receipt.
+// A new startup reads the persisted job ID and the current selection afresh.
+type weightRestoreIntent struct {
+	request lifecycleRequest
+	jobID   string
+	gen     uint64
+}
+
+func (r lifecycleRequest) selectsOtherModel(dir, pending string) bool {
+	if r.Selector == "" {
+		return r.Fallback != "" && r.Fallback != pending
+	}
+	_, selected, found := findDiskModelByPiModel(dir, r.Selector)
+	return found && selected.ID != pending
+}
+
+// A late receipt can complete the original warmup once. Never re-enter the
+// startup scheduler or replay other resume entries from this callback.
+func (l *Library) resumeWeightRestore(ctx context.Context, client *KitClient, gen uint64, id, jobID string) {
+	l.mu.Lock()
+	intent := l.weightRestore
+	if intent == nil || intent.jobID != jobID || intent.gen != gen {
+		l.mu.Unlock()
+		return
+	}
+	busy := l.weightBusyLocked(false)
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		if l.weightRestore == intent {
+			l.weightRestore = nil
+		}
+		l.mu.Unlock()
+	}()
+	if busy {
+		return
+	}
+	tool := l.currentTool()
+	if tool == nil || !l.lifecycleMu.TryLock() {
+		return
+	}
+	defer l.lifecycleMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, l.ensureLoadTimeout)
+	defer cancel()
+	unlock, err := AcquireOfflineLifecycleLock(ctx, tool.StateDirectory)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	check, cancelCheck := context.WithTimeout(ctx, l.statusTimeout)
+	defer cancelCheck()
+	data, _, err := client.librarySnapshot(check)
+	if err != nil {
+		return
+	}
+	snapshot, err := mapStatus(data, l.now())
+	if err != nil || !snapshot.Available {
+		return
+	}
+	req := intent.request
+	eligible := false
+	for _, row := range snapshot.Models {
+		if row.ID != id {
+			req.Busy = append(req.Busy, row.ID)
+			continue
+		}
+		eligible = row.State == "idle" && row.WeightUpdate == nil &&
+			(sameLocalPiModel(row.PiModel, req.Selector) || req.Selector == "" && req.Fallback == id)
+	}
+	if !eligible || l.weightBusy(ctx, gen) {
+		return
+	}
+	source := ReadOverlay(tool.StateDirectory)
+	if req.Selector != "" {
+		if !source.UsesLocalKit() || !sameLocalPiModel(source.RuntimeModel, req.Selector) {
+			return
+		}
+	} else if source != nil || readSavedPlanModelID(tool.StateDirectory) != id {
+		return
+	}
+	l.mu.Lock()
+	ready := l.weightRestore == intent && !l.weightBusyLocked(false) && ctx.Err() == nil
+	if ready {
+		l.weightRestore = nil
+	}
+	l.mu.Unlock()
+	if !ready {
+		return
+	}
+	var result RestoreResult
+	if err := tool.runLifecycle(ctx, client, l.environment, l.jobDirectory, req, &result); err == nil && len(result.Restored) > 0 {
+		l.runtimeChanged()
+		l.catalogChanged()
+	}
 }
