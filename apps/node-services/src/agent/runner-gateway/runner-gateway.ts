@@ -11,6 +11,7 @@ import type {
 } from "@linger/wire-contracts/runner-gateway/types";
 import { AgentRunnerLifecycle } from "./agent-runner-lifecycle.js";
 import {
+  LocalComputerOfflineError,
   type LocalPluginConfigureCommand,
   type LocalAgentRunnerManagement,
   type LocalBrowserConnectionCommand,
@@ -33,6 +34,7 @@ import {
 } from "./local-computer-management.js";
 import { RunnerCliCredentials } from "./runner-cli-credentials.js";
 import {
+  isServingConnection,
   RunnerConnections,
   type OutdatedComputerHello,
   type OutdatedComputerWelcome,
@@ -272,6 +274,20 @@ export class RunnerGateway
           model,
         );
       },
+      (endpoint) => {
+        const predicate = options.isLocalQueueDelegated;
+        if (!predicate) return false;
+        const connection = this.#connections.getConnection(endpoint.computerId);
+        // Evaluate on any live connected session (both "reconciling" and
+        // "ready") so operation reconciliation sees the replacement
+        // connection's true delegation policy before replaying starts.
+        if (!connection || !connection.connected) {
+          return false;
+        }
+        return predicate(endpoint, connection.connectionEpoch);
+      },
+      (endpoint) =>
+        this.#connections.getConnection(endpoint.computerId)?.connectionEpoch,
     );
     this.#computerTools = new RunnerComputerTools(context, owners);
     this.#localModels = new RunnerLocalModels(context, owners);
@@ -648,6 +664,18 @@ export class RunnerGateway
     work: ModelWork,
     signal: AbortSignal,
   ): Promise<ModelLease> {
+    // Reject external model-call acquisition until the Computer is connected
+    // and fully reconciled so calls cannot grab Node ModelQueue slots ahead of
+    // retained-operation adoption during a welcome/reconciliation window.
+    if (
+      !isServingConnection(this.#connections.getConnection(endpoint.computerId))
+    ) {
+      return Promise.reject(
+        new LocalComputerOfflineError(
+          "Local Computer is offline or not yet reconciled",
+        ),
+      );
+    }
     const resolved = resolveQueueEndpoint(
       endpoint.computerId,
       endpoint.runtimeType,

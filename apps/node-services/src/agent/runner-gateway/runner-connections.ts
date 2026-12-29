@@ -61,6 +61,7 @@ import type {
   RunnerGatewayContext,
   RunnerGatewayControllers,
   RunnerGatewayPeer,
+  RunnerGatewayWriteGuard,
 } from "./runner-gateway-context.js";
 import {
   assertRunnerHelloScope,
@@ -477,6 +478,7 @@ export class RunnerConnections {
       priorGitBash.daemonVersion === hello.daemon_version
         ? priorGitBash.enabled
         : false;
+    const disconnectController = new AbortController();
     const connection: ConnectedRunner = {
       connectionId: this.context.createId(),
       runnerId: hello.runner_id,
@@ -490,6 +492,8 @@ export class RunnerConnections {
       hello,
       capabilities: new Set(hello.capabilities),
       connectionEpoch,
+      disconnectController,
+      disconnectSignal: disconnectController.signal,
       pendingOperations,
       reportedActiveOperations: hello.active_operations,
       agentRunnerReconciliation,
@@ -506,15 +510,17 @@ export class RunnerConnections {
     };
     this.#connections.set(hello.runner_id, connection);
     if (previous?.connected) {
+      previous.connected = false;
+      previous.disconnectController.abort(new LocalComputerOfflineError());
       this.owners
         .queue()
         .rejectWaiters(previous.runnerId, new LocalComputerOfflineError());
       this.#rejectConnectionWaiters(previous);
       this.#clearHeartbeat(previous);
-      previous.connected = false;
       previous.peer.close(1012, "Runner connection replaced");
       this.owners.operations().expireInputReceipts(previous.runnerId);
     }
+    this.owners.operations().adoptRetainedLeasesOnReconnect(connection);
     this.owners.operations().wakeCapacityWaiters();
     return connection;
   }
@@ -1062,7 +1068,10 @@ export class RunnerConnections {
     await this.owners.operations().receiveOperation(connection, envelope);
   }
 
-  async sendToCurrentRunner(envelope: AgentToDaemonEnvelope): Promise<void> {
+  async sendToCurrentRunner(
+    envelope: AgentToDaemonEnvelope,
+    guardWrite?: RunnerGatewayWriteGuard,
+  ): Promise<void> {
     const runnerId = "runner_id" in envelope ? envelope.runner_id : undefined;
     const connection = runnerId ? this.#connections.get(runnerId) : undefined;
     if (!connection?.connected) {
@@ -1083,7 +1092,7 @@ export class RunnerConnections {
       );
     }
     try {
-      await this.send(connection, envelope);
+      await this.send(connection, envelope, guardWrite);
     } catch (error) {
       this.disconnect(connection);
       throw error;
@@ -1268,9 +1277,13 @@ export class RunnerConnections {
   async send(
     connection: ConnectedRunner,
     envelope: AgentToDaemonEnvelope,
+    guardWrite?: RunnerGatewayWriteGuard,
   ): Promise<void> {
     this.assertCurrentConnection(connection);
-    await connection.peer.send(parseAgentToDaemonEnvelope(envelope));
+    await connection.peer.send(
+      parseAgentToDaemonEnvelope(envelope),
+      guardWrite,
+    );
     if (envelope.type === "operation.start")
       this.owners
         .operations()
@@ -1416,6 +1429,7 @@ export class RunnerConnections {
   disconnect(connection: ConnectedRunner): void {
     this.#clearHeartbeat(connection);
     connection.connected = false;
+    connection.disconnectController.abort(new LocalComputerOfflineError());
     this.owners.operations().wakeCapacityWaiters();
     // Replacement already cleared input receipts and model waiters for the old
     // connection. A delayed close must preserve the current connection's work.
