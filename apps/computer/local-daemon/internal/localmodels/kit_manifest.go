@@ -270,11 +270,7 @@ func mustBuildProductionKitPublicKeys() map[string]ed25519.PublicKey {
 }
 
 func mustBuildProductionDesktopUpdatePublicKey() ed25519.PublicKey {
-	encoded := strings.TrimSpace(desktopUpdatePublicKeySPKIBase64)
-	if encoded == "" {
-		encoded = DefaultDesktopUpdatePublicKeySPKIBase64
-	}
-	pub, err := ParseEd25519SPKIBase64(encoded)
+	pub, err := ParseEd25519SPKIBase64(DefaultDesktopUpdatePublicKeySPKIBase64)
 	if err != nil {
 		panic("invalid built-in Desktop update Ed25519 public key: " + err.Error())
 	}

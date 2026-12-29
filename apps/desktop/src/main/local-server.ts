@@ -3582,8 +3582,9 @@ export class LocalServerModule implements Module {
     readonly serverUrl?: string;
     readonly localServer?: boolean;
   }): Promise<boolean> {
+    if (await this.#ownershipError(this.#options.home)) return false;
     const record = await this.#readRecord();
-    if (!record) return false;
+    if (!record || (await this.#ownershipError(record.home))) return false;
     const cfg = configOverride ?? this.#ctx?.config.get();
     if (cfg?.localServer === false) return false;
     if (cfg?.serverUrl && !sameOrigin(cfg.serverUrl, record.origin)) {
@@ -5922,6 +5923,7 @@ export class LocalServerModule implements Module {
     const windows = this.#ctx?.get<WindowManagerModule>("WindowManager");
     this.#acquireBusy();
     try {
+      await this.#assertOwnedHome(currentRecord.home);
       // Only a local deployment needs a live adapter to resume.
       const update = this.#sourceUpdate(currentRecord);
       const managed = await this.usesLocalModels(currentRecord.home);

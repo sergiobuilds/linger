@@ -203,6 +203,8 @@ const buildShellSeed = async () => {
   const seedDir = path.join(desktopDir, "dist", "seed");
   await rm(seedDir, { recursive: true, force: true });
   const target = daemonTargets.length === 1 ? daemonTargets[0] : undefined;
+  const flavor = resolveBuildFlavor(desktopDir);
+  const channel = flavor.overrides?.release?.defaultUpdateChannel ?? "stable";
   // Read working-tree distribution pins so build-time localmodels_version
   // overlays match the kit staged into the Shell while keeping Git HEAD hashes
   // for web/backend/node-native-deps.

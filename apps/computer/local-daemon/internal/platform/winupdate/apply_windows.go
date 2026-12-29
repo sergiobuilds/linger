@@ -35,9 +35,11 @@ const (
 	StopMarkerRelPath = `resources\stops-services`
 
 	stagedDirPrefix = ".linger-update-"
+	oldDirPrefix    = ".linger-old-"
 	maxConfigBytes  = 1 << 20
 )
 
+var dirPrefixPattern = regexp.MustCompile(`^\.[A-Za-z0-9._-]{1,62}-$`)
 var versionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$`)
 
 // Request describes a pre-staged Windows Desktop update to apply after the
@@ -589,6 +591,21 @@ type validatedRequest struct {
 	logPath      string
 }
 
+func validateDirPrefix(raw, fallback, field string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	if strings.Contains(trimmed, "..") || !dirPrefixPattern.MatchString(trimmed) {
+		return "", fmt.Errorf("%s must match ^\\.[A-Za-z0-9._-]{1,62}-$ without parent traversal", field)
+	}
+	return trimmed, nil
+}
+
+func hasStagedPrefixWith(name, lowerPrefix string) bool {
+	return strings.HasPrefix(strings.ToLower(name), lowerPrefix) && len(name) > len(lowerPrefix)
+}
+
 func validateRequest(req Request) (validatedRequest, error) {
 	if !versionPattern.MatchString(req.Version) {
 		return validatedRequest{}, fmt.Errorf("invalid update version %q", req.Version)
@@ -597,8 +614,7 @@ func validateRequest(req Request) (validatedRequest, error) {
 	if err != nil {
 		return validatedRequest{}, err
 	}
-	validatedOldPrefix, err := validateDirPrefix(req.OldDirPrefix, oldDirPrefix, "oldDirPrefix")
-	if err != nil {
+	if _, err := validateDirPrefix(req.OldDirPrefix, oldDirPrefix, "oldDirPrefix"); err != nil {
 		return validatedRequest{}, err
 	}
 	lowerStagedPrefix := strings.ToLower(validatedStagedPrefix)
@@ -633,9 +649,9 @@ func validateRequest(req Request) (validatedRequest, error) {
 	stagedParent := filepath.Dir(stagedDir)
 	var wrapperDir string
 	switch {
-	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefix(filepath.Base(stagedDir), lowerStagedPrefix):
+	case strings.EqualFold(stagedParent, parentDir) && hasStagedPrefixWith(filepath.Base(stagedDir), lowerStagedPrefix):
 		wrapperDir = ""
-	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefix(filepath.Base(stagedParent), lowerStagedPrefix):
+	case strings.EqualFold(filepath.Dir(stagedParent), parentDir) && hasStagedPrefixWith(filepath.Base(stagedParent), lowerStagedPrefix):
 		wrapperDir = stagedParent
 	default:
 		return validatedRequest{}, fmt.Errorf("stagedDir must live inside a sibling %s* folder beside installDir", validatedStagedPrefix)

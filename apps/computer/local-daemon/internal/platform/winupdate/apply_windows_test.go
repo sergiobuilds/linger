@@ -953,11 +953,14 @@ func TestApplyCustomFlavorDirPrefixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrapperDir := filepath.Join(parent, ".Linger-canary-update-0.2.4-canary.2")
-	stagedDir := filepath.Join(wrapperDir, "Linger")
-	if err := os.MkdirAll(stagedDir, 0o755); err != nil {
+	stagedDir := filepath.Join(wrapperDir, "Linger Canary")
+	if err := os.MkdirAll(filepath.Join(stagedDir, "resources", "launcher"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(stagedDir, "Linger.exe"), []byte("new-canary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stagedDir, "resources", "launcher", "Linger.exe"), []byte("canary-launcher"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -997,7 +1000,7 @@ func TestApplyCustomFlavorDirPrefixes(t *testing.T) {
 		}
 	}
 
-	// Custom canary prefixes succeed and create a .Linger-canary-old-* backup dir.
+	// Custom canary prefixes succeed and promote into versioned app-0.2.4-canary.2.
 	err := Apply(context.Background(), Request{
 		InstallDir:      installDir,
 		StagedDir:       stagedDir,
@@ -1010,21 +1013,20 @@ func TestApplyCustomFlavorDirPrefixes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply with custom prefixes failed: %v", err)
 	}
-	gotExe, err := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
+	gotExe, err := os.ReadFile(filepath.Join(installDir, "app-0.2.4-canary.2", "Linger.exe"))
 	if err != nil || string(gotExe) != "new-canary" {
-		t.Fatalf("expected new-canary Linger.exe, got %q (err=%v)", string(gotExe), err)
+		t.Fatalf("expected versioned new-canary Linger.exe, got %q (err=%v)", string(gotExe), err)
 	}
-	entries, err := os.ReadDir(parent)
+	gotLauncher, err := os.ReadFile(filepath.Join(installDir, "Linger.exe"))
+	if err != nil || string(gotLauncher) != "canary-launcher" {
+		t.Fatalf("expected synced outer canary-launcher Linger.exe, got %q (err=%v)", string(gotLauncher), err)
+	}
+	ptrBytes, err := os.ReadFile(filepath.Join(installDir, CurrentPointerFileName))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read current.json: %v", err)
 	}
-	var canaryOldDirs []string
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".Linger-canary-old-") {
-			canaryOldDirs = append(canaryOldDirs, entry.Name())
-		}
-	}
-	if len(canaryOldDirs) != 1 {
-		t.Fatalf("expected 1 .Linger-canary-old-* folder, got %v", canaryOldDirs)
+	ptr, err := ParseCurrentPointer(ptrBytes)
+	if err != nil || ptr.Version != "0.2.4-canary.2" {
+		t.Fatalf("expected current.json pointing to 0.2.4-canary.2, got %+v (err=%v)", ptr, err)
 	}
 }

@@ -30,11 +30,10 @@ Name "${PRODUCT_NAME}"
 Caption "$(SETUP_CAPTION)"
 BrandingText "${PRODUCT_NAME} ${VERSION}"
 OutFile "${OUTPUT}"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Linger"
 !define APP_DIR_NAME "app-${VERSION}"
 !define VERSION_DIR "$INSTDIR\${APP_DIR_NAME}"
 !define CURRENT_POINTER "$INSTDIR\current.json"
-InstallDir "$LOCALAPPDATA\Programs\Linger"
+InstallDir "$LOCALAPPDATA\Programs\${INSTALL_DIR_NAME}"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 ; Where installs from before the rename put the app, and the app id they
 ; named "Open at login" after. Only the stable upgrade below reads them.
@@ -423,6 +422,7 @@ Section "${PRODUCT_NAME}"
   Call CloseLinger
 !if ${ALLOW_LEGACY_MIGRATION} != 0
   Call RemoveLegacyInstall
+!endif
   ; Install into a versioned app-<version> folder so open handles inside older
   ; versions or legacy flat directories never block upgrades.
   StrCpy $Replacing 1

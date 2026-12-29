@@ -119,12 +119,12 @@ def verify_electron_archive(archive, root_name="Linger"):
     _verify_archive_entry(archive, app_dir + ELECTRON_MAIN)
 
 
-def verify_win_launcher_archive(archive):
+def verify_win_launcher_archive(archive, root_name="Linger"):
     """Exits unless the finished zip holds a non-empty bundled Windows thin launcher."""
-    _verify_archive_entry(archive, WIN_ARCHIVE_LAUNCHER)
+    _verify_archive_entry(archive, f"{root_name}/resources/launcher/Linger.exe")
 
 
-def verify_pwsh_archive(archive):
+def verify_pwsh_archive(archive, root_name="Linger"):
     """Exits unless the finished zip holds a non-empty bundled pwsh.exe."""
     _verify_archive_entry(archive, f"{root_name}/resources/runtime/pwsh/pwsh.exe")
 
@@ -298,8 +298,8 @@ def stage_app(version, electron_version, workdir, cache, flavor=STABLE_FLAVOR):
     write_icon(os.path.join(resources, "linger.ico"), flavor=flavor)
     os.rename(os.path.join(stage, "electron.exe"), os.path.join(stage, "Linger.exe"))
     shutil.copy(os.path.join(HERE, "resources.mjs"), workdir)
-    wintool(workdir, "node", "resources.mjs", "Linger/Linger.exe", "Linger/resources/linger.ico", version)
-    wintool(workdir, "node", "resources.mjs", "Linger/resources/launcher/Linger.exe", "Linger/resources/linger.ico", version)
+    wintool(workdir, "node", "resources.mjs", "Linger/Linger.exe", "Linger/resources/linger.ico", version, flavor.display_name)
+    wintool(workdir, "node", "resources.mjs", "Linger/resources/launcher/Linger.exe", "Linger/resources/linger.ico", version, flavor.display_name)
     return stage
 
 
@@ -402,13 +402,14 @@ def main():
             report(setup)
 
         def make_zip():
-            build_zip(stage, archive)
-            computer_tools.check_archive(archive, "Linger/resources/", "win32-x64")
-            verify_electron_archive(archive)
-            verify_win_launcher_archive(archive)
-            verify_teamhub_cli_archive(archive)
-            verify_pwsh_archive(archive)
-            verify_git_bash_archive(archive)
+            zip_root = flavor.windows.install_dir_name
+            build_zip(stage, archive, root_name=zip_root)
+            computer_tools.check_archive(archive, f"{zip_root}/resources/", "win32-x64")
+            verify_electron_archive(archive, root_name=zip_root)
+            verify_win_launcher_archive(archive, root_name=zip_root)
+            verify_teamhub_cli_archive(archive, root_name=zip_root)
+            verify_pwsh_archive(archive, root_name=zip_root)
+            verify_git_bash_archive(archive, root_name=zip_root)
             report(archive)
 
         # Both read the finalized stage folder and write distinct outputs.

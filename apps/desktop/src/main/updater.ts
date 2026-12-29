@@ -29,6 +29,7 @@ import {
   STAGED_METADATA_FILE,
   STAGED_PREFIX,
   clearStagedMetadata,
+  isValidStagedPrefix,
   normalizeCleanupPath,
   restorePersistedStagedUpdate,
   rmOptionsForPlatform,
@@ -295,6 +296,14 @@ export class UpdaterModule implements Module {
   readonly #unsubscribe: (() => void)[] = [];
 
   constructor(options: UpdaterOptions) {
+    if (
+      options.stagedPrefix !== undefined &&
+      !isValidStagedPrefix(options.stagedPrefix)
+    ) {
+      throw new RangeError(
+        `Invalid stagedPrefix: ${JSON.stringify(options.stagedPrefix)}`,
+      );
+    }
     this.#options = options;
   }
 
@@ -1208,6 +1217,13 @@ export class UpdaterModule implements Module {
           stagedDir: staged.path,
           version: staged.version,
           logPath,
+          ...(registryKey && registryKey !== DEFAULT_WINDOWS_UNINSTALL_KEY
+            ? { registryKey }
+            : {}),
+          ...(stagedPrefix !== STAGED_PREFIX
+            ? { stagedDirPrefix: stagedPrefix }
+            : {}),
+          ...(oldPrefix !== OLD_PREFIX ? { oldDirPrefix: oldPrefix } : {}),
           ...(options.relaunch !== undefined
             ? { relaunch: options.relaunch }
             : {}),
@@ -1555,6 +1571,7 @@ export class UpdaterModule implements Module {
       downloadDirectory: this.#options.downloadDirectory,
       platform: this.#options.platform,
       install: this.#options.install,
+      stagedPrefix: this.#stagedPrefix(),
       ...(this.#ctx?.log ? { log: this.#ctx.log } : {}),
     });
     if (!restored || this.#generation !== generation || this.#staged) return;

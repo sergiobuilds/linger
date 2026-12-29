@@ -13,6 +13,12 @@ import {
   hostedDiagnosticsUploadUrl,
   hostedSetupTelemetryUrl,
 } from "./diagnostics-upload-url.mjs";
+import {
+  desktopFlavorDefines,
+  localInstallationFlavorDefines,
+  resolveBuildFlavor,
+  resolveBuildUpdatePublicKey,
+} from "./flavor.mjs";
 import { stageBundledLocalmodelsKit } from "./stage-bundled-localmodels-kit.mjs";
 
 // Some bundled dependencies still call require().
@@ -72,6 +78,8 @@ export function desktopEsbuildConfigs({
       __BUNDLED_CHANGELOG__: JSON.stringify(bundledChangelog),
       __HOSTED_DIAGNOSTICS_UPLOAD_URL__: JSON.stringify(diagnosticsUploadUrl),
       __HOSTED_SETUP_TELEMETRY_URL__: JSON.stringify(setupTelemetryUrl),
+      ...desktopFlavorDefines(flavor, updatePublicKey),
+      __DESKTOP_UPDATE_PUBLIC_KEY__: JSON.stringify(updatePublicKey),
     },
     logLevel: "warning",
   };

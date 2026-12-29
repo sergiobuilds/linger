@@ -435,6 +435,10 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
   };
   const localServer = new LocalServerModule({
     home,
+    allowLegacyMigration: DESKTOP_FLAVOR.allowLegacyMigration,
+    flavorId: DESKTOP_FLAVOR.id,
+    flavorDisplayName: DESKTOP_FLAVOR.displayName,
+    forbiddenHomes,
     isOnline: () => net.isOnline(),
     daemonDirectory,
     daemonExecutable: activeDaemonExecutable,
@@ -754,7 +758,7 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       return { failed: updater.lastCheckFailed() };
     },
     onManifestMissing: async ({ channel, background }) => {
-      if (channel === "stable") {
+      if (channel === DESKTOP_FLAVOR.release.defaultUpdateChannel) {
         await updater.check({ background });
         return { failed: updater.lastCheckFailed() };
       }

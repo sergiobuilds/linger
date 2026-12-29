@@ -484,7 +484,7 @@ export class DesktopIpcModule implements Module {
       return {
         shellVersion,
         appVersion,
-        channel: cfg.updateChannel ?? "stable",
+        channel: effectiveUpdateChannel(cfg),
         ...(cfg.lastSeenChangelogVersion
           ? { lastSeenChangelogVersion: cfg.lastSeenChangelogVersion }
           : {}),
