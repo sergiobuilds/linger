@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
@@ -458,7 +461,7 @@ func (l *Library) finishWeightJob(id string, g weightGrant, apply, suppressRefre
 		switch {
 		case result == "unknown" || g.missingReceipt:
 			g.RetryAt = l.now().Add(30 * time.Second)
-		case result == "unconfirmed" || result == "requote" || result == "checksum" || !apply && result == "failed" && g.anyNetwork:
+		case result == "not_delivered" || result == "unconfirmed" || result == "requote" || result == "checksum" || !apply && result == "failed" && g.anyNetwork:
 			// Never replay an uncertain operation, spend a metered exception
 			// again or charge for discarded bytes on a failed transfer.
 			g.Approved, g.anyNetwork = false, false
@@ -531,7 +534,23 @@ func (l *Library) applyWeightJob(job *kitJob, id string, g weightGrant) string {
 	ctx, cancel := context.WithTimeout(l.ctx, weightCommitTimeout)
 	defer cancel()
 	req := map[string]any{"action": "upgrade_variant", "model": id, "target_model": id, "target_revision": g.Revision, "apply_staged": true}
-	if err := job.submit(ctx, libraryActions, req); err != nil {
+	// Only the original POST can prove non-delivery. Match its actual dial
+	// failure and rule out any assigned connection, including a reused one.
+	// A later receipt lookup cannot reconstruct this evidence after restart.
+	var connected atomic.Bool
+	var failedDial atomic.Pointer[net.OpError]
+	submit := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		ConnectDone: func(_, _ string, err error) {
+			if op, ok := err.(*net.OpError); ok && op.Op == "dial" && !op.Timeout() {
+				failedDial.Store(op)
+			}
+		},
+	})
+	if err := job.submit(submit, libraryActions, req); err != nil {
+		if dial := failedDial.Load(); dial != nil && errors.Is(err, dial) && !connected.Load() && ctx.Err() == nil {
+			return "not_delivered"
+		}
 		// Even when the acceptance response was lost, use the rest of
 		// the commit window to observe the same server job.
 		slog.Debug("local_models.weight_commit_receipt_missing", "model", id)

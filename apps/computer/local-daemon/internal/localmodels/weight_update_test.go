@@ -927,6 +927,89 @@ func TestWeightUpdateRestoreProbeBudgetEndsAtSubmission(t *testing.T) {
 	}
 }
 
+func TestWeightUpdateRefusedSubmission(t *testing.T) {
+	for _, scenario := range []string{"refused", "untraced dial", "accepted before refused dial", "newer job"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = stagedWeights(t, "idle")
+			root := t.TempDir()
+			l := s.library(t, root)
+			approveWeight(t, l, ActionUpdateWeights, weightModelID)
+			closed := httptest.NewServer(http.NotFoundHandler())
+			closed.Close()
+			next := strings.Repeat("f", 32)
+			var posts, reads atomic.Int32
+			var first string
+			rt := s.client.http.Transport
+			s.client.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/jobs/") && posts.Load() == 1 {
+					reads.Add(1)
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				}
+				if r.Method != http.MethodPost || posts.Add(1) != 1 {
+					return rt.RoundTrip(r)
+				}
+				first = r.Header.Get("X-LocalModels-Request")
+				// Produce a real failed TCP dial, including after a delivered
+				// POST to make sure a later dial cannot erase that receipt.
+				ctx := r.Context()
+				switch scenario {
+				case "untraced dial":
+					ctx = t.Context()
+				case "accepted before refused dial":
+					resp, err := rt.RoundTrip(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp.Body.Close()
+				case "newer job":
+					w := l.weights
+					w.mu.Lock()
+					g := w.grants[weightModelID]
+					g.CommitID = next
+					err := w.saveLocked(weightModelID, g)
+					w.mu.Unlock()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				req := r.Clone(ctx)
+				req.URL.Host = strings.TrimPrefix(closed.URL, "http://")
+				req.Body, _ = r.GetBody()
+				return rt.RoundTrip(req)
+			})
+			s.check(t, l, true)
+			restarted := s.library(t, root)
+			s.check(t, restarted, true)
+			s.check(t, restarted, false)
+			_, g := restarted.weights.commit()
+			if posts.Load() != 1 || first == "" {
+				t.Fatalf("unexpected submissions: %d", posts.Load())
+			}
+			switch scenario {
+			case "refused":
+				if reads.Load() != 0 || g.CommitID != "" || !restarted.waitWeightCommit(t.Context(), weightModelID, time.Now()) {
+					t.Fatalf("refused dial fenced Start: reads=%d grant=%+v", reads.Load(), g)
+				}
+				if state := restarted.Snapshot().Models[0].WeightUpdate.State; state != "paused" {
+					t.Fatalf("expected fresh approval, got %s", state)
+				}
+				approveWeight(t, restarted, ActionUpdateWeights, weightModelID)
+				s.check(t, restarted, false)
+				s.expect(t, weightRequest(weightModelID, "apply_staged"))
+			case "newer job":
+				if g.CommitID != next {
+					t.Fatalf("lost newer job: %+v", g)
+				}
+			default:
+				if g.CommitID != first || reads.Load() == 0 || restarted.waitWeightCommit(t.Context(), weightModelID, time.Now()) {
+					t.Fatalf("ambiguous delivery lost original receipt: %+v", g)
+				}
+			}
+		})
+	}
+}
+
 func TestWeightUpdateRecoverLostReceiptAcrossRestart(t *testing.T) {
 	s := newWeightServer(t)
 	s.status = stagedWeights(t, "idle")

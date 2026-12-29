@@ -343,6 +343,9 @@
     restore. Recheck immediately on idle transitions and after unload
     fences clear. A startup probe can time out or yield to foreground work
     without consuming approval. Persist the Kit job ID before submission.
+    When the original POST fails on the very same traced dial and never
+    acquired a connection, release only that pending ID and require a new
+    approval. Never infer non-delivery after a restart or from a lookup.
     After submission the commit has its own bounded wait. Only startup
     restore and an explicit Start join it, never inference or voice.
     Reconnect to the same job after an interrupted response or restart.
