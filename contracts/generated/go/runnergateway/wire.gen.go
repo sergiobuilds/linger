@@ -1916,6 +1916,7 @@ func (LocalModelPressureWarning) RequiredFields() []string { return []string{"le
 type LocalModelWeightUpdate struct {
 	TargetRevision         string `json:"target_revision"`
 	RemainingDownloadBytes uint64 `json:"remaining_download_bytes"`
+	NetworkCost            string `json:"network_cost,omitempty"`
 	CanPause               *bool  `json:"can_pause,omitempty"`
 	State                  string `json:"state"`
 }

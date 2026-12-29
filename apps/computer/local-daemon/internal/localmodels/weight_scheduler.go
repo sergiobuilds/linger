@@ -5,7 +5,45 @@ import (
 	"encoding/json"
 	"log/slog"
 	"time"
+
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
+
+// A status transition may arrive before the unload has released its own
+// preemption fence or ensure turn. Check again after releasing both.
+func (l *Library) resumeIdleWeightUpdate(id string) {
+	if l.weights == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	row := l.rowLocked(func(m wire.LocalModel) bool { return m.ID == id })
+	if row != nil && row.State == "idle" && row.WeightUpdate != nil && row.WeightUpdate.State == "staged" {
+		l.weights.signal()
+	}
+}
+
+// Only an explicit Start waits for an already submitted offline transaction.
+// Its foreground fence prevents another commit from starting in between.
+// Inference and voice never join this wait.
+func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time.Time) bool {
+	l.mu.Lock()
+	done := l.weightCommit
+	same := l.weightModel == id
+	l.mu.Unlock()
+	if done == nil || !same {
+		return true
+	}
+	wait, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	select {
+	case <-done:
+		return wait.Err() == nil
+	case <-wait.Done():
+	case <-l.ctx.Done():
+	}
+	return false
+}
 
 // StartWeightUpdates resumes owner-approved work off the startup and Run paths.
 // Only the resident Daemon starts this loop. No grants means no Kit polling.
@@ -21,6 +59,18 @@ func (l *Library) StartWeightUpdates(ctx context.Context) {
 		stop := context.AfterFunc(l.ctx, cancel)
 		defer stop()
 		w.load()
+		// A platform probe for an unrelated offer must not hold up a
+		// short idle window. Keep hint sampling off the job loop.
+		l.wg.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-w.observe:
+					l.sampleNetworkCost(ctx)
+				}
+			}
+		})
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -141,6 +191,10 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 	defer func() {
 		l.mu.Lock()
 		l.weightCancel = nil
+		if l.weightCommit != nil {
+			close(l.weightCommit)
+			l.weightCommit = nil
+		}
 		l.weightModel, l.weightRevision = "", ""
 		l.mu.Unlock()
 	}()
@@ -154,7 +208,14 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 	if err != nil {
 		return
 	}
-	for _, model := range snapshot.Models {
+	// Commit verified rows before considering a new transfer for another
+	// model. Network checks and downloads can outlast an idle window.
+	ready := 0
+	for i, model := range snapshot.Models {
+		if model.State == "idle" && model.WeightUpdate != nil && model.WeightUpdate.State == "staged" {
+			snapshot.Models[ready], snapshot.Models[i] = model, snapshot.Models[ready]
+			ready++
+		}
 		if model.State == "loading" || model.State == "downloading" {
 			return
 		}
@@ -199,7 +260,7 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 		if apply && model.State != "idle" || !apply && (restore || g.Staged || u.State != "available" && u.State != "paused") {
 			continue
 		}
-		if !apply && !g.anyNetwork && !w.unmetered(ctx) {
+		if !apply && !g.anyNetwork && l.sampleNetworkCost(ctx) != "unmetered" {
 			w.mu.Lock()
 			changed := w.grants[model.ID] == g && g.phase != "waiting_for_network"
 			if changed {
@@ -256,6 +317,7 @@ func (l *Library) runWeightJob(ctx context.Context, client *KitClient, gen uint6
 	l.mu.Lock()
 	busy = busy || l.weightBusyLocked(restore) || ctx.Err() != nil
 	if apply && !busy {
+		l.weightCommit = make(chan struct{})
 		l.weightCancel = nil
 	}
 	l.mu.Unlock()
@@ -279,6 +341,9 @@ func (l *Library) runWeightJob(ctx context.Context, client *KitClient, gen uint6
 			w.signal()
 		case result == "busy" || result == "preempted":
 			g.Approved = true
+			if !apply && !g.anyNetwork && result == "preempted" && (w.cost == "metered" || w.cost == "unknown") {
+				g.phase = "waiting_for_network"
+			}
 			if apply {
 				g.Failures = 0
 				g.Staged = true
@@ -354,7 +419,7 @@ func (l *Library) transferWeights(ctx context.Context, client *KitClient, gen ui
 				case <-run.Done():
 					return
 				case <-ticker.C:
-					if l.weightBusy(run, gen) || (!g.anyNetwork && !l.weights.unmetered(run)) {
+					if l.weightBusy(run, gen) || (!g.anyNetwork && l.sampleNetworkCost(run) != "unmetered") {
 						cancel()
 						return
 					}

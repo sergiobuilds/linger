@@ -3932,6 +3932,7 @@ export interface LocalModelBaselineComparison {
 export interface LocalModelWeightUpdate {
   target_revision: string;
   remaining_download_bytes: NonNegativeInteger;
+  network_cost?: "unmetered" | "metered" | "unknown";
   can_pause?: boolean;
   state:
     | "available"

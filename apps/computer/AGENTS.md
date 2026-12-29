@@ -327,12 +327,18 @@
     approvals beside the jobs directory in private `weight-approvals.json`.
     Neither app nor Kit updates grant download permission. Only a confirmed
     unmetered connection or a separate, process-local owner exception permits
-    preparation. Foreground work preempts preparation with a revision-bound
+    preparation, even for zero remaining bytes without a verified receipt.
+    The UI cost hint is advisory. Check the current OS path again at start
+    and during transfer. NetworkManager guesses remain unknown. On macOS
+    use the signed helper's headless network mode when present. A pause or
+    Daemon restart drops the exception. Foreground work preempts preparation with a revision-bound
     pause that keeps partial files. Recheck Kit status before every action.
     Kit owns reuse, disk admission, verification, mutual exclusion and rollback
     through first healthy load. Only a verified, idle row may receive
     `apply_staged`, including one offline attempt before normal startup
-    restore. Never unload a model, change the selection, start a download
+    restore. Recheck immediately on idle transitions and after unload
+    fences clear. Only an explicit Start waits for an already submitted
+    commit. Never unload a model, change the selection, start a download
     during restore or fall back to a generic upgrade or cancel. Consume
     consent before commit so an ambiguous outcome cannot restart a failed
     update on the next launch.

@@ -837,6 +837,10 @@ components:
           type: integer
           format: int64
           minimum: 0
+        network_cost:
+          description: Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+          type: string
+          enum: [unmetered, metered, unknown]
         can_pause:
           description: The owner can withdraw a pending approval, even when temporarily blocked.
           type: boolean

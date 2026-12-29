@@ -63,6 +63,8 @@ const (
 type Options struct {
 	// WeightUpdatePath stores revision-specific approvals only in the resident Daemon.
 	WeightUpdatePath string
+	// NetworkCostHelper resolves the optional signed macOS network path probe.
+	NetworkCostHelper func() string
 	// StateDirectory locates the managed Pi profile even without a local installation.
 	StateDirectory string
 	// Tool is nil on a Computer the installer gave no localmodels tool.
@@ -125,6 +127,7 @@ type Options struct {
 type Library struct {
 	weights                     *weightUpdates
 	weightCancel                context.CancelFunc
+	weightCommit                chan struct{}
 	weightModel, weightRevision string
 
 	stateDirectory     string
@@ -333,7 +336,7 @@ func New(options Options) *Library {
 	}
 	initialTool := handle.Current()
 	library := &Library{
-		weights:        newWeightUpdates(options.WeightUpdatePath),
+		weights:        newWeightUpdates(options.WeightUpdatePath, options.NetworkCostHelper),
 		stateDirectory: options.StateDirectory, remote: make(map[string]*remoteLoad), remoteChecks: make(map[string]chan struct{}),
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
@@ -1914,6 +1917,19 @@ func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wir
 		}
 	}
 	l.downloadTracker.prune(activeDownloads)
+	if l.weights != nil && snapshot.Available {
+		for _, row := range snapshot.Models {
+			u := row.WeightUpdate
+			if row.State != "idle" || u == nil || u.State != "staged" {
+				continue
+			}
+			prev := l.rowLocked(func(m wire.LocalModel) bool { return m.ID == row.ID })
+			if prev == nil || prev.State != "idle" || prev.WeightUpdate == nil || prev.WeightUpdate.State != "staged" || prev.WeightUpdate.TargetRevision != u.TargetRevision {
+				l.weights.signal()
+				break
+			}
+		}
+	}
 	l.current = &snapshot
 	if snapshot.Available {
 		l.lastRefreshAt = l.now()
@@ -1985,6 +2001,10 @@ func (l *Library) startKitSetup(ctx context.Context, deadline time.Time) (*wire.
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
+	return l.act(ctx, action, deadline, true)
+}
+
+func (l *Library) act(ctx context.Context, action Action, deadline time.Time, owner bool) (*wire.LocalModelActionRefusal, bool) {
 	if action.Name == ActionUpdateWeights || action.Name == ActionUpdateWeightsAnyNetwork || action.Name == ActionPauseWeights {
 		if ctx.Err() != nil || !time.Now().Before(deadline) {
 			return nil, false
@@ -2030,6 +2050,9 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
 		defer l.beginUserPrefetchPreemption()()
+		if owner && !l.waitWeightCommit(ctx, action.Model, deadline) {
+			return nil, false
+		}
 		return l.startLoad(ctx, action, deadline, false)
 	case ActionUpgradeEngine:
 		defer l.beginUserPrefetchPreemption()()
@@ -2041,6 +2064,9 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		}
 		return l.runAction(ctx, action, deadline)
 	case ActionUnload, ActionRemove:
+		if action.Name == ActionUnload {
+			defer l.resumeIdleWeightUpdate(action.Model)
+		}
 		defer l.beginUserPrefetchPreemption()()
 		l.mu.Lock()
 		delete(l.pendingEngineUpgrades, action.Model)
@@ -3389,7 +3415,7 @@ func (l *Library) loadWithMode(ctx context.Context, id, state string, skipPreloa
 		if skipPreloadRefresh {
 			refusal, answered = l.startLoad(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), true)
 		} else {
-			refusal, answered = l.Act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout))
+			refusal, answered = l.act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), false)
 		}
 		if !answered {
 			if err := ctx.Err(); err != nil {
@@ -3955,6 +3981,7 @@ func (l *Library) sweepIdleModels() {
 }
 
 func (l *Library) idleUnloadOne(id string, ensure *ensureLoad) {
+	defer l.resumeIdleWeightUpdate(id)
 	defer func() { <-ensure.turn }()
 	l.mu.Lock()
 	if l.closed || l.current == nil || !l.current.Available {

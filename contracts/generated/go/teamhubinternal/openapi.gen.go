@@ -1652,6 +1652,27 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelWeightUpdateNetworkCost.
+const (
+	Metered   LocalModelWeightUpdateNetworkCost = "metered"
+	Unknown   LocalModelWeightUpdateNetworkCost = "unknown"
+	Unmetered LocalModelWeightUpdateNetworkCost = "unmetered"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelWeightUpdateNetworkCost enum.
+func (e LocalModelWeightUpdateNetworkCost) Valid() bool {
+	switch e {
+	case Metered:
+		return true
+	case Unknown:
+		return true
+	case Unmetered:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelWeightUpdateState.
 const (
 	LocalModelWeightUpdateStateApplying          LocalModelWeightUpdateState = "applying"
@@ -5349,13 +5370,19 @@ type LocalModelWeightRevision = string
 // LocalModelWeightUpdate A same-tier update on an installed managed model, visible only to its owner.
 type LocalModelWeightUpdate struct {
 	// CanPause The owner can withdraw a pending approval, even when temporarily blocked.
-	CanPause               *bool                       `json:"can_pause,omitempty"`
-	RemainingDownloadBytes int64                       `json:"remaining_download_bytes"`
-	State                  LocalModelWeightUpdateState `json:"state"`
+	CanPause *bool `json:"can_pause,omitempty"`
+
+	// NetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+	NetworkCost            *LocalModelWeightUpdateNetworkCost `json:"network_cost,omitempty"`
+	RemainingDownloadBytes int64                              `json:"remaining_download_bytes"`
+	State                  LocalModelWeightUpdateState        `json:"state"`
 
 	// TargetRevision Opaque identity of the exact weight files the owner approved.
 	TargetRevision LocalModelWeightRevision `json:"target_revision"`
 }
+
+// LocalModelWeightUpdateNetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+type LocalModelWeightUpdateNetworkCost string
 
 // LocalModelWeightUpdateState defines model for LocalModelWeightUpdate.State.
 type LocalModelWeightUpdateState string

@@ -30,6 +30,7 @@ import {
   modelIssue,
   type ModelIssue,
 } from "./local-model-details";
+import { engineNameCopy } from "./local-model-engine";
 import { blockedStatusMessage } from "./local-models-copy";
 import { localModelsMessages as m } from "./local-models.messages";
 import type {
@@ -232,70 +233,103 @@ function WeightUpdate({
     target_revision: revision,
     remaining_download_bytes: bytes,
   } = update;
-  // Data plans are billed in decimal GB. Round up so approval covers the transfer.
-  const size = t(m.gigabytes, { value: Math.ceil(bytes / 100_000_000) / 10 });
+  const descriptionId = useId();
+  // Use decimal units for data plans. Keep small partials visible and
+  // round up. The approval itself carries the exact number of bytes.
+  const size =
+    bytes >= 1_000_000_000
+      ? t(m.gigabytes, { value: Math.ceil(bytes / 100_000_000) / 10 })
+      : bytes >= 1_000_000
+        ? t(m.weightMegabytes, { value: Math.ceil(bytes / 100_000) / 10 })
+        : t(m.weightBytes, { value: bytes });
   const labels = {
-    available: bytes ? t(m.weightAvailable, { size }) : t(m.weightOnDisk),
-    paused: bytes ? t(m.weightPaused, { size }) : t(m.weightOnDisk),
-    queued: t(m.weightQueued),
+    available: bytes ? t(m.weightAvailable, { size }) : t(m.weightVerify),
+    paused: t(m.weightPaused, { size }),
+    queued: t(m.weightQueued, { size }),
     downloading: t(m.weightDownloading, { size }),
     waiting_for_network: t(m.weightNetwork, { size }),
     staged: t(m.weightReady),
     applying: t(m.weightApplying),
     disk_insufficient: t(m.weightDisk),
     blocked: t(m.weightBlocked),
-    retrying: t(m.weightRetrying),
+    retrying: t(m.weightRetrying, { size }),
     failed: bytes ? t(m.weightFailedDownload, { size }) : t(m.weightFailed),
   };
   const start =
     state === "available" || state === "paused" || state === "failed";
+  const waiting = state === "waiting_for_network";
+  const limited =
+    waiting ||
+    (start &&
+      (update.network_cost === "unknown" || update.network_cost === "metered"));
   const pause =
     update.can_pause ||
     state === "queued" ||
     state === "downloading" ||
-    state === "waiting_for_network" ||
+    waiting ||
     state === "retrying" ||
     state === "staged";
+  const actionClass =
+    "min-h-6 rounded-sm text-left font-medium text-app-info underline-offset-2 hover:underline focus-visible:outline-2 disabled:pointer-events-none disabled:opacity-50";
   return (
-    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/40 pt-3 text-xs text-muted-foreground">
-      <span className="mr-auto">{labels[state]}</span>
+    <>
+      <span id={descriptionId} className="inline-flex flex-wrap gap-x-2">
+        <span>{labels[state]}</span>
+        {bytes > 0 && (state === "disk_insufficient" || state === "blocked") ? (
+          <span>{t(m.weightAvailable, { size })}</span>
+        ) : null}
+        {limited ? (
+          <span>
+            {t(
+              update.network_cost === "metered"
+                ? m.weightMetered
+                : m.weightUnknown,
+            )}
+          </span>
+        ) : null}
+      </span>
       {start ? (
-        <Button
-          size="compact"
-          tone="secondary"
+        <button
+          type="button"
+          aria-describedby={descriptionId}
+          className={actionClass}
           disabled={disabled}
           onClick={() => act("update_weights", revision)}
         >
           {t(
-            state === "paused"
-              ? m.actionResume
-              : state === "failed"
-                ? commonMessages.retry
-                : m.weightUpdate,
+            limited
+              ? m.weightWait
+              : state === "paused"
+                ? m.actionResume
+                : state === "failed"
+                  ? commonMessages.retry
+                  : m.weightUpdate,
           )}
-        </Button>
+        </button>
       ) : null}
-      {state === "waiting_for_network" ? (
-        <Button
+      {limited ? (
+        <button
+          type="button"
+          aria-describedby={descriptionId}
+          className={actionClass}
           disabled={disabled}
-          size="compact"
-          tone="secondary"
           onClick={() => act("update_weights_any_network", revision)}
         >
           {t(m.weightAnyNetwork)}
-        </Button>
+        </button>
       ) : null}
       {pause ? (
-        <Button
+        <button
+          type="button"
+          aria-describedby={descriptionId}
+          className={actionClass}
           disabled={disabled}
-          size="compact"
-          tone="ghost"
           onClick={() => act("pause_weights", revision)}
         >
           {t(state === "staged" ? commonMessages.cancel : m.weightPause)}
-        </Button>
+        </button>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -430,7 +464,28 @@ export function ModelRow({
   const featured =
     isInkling2MiniModelId(model.id) || model.group_id === "inkling-2-mini";
   const showFeaturedPill = featured && !inSpotlight;
-  const displayName = modelBaseName(model);
+  const update =
+    view.viewer_is_owner &&
+    onWeightUpdate &&
+    (status === "idle" || status === "loaded")
+      ? model.weight_update
+      : undefined;
+  const baseName = modelBaseName(model);
+  const engine = engineNameCopy(model);
+  const distinguish =
+    engine &&
+    (status === "idle" || status === "loaded") &&
+    view.viewer_is_owner &&
+    view.models.some(
+      ({ model: sibling }) =>
+        sibling.id !== model.id &&
+        (sibling.state === "idle" || sibling.state === "loaded") &&
+        (update || sibling.weight_update) &&
+        sibling.quant === model.quant &&
+        modelBaseName(sibling) === baseName &&
+        engineNameCopy(sibling) !== engine,
+    );
+  const displayName = distinguish ? `${baseName} · ${engine}` : baseName;
   // Short of disk space is temporary, so only models this computer can never
   // run are dimmed.
   const mutedRow = status === "unavailable" && blockedReason(model) !== "disk";
@@ -524,70 +579,91 @@ export function ModelRow({
           inlineMeta && "@2xl:grid-cols-[minmax(0,1fr)_auto_auto]",
         )}
       >
-        <button
-          aria-controls={panelId}
-          aria-describedby={issue ? issueId : undefined}
-          aria-expanded={expanded}
-          aria-label={displayName}
-          className={cn(
-            "col-span-2 col-start-1 row-start-1 flex min-w-0 items-center gap-3 rounded-md text-left transition-opacity duration-150 focus-visible:outline-none @md:col-span-1",
-            mutedRow && "opacity-55 hover:opacity-85",
-          )}
-          onClick={handlers.onToggle}
-          type="button"
-        >
-          <ModelBrandIcon model={model} muted={mutedRow} />
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-sm font-medium text-foreground">
-                {displayName}
-              </span>
-              {issue || model.description ? (
-                <Hint
-                  align="start"
-                  floating
-                  placement="top"
-                  text={issue?.text ?? model.description}
-                >
-                  <span
-                    aria-hidden
-                    className={cn(
-                      "inline-flex size-4 shrink-0 items-center justify-center transition-colors",
-                      issue && !mutedRow
-                        ? issueTone[issue.tone]
-                        : "text-muted-foreground/50 hover:text-muted-foreground",
-                    )}
-                    data-issue={issue?.tone}
-                  >
-                    <Icon icon={InformationCircleIcon} size={13} />
-                  </span>
-                </Hint>
-              ) : null}
-              {recommended ? (
-                <span
-                  className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--app-mention-surface)] px-2 text-xs font-medium text-app-info"
-                  data-best-for-host={bestForHost ? "true" : undefined}
-                >
-                  {t(m.recommended)}
-                </span>
-              ) : null}
-            </span>
-            {/* The unavailable group already says why; the featured card does not. */}
-            {mutedRow && !inSpotlight ? null : (
-              <RowStatusLine
-                progress={
-                  tag?.label === m.statusDownloading &&
-                  steadyModel.download?.step !== "verify" &&
-                  steadyModel.download?.total_bytes
-                    ? progress
-                    : undefined
-                }
-                status={status}
-                tag={tag}
-              />
+        <div className="col-span-2 col-start-1 row-start-1 min-w-0 @md:col-span-1">
+          <button
+            aria-controls={panelId}
+            aria-describedby={issue ? issueId : undefined}
+            aria-expanded={expanded}
+            aria-label={displayName}
+            className={cn(
+              "flex w-full min-w-0 items-center gap-3 rounded-md text-left transition-opacity duration-150 focus-visible:outline-none",
+              mutedRow && "opacity-55 hover:opacity-85",
             )}
-          </span>
-        </button>
+            onClick={handlers.onToggle}
+            type="button"
+          >
+            <ModelBrandIcon model={model} muted={mutedRow} />
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span
+                  className={cn(
+                    "text-sm font-medium text-foreground",
+                    distinguish ? "min-w-0 break-words" : "truncate",
+                  )}
+                >
+                  {displayName}
+                </span>
+                {issue || model.description ? (
+                  <Hint
+                    align="start"
+                    floating
+                    placement="top"
+                    text={issue?.text ?? model.description}
+                  >
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "inline-flex size-4 shrink-0 items-center justify-center transition-colors",
+                        issue && !mutedRow
+                          ? issueTone[issue.tone]
+                          : "text-muted-foreground/50 hover:text-muted-foreground",
+                      )}
+                      data-issue={issue?.tone}
+                    >
+                      <Icon icon={InformationCircleIcon} size={13} />
+                    </span>
+                  </Hint>
+                ) : null}
+                {recommended ? (
+                  <span
+                    className="inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--app-mention-surface)] px-2 text-xs font-medium text-app-info"
+                    data-best-for-host={bestForHost ? "true" : undefined}
+                  >
+                    {t(m.recommended)}
+                  </span>
+                ) : null}
+              </span>
+              {/* The unavailable group already says why; the featured card does not. */}
+              {update || (mutedRow && !inSpotlight) ? null : (
+                <RowStatusLine
+                  progress={
+                    tag?.label === m.statusDownloading &&
+                    steadyModel.download?.step !== "verify" &&
+                    steadyModel.download?.total_bytes
+                      ? progress
+                      : undefined
+                  }
+                  status={status}
+                  tag={tag}
+                />
+              )}
+            </span>
+          </button>
+          {update && onWeightUpdate ? (
+            <div
+              role="group"
+              aria-label={displayName}
+              className="-mt-1 flex flex-wrap items-center gap-x-2.5 pl-11 text-xs text-muted-foreground"
+            >
+              <RowStatusLine status={status} tag={tag} />
+              <WeightUpdate
+                update={update}
+                disabled={disabled || view.computer.status !== "online"}
+                act={onWeightUpdate}
+              />
+            </div>
+          ) : null}
+        </div>
         {issue ? (
           <span className="sr-only" id={issueId}>
             {issue.text}
@@ -687,16 +763,6 @@ export function ModelRow({
             staticMetrics={staticMetrics}
             view={view}
           />
-          {view.viewer_is_owner &&
-          model.weight_update &&
-          onWeightUpdate &&
-          (status === "idle" || status === "loaded") ? (
-            <WeightUpdate
-              update={model.weight_update}
-              disabled={disabled || view.computer.status !== "online"}
-              act={onWeightUpdate}
-            />
-          ) : null}
           {/* One quiet line: the API address on request, then Remove. */}
           {model.endpoint || removable || stopped ? (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3">

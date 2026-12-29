@@ -4066,6 +4066,9 @@ export const runnerGatewayEnvelopeSchema = {
         remaining_download_bytes: {
           $ref: "#/$defs/NonNegativeInteger",
         },
+        network_cost: {
+          enum: ["unmetered", "metered", "unknown"],
+        },
         can_pause: {
           type: "boolean",
         },

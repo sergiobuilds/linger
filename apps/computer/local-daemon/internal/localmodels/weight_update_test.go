@@ -171,7 +171,7 @@ func (s *weightServer) library(t *testing.T, root string) *Library {
 	}
 	l := New(Options{Tool: &Tool{ModuleDirectory: root}, WeightUpdatePath: filepath.Join(root, "approvals.json")})
 	t.Cleanup(l.Close)
-	l.weights.unmetered = func(context.Context) bool { return true }
+	l.weights.networkCost = func(context.Context) string { return "unmetered" }
 	s.mu.Lock()
 	snapshot, err := mapStatus(s.status, time.Now())
 	s.mu.Unlock()
@@ -229,14 +229,14 @@ func TestWeightUpdatePermissionNetworkAndOfflineRestart(t *testing.T) {
 	s.expect(t)
 	approveWeight(t, l, ActionUpdateWeights, weightModelID)
 	approveWeight(t, l, ActionUpdateWeights, weightModelID)
-	l.weights.unmetered = func(context.Context) bool { return false }
+	l.weights.networkCost = func(context.Context) string { return "unknown" }
 	s.check(t, l, false)
 	s.expect(t)
 	approveWeight(t, l, ActionUpdateWeightsAnyNetwork, weightModelID)
 	s.check(t, l, false)
 	s.expect(t, weightRequest(weightModelID, "stage_only"))
 	restarted := s.library(t, root)
-	restarted.weights.unmetered = func(context.Context) bool { t.Fatal("startup queried network"); return false }
+	restarted.weights.networkCost = func(context.Context) string { t.Fatal("startup queried network"); return "unknown" }
 	s.check(t, restarted, true)
 	s.status = stagedWeights(t, "loaded")
 	s.check(t, restarted, true)
@@ -565,6 +565,14 @@ func TestWeightUpdateCommitDoesNotHoldTheFirstLoad(t *testing.T) {
 		close(finish)
 		t.Fatal("no commit")
 	}
+	// Start has a bounded wait for this model only. Other loads and
+	// foreground leases remain independent of the commit response.
+	if !l.waitWeightCommit(t.Context(), weightOtherID, time.Now().Add(time.Second)) {
+		t.Error("an unrelated model joined the transaction")
+	}
+	if l.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(20*time.Millisecond)) {
+		t.Error("owner Start raced the outstanding commit")
+	}
 	release := l.AcquireUse("localmodels-library/model")
 	defer release()
 	l.mu.Lock()
@@ -573,8 +581,149 @@ func TestWeightUpdateCommitDoesNotHoldTheFirstLoad(t *testing.T) {
 	l.mu.Unlock()
 	close(finish)
 	<-done
+	if !l.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
+		t.Error("commit did not release Start")
+	}
 	if held {
 		t.Fatal("a slow commit response blocked foreground model loading")
 	}
 	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func TestWeightUpdateIdleTransitionWakesOnce(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "loaded")
+	l := s.library(t, t.TempDir())
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	select {
+	case <-l.weights.wake:
+	default:
+	}
+	for i, state := range []string{"loaded", "idle", "idle"} {
+		snapshot, err := mapStatus(stagedWeights(t, state), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.commit(snapshot, true)
+		woken := false
+		select {
+		case <-l.weights.wake:
+			woken = true
+		default:
+		}
+		if woken != (i == 1) {
+			t.Fatalf("transition %d to %s: wake=%t", i, state, woken)
+		}
+	}
+}
+
+func TestWeightUpdateUnknownNetworkDirectGrantAndRestart(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	l := s.library(t, root)
+	l.weights.networkCost = func(context.Context) string { return "unknown" }
+	// A slow or unavailable path probe must not hide the choices at first paint.
+	view, err := mapStatus(s.status, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost := l.commit(view, true).Models[0].WeightUpdate.NetworkCost; cost != "unknown" {
+		t.Fatalf("initial cost = %q", cost)
+	}
+	approveWeight(t, l, ActionUpdateWeightsAnyNetwork, weightModelID)
+	reopened := s.library(t, root)
+	reopened.weights.networkCost = func(context.Context) string { return "unknown" }
+	s.check(t, reopened, false)
+	s.expect(t)
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+}
+
+func TestWeightUpdateNetworkCost(t *testing.T) {
+	for _, test := range []struct{ platform, value, want string }{
+		{"linux", "u 2", "unmetered"},
+		{"linux", "u 1", "metered"},
+		{"linux", "u 0", "unknown"},
+		{"linux", "u 3", "unknown"},
+		{"linux", "u 4", "unknown"},
+		{"linux", "unmetered", "unknown"},
+		{"darwin", "unmetered", "unmetered"},
+		{"darwin", "metered", "metered"},
+		{"darwin", "unknown", "unknown"},
+		{"windows", "metered", "metered"},
+		{"windows", "unmetered", "unmetered"},
+		{"windows", "", "unknown"},
+		{"other", "unmetered", "unknown"},
+	} {
+		if got := parseNetworkCost(test.platform, test.value); got != test.want {
+			t.Errorf("%s %q: got %s, want %s", test.platform, test.value, got, test.want)
+		}
+	}
+}
+
+func TestWeightUpdateExpiredCostHintNeverStartsTransfer(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = weightStatus(t, "idle", map[string]any{"remaining_download_bytes": 0, "coexist_disk_need_bytes": 0})
+	l := s.library(t, t.TempDir())
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	read := func() string {
+		snap, err := mapStatus(s.status, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.commit(snap, true).Models[0].WeightUpdate.NetworkCost
+	}
+	l.sampleNetworkCost(t.Context())
+	if cost := read(); cost != "unmetered" {
+		t.Fatalf("cost = %q", cost)
+	}
+	now = now.Add(time.Minute)
+	if cost := read(); cost != "unknown" {
+		t.Fatalf("expired cost = %q", cost)
+	}
+	l.weights.networkCost = func(context.Context) string { return "metered" }
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.check(t, l, false)
+	s.expect(t)
+	if cost := read(); cost != "metered" || l.Snapshot().Models[0].WeightUpdate.State != "waiting_for_network" {
+		t.Fatalf("unverified zero-byte update did not wait: %s", cost)
+	}
+	s.status = stagedWeights(t, "idle")
+	s.check(t, l, true)
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func TestWeightUpdateExceptionCannotExpandOrCrossModels(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = weightStatus(t, "loaded", map[string]any{"remaining_download_bytes": 5096552544, "resumable_bytes": 20000000000, "paused": true})
+	l := s.library(t, t.TempDir())
+	l.weights.networkCost = func(context.Context) string { return "unknown" }
+	l.sampleNetworkCost(t.Context())
+	snap, err := mapStatus(s.status, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.commit(snap, true)
+	limit := uint64(5096552544)
+	for _, bad := range []Action{
+		{Name: ActionUpdateWeightsAnyNetwork, Model: weightOtherID, TargetRevision: weightRevision, ApprovedDownloadBytes: &limit},
+		{Name: ActionUpdateWeightsAnyNetwork, Model: weightModelID, TargetRevision: strings.Repeat("c", 64), ApprovedDownloadBytes: &limit},
+	} {
+		if refusal := l.changeWeightGrant(bad); refusal == nil {
+			t.Fatal("accepted a stale or mismatched exception")
+		}
+	}
+	approveWeight(t, l, ActionUpdateWeightsAnyNetwork, weightModelID)
+	s.status = weightStatus(t, "loaded", map[string]any{})
+	s.check(t, l, false)
+	s.expect(t)
+	snap, err = mapStatus(s.status, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.commit(snap, true)
+	if refusal := l.changeWeightGrant(Action{Name: ActionUpdateWeightsAnyNetwork, Model: weightModelID, TargetRevision: weightRevision, ApprovedDownloadBytes: &limit}); refusal == nil {
+		t.Fatal("accepted stale partial budget")
+	}
 }

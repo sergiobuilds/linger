@@ -78,19 +78,26 @@ type weightGrant struct {
 }
 
 type weightUpdates struct {
-	path      string
-	once      sync.Once
-	mu        sync.Mutex
-	grants    map[string]weightGrant
-	wake      chan struct{}
-	unmetered func(context.Context) bool
+	path        string
+	once        sync.Once
+	mu          sync.Mutex
+	grants      map[string]weightGrant
+	wake        chan struct{}
+	observe     chan struct{}
+	networkCost func(context.Context) string
+	cost        string
+	observedAt  time.Time
 }
 
-func newWeightUpdates(path string) *weightUpdates {
+func newWeightUpdates(path string, helper func() string) *weightUpdates {
 	if path == "" {
 		return nil
 	}
-	return &weightUpdates{path: path, wake: make(chan struct{}, 1), unmetered: onUnmeteredNetwork, grants: make(map[string]weightGrant)}
+	return &weightUpdates{
+		path: path, wake: make(chan struct{}, 1), observe: make(chan struct{}, 1),
+		networkCost: func(ctx context.Context) string { return probeNetworkCost(ctx, helper) },
+		grants:      make(map[string]weightGrant),
+	}
 }
 
 func (w *weightUpdates) load() {
@@ -144,6 +151,18 @@ func (l *Library) projectWeights(snapshot *wire.LocalModelsSnapshot) {
 		if u == nil {
 			continue
 		}
+		if u.State == "available" || u.State == "paused" {
+			// Cost is advisory in the UI. A transfer always samples again.
+			if age := l.now().Sub(w.observedAt); w.cost != "" && age >= 0 && age < 30*time.Second {
+				u.NetworkCost = w.cost
+			} else {
+				u.NetworkCost = "unknown"
+				select {
+				case w.observe <- struct{}{}:
+				default:
+				}
+			}
+		}
 		g, ok := w.grants[model.ID]
 		switch {
 		case !ok || g.Revision != u.TargetRevision:
@@ -188,6 +207,7 @@ func (l *Library) changeWeightGrant(action Action) *wire.LocalModelActionRefusal
 		return invalid
 	}
 	state, limit := model.WeightUpdate.State, model.WeightUpdate.RemainingDownloadBytes
+	cost := model.WeightUpdate.NetworkCost
 	l.mu.Unlock()
 	// A partial file can disappear between rendering the offer and clicking
 	// Resume. The newest snapshot must still fit the owner's visible budget.
@@ -196,8 +216,10 @@ func (l *Library) changeWeightGrant(action Action) *wire.LocalModelActionRefusal
 	}
 	w.mu.Lock()
 	old := w.grants[action.Model]
+	direct := (state == "available" || state == "failed" || state == "paused") && (cost == "metered" || cost == "unknown")
+	waiting := old.Approved && old.Revision == action.TargetRevision && old.phase == "waiting_for_network"
 	if old.phase == "applying" || (action.Name == ActionPauseWeights && old.Revision != action.TargetRevision) ||
-		(action.Name == ActionUpdateWeightsAnyNetwork && (!old.Approved || old.Revision != action.TargetRevision || old.phase != "waiting_for_network")) ||
+		(action.Name == ActionUpdateWeightsAnyNetwork && !direct && !waiting) ||
 		(action.Name != ActionPauseWeights && (state == "blocked" || state == "disk_insufficient")) {
 		w.mu.Unlock()
 		return invalid
@@ -233,23 +255,69 @@ func (w *weightUpdates) signal() {
 	}
 }
 
-// Only a positive OS report permits unattended transfer. An unsupported
-// platform, unavailable service or unknown cost needs explicit consent.
-func onUnmeteredNetwork(ctx context.Context) bool {
+// Never use the UI hint as permission. Every default transfer checks the
+// current path before starting and while running, including a zero-byte plan
+// without a verified receipt, which Kit may still need to fetch.
+func (l *Library) sampleNetworkCost(ctx context.Context) string {
+	w := l.weights
+	cost := w.networkCost(ctx)
+	if ctx.Err() != nil {
+		return "unknown"
+	}
+	w.mu.Lock()
+	changed := w.cost != cost || l.now().Sub(w.observedAt) >= 30*time.Second
+	w.cost, w.observedAt = cost, l.now()
+	w.mu.Unlock()
+	if changed {
+		l.RefreshAsync()
+	}
+	return cost
+}
+
+func parseNetworkCost(platform, value string) string {
+	switch platform {
+	case "linux":
+		// NM_METERED_YES and NM_METERED_NO are explicit. Both guesses
+		// (3 and 4), including guessed Wi-Fi, remain unknown.
+		switch value {
+		case "u 1":
+			return "metered"
+		case "u 2":
+			return "unmetered"
+		}
+	case "windows", "darwin":
+		if value == "metered" || value == "unmetered" {
+			return value
+		}
+	}
+	return "unknown"
+}
+
+func probeNetworkCost(ctx context.Context, helper func() string) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
+	case "darwin":
+		if helper == nil {
+			return "unknown"
+		}
+		path := helper()
+		if path == "" {
+			return "unknown"
+		}
+		cmd = exec.CommandContext(ctx, path, "--model-network-cost")
 	case "linux":
-		// Only NM_METERED_NO, never a guess.
 		cmd = exec.CommandContext(ctx, "/usr/bin/busctl", "--system", "get-property", "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager", "Metered")
 	case "windows":
-		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$p=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile(); if($p){$c=$p.GetConnectionCost();if(!$c.Roaming -and !$c.ApproachingDataLimit -and !$c.OverDataLimit -and !$c.BackgroundDataUsageRestricted -and [int]$c.NetworkCostType -eq 1){1}}`)
+		cmd = exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `$p=[Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]::GetInternetConnectionProfile(); if($p){$c=$p.GetConnectionCost();if($c.Roaming -or $c.ApproachingDataLimit -or $c.OverDataLimit -or $c.BackgroundDataUsageRestricted -or [int]$c.NetworkCostType -in 2,3){'metered'}elseif([int]$c.NetworkCostType -eq 1){'unmetered'}}`)
 	default:
-		return false
+		return "unknown"
 	}
 	process.HideWindow(cmd)
 	out, err := cmd.Output()
-	value := strings.TrimSpace(string(out))
-	return err == nil && (value == "u 2" || value == "1")
+	if err != nil {
+		return "unknown"
+	}
+	return parseNetworkCost(runtime.GOOS, strings.TrimSpace(string(out)))
 }

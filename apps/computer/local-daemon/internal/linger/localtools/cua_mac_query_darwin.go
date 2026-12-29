@@ -455,6 +455,10 @@ func isMachOBinary(data []byte) bool {
 // an NSApplication run loop and ignore query commands), while allowing new
 // Mach-O builds and test scripts through to the runtime ready handshake.
 func binarySupportsQueryDaemon(path string) bool {
+	return binarySupportsMode(path, macCGQueryProtocol)
+}
+
+func binarySupportsMode(path, marker string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -465,7 +469,7 @@ func binarySupportsQueryDaemon(path string) bool {
 		return false
 	}
 	if isMachOBinary(data) {
-		return bytes.Contains(data, []byte(macCGQueryProtocol))
+		return bytes.Contains(data, []byte(marker))
 	}
 	return true
 }

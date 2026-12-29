@@ -304,9 +304,10 @@ func run(args []string) (resultErr error) {
 		pinnedMinimalSkills.Invalidate(piModel)
 	}
 	localModels := localmodels.New(localmodels.Options{
-		WeightUpdatePath: filepath.Join(filepath.Dir(jobDir), "weight-approvals.json"),
-		StateDirectory:   localModelsStateDir,
-		ToolHandle:       localModelsToolHandle, Environment: baseProviderEnvironment,
+		NetworkCostHelper: localtools.NetworkCostHelper,
+		WeightUpdatePath:  filepath.Join(filepath.Dir(jobDir), "weight-approvals.json"),
+		StateDirectory:    localModelsStateDir,
+		ToolHandle:        localModelsToolHandle, Environment: baseProviderEnvironment,
 		JobDirectory:       jobDir,
 		ManagedPiRoots:     managedPiRoots,
 		WithPiSettingsSync: withPiSettingsSync,

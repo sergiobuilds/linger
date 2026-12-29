@@ -7,6 +7,7 @@ import Darwin
 import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
+import Network
 import QuartzCore
 import ScreenCaptureKit
 
@@ -1623,6 +1624,23 @@ private func runLidHold(path: String, restoreOnly: Bool, docked: () -> Bool, set
 @main
 enum LingerWindowShareMain {
     static func main() {
+        // Read only the system default path. Do not open a connection or
+        // initialize AppKit, a capture session or the power guard.
+        if CommandLine.arguments.dropFirst().first == "--model-network-cost" {
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { path in
+                monitor.cancel()
+                if path.status == .satisfied {
+                    print(path.isExpensive || path.isConstrained ? "metered" : "unmetered")
+                } else {
+                    print("unknown")
+                }
+                exit(0)
+            }
+            monitor.start(queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(1) }
+            dispatchMain()
+        }
         if let mode = CommandLine.arguments.dropFirst().first, mode == "--keep-online" || mode == "--restore-power" {
             exit(holdClosedLid(restoreOnly: mode == "--restore-power"))
         }

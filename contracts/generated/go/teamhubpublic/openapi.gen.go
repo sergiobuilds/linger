@@ -3242,6 +3242,27 @@ func (e LocalModelVramPoolKind) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelWeightUpdateNetworkCost.
+const (
+	LocalModelWeightUpdateNetworkCostMetered   LocalModelWeightUpdateNetworkCost = "metered"
+	LocalModelWeightUpdateNetworkCostUnknown   LocalModelWeightUpdateNetworkCost = "unknown"
+	LocalModelWeightUpdateNetworkCostUnmetered LocalModelWeightUpdateNetworkCost = "unmetered"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelWeightUpdateNetworkCost enum.
+func (e LocalModelWeightUpdateNetworkCost) Valid() bool {
+	switch e {
+	case LocalModelWeightUpdateNetworkCostMetered:
+		return true
+	case LocalModelWeightUpdateNetworkCostUnknown:
+		return true
+	case LocalModelWeightUpdateNetworkCostUnmetered:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelWeightUpdateState.
 const (
 	LocalModelWeightUpdateStateApplying          LocalModelWeightUpdateState = "applying"
@@ -4894,22 +4915,22 @@ func (e PersonalProfileTimelineEntryKind) Valid() bool {
 
 // Defines values for PersonalWikiFailureReason.
 const (
-	ComputerOffline     PersonalWikiFailureReason = "computer_offline"
-	RuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
-	RuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
-	RuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
+	PersonalWikiFailureReasonComputerOffline     PersonalWikiFailureReason = "computer_offline"
+	PersonalWikiFailureReasonRuntimeAuthRequired PersonalWikiFailureReason = "runtime_auth_required"
+	PersonalWikiFailureReasonRuntimeIncompatible PersonalWikiFailureReason = "runtime_incompatible"
+	PersonalWikiFailureReasonRuntimeUnavailable  PersonalWikiFailureReason = "runtime_unavailable"
 )
 
 // Valid indicates whether the value is a known member of the PersonalWikiFailureReason enum.
 func (e PersonalWikiFailureReason) Valid() bool {
 	switch e {
-	case ComputerOffline:
+	case PersonalWikiFailureReasonComputerOffline:
 		return true
-	case RuntimeAuthRequired:
+	case PersonalWikiFailureReasonRuntimeAuthRequired:
 		return true
-	case RuntimeIncompatible:
+	case PersonalWikiFailureReasonRuntimeIncompatible:
 		return true
-	case RuntimeUnavailable:
+	case PersonalWikiFailureReasonRuntimeUnavailable:
 		return true
 	default:
 		return false
@@ -10352,13 +10373,19 @@ type LocalModelWeightRevision = string
 // LocalModelWeightUpdate A same-tier update on an installed managed model, visible only to its owner.
 type LocalModelWeightUpdate struct {
 	// CanPause The owner can withdraw a pending approval, even when temporarily blocked.
-	CanPause               *bool                       `json:"can_pause,omitempty"`
-	RemainingDownloadBytes int64                       `json:"remaining_download_bytes"`
-	State                  LocalModelWeightUpdateState `json:"state"`
+	CanPause *bool `json:"can_pause,omitempty"`
+
+	// NetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+	NetworkCost            *LocalModelWeightUpdateNetworkCost `json:"network_cost,omitempty"`
+	RemainingDownloadBytes int64                              `json:"remaining_download_bytes"`
+	State                  LocalModelWeightUpdateState        `json:"state"`
 
 	// TargetRevision Opaque identity of the exact weight files the owner approved.
 	TargetRevision LocalModelWeightRevision `json:"target_revision"`
 }
+
+// LocalModelWeightUpdateNetworkCost Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+type LocalModelWeightUpdateNetworkCost string
 
 // LocalModelWeightUpdateState defines model for LocalModelWeightUpdate.State.
 type LocalModelWeightUpdateState string

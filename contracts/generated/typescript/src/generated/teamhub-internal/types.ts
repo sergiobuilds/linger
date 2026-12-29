@@ -3504,6 +3504,11 @@ export interface components {
       target_revision: components["schemas"]["LocalModelWeightRevision"];
       /** Format: int64 */
       remaining_download_bytes: number;
+      /**
+       * @description Latest network cost reported by the Computer. Missing or unknown cost never permits automatic transfer.
+       * @enum {string}
+       */
+      network_cost?: "unmetered" | "metered" | "unknown";
       /** @description The owner can withdraw a pending approval, even when temporarily blocked. */
       can_pause?: boolean;
       /** @enum {string} */
