@@ -1214,7 +1214,11 @@ Gateway and runs Agents. The daemon exits with the app.
   coordinates the pre-HID `event.request_foreground_lease` ->
   `host.resolve_foreground_lease` barrier (fail-closed outside `drive`,
   single-TTL bounded when `drive+idle`, exact-holder daemon release on
-  rollback/revocation) and active `drive` lease heartbeats, handles
+  rollback/revocation, and immediate `delegated_cua_handoff` lease release when
+  a valid Skydive `event.delegate_background_task` (`parseDelegationRequest` +
+  `handoffDepth <= MAX_HANDOFF_DEPTH`) arrives for `tier: "cua"` or
+  `handoffReason: "stuck_fallback"` while Skydive is no longer in active
+  `drive+working`) and active `drive` lease heartbeats, handles
   bidirectional Global Brake (`event.global_brake`, `triggerDesktopGlobalBrake()`
   with `origin: "desktop_brake"` echo suppression, and external brake handlers),
   syncs merged `computerUseApps + activeBrowserOps` and contributed background
@@ -1231,6 +1235,21 @@ Gateway and runs Agents. The daemon exits with the app.
   `IMessageTeamHubClient` (`src/main/imessage-teamhub.ts`, extended with
   `getMessage`, `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`, and
   `cancelRoomRun`).
+  `hybrid-delegation-protocol.ts` validates `handoffId` tokens directly against
+  `HANDOFF_ID_RE` (rejecting >128-char, BiDi, zero-width, BOM, and
+  lone-surrogate values without silent truncation/rewriting),
+  single-line-sanitizes `goal` and metadata (stripping control/BiDi/unpaired-surrogate
+  chars without splitting UTF-16 surrogate pairs), gates optional
+  `stuckSignal`, `completedReceipts` (capped at 32 while preserving irreversible
+  entries, single-line `<= 200` chars), and `sideEffectWarning` strictly on
+  `handoffReason === "stuck_fallback"`, keeps strict silent/isolated framing for
+  `explicit_background` (`[Skydive Background Handoff ...]`), and formats
+  foreground-yielded takeover framing (`[Skydive Stuck-Fallback Handoff ...]`,
+  attaching to already-open live application/browser windows via `ui.app(...)`
+  using `Target`, allowing `ui.humanPage(homeURL)` with an explicit URL only
+  when opening a fresh signed-in zero-CDP window with no live form state, and
+  rendering `Completed Steps (DO NOT REPLAY ALREADY COMPLETED ACTIONS)` +
+  `Side-Effect Warning`) for `stuck_fallback`.
   `HybridRoomSession` (`src/main/hybrid-room-session.ts`) owns `(tenantId,
 actorId)` room binding via live `me()` verification, single-flight idle
   cursor refresh with 404 recovery, and serialized 3-way Global Brake run
