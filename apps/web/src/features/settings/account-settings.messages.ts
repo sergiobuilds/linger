@@ -9,6 +9,8 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   // Profile card: photo, cover, display name and credentials
   profileAppearance: "Profile appearance",
   changeCover: "Change cover",
+  changeAvatar: "Change avatar",
+  avatarOption: "Avatar {number}",
   uploadProfilePhoto: "Upload profile photo",
   profileDisplayName: "Display name",
   editName: "Edit name",

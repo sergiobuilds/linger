@@ -494,6 +494,8 @@
     "loadingAccountProfileStatus": "正在加载账号资料…",
     "profileAppearance": "个人资料外观",
     "changeCover": "更换封面",
+    "changeAvatar": "更换头像",
+    "avatarOption": "头像 {number}",
     "uploadProfilePhoto": "上传头像",
     "profileDisplayName": "用户名",
     "editName": "修改名称",
