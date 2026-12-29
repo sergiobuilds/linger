@@ -407,6 +407,10 @@ request. The Live route must not retry it again, with or without tools.
   `set_auto_update` commands (refusing `set_auto_update` with
   `409 LOCAL_MODELS_KIT_UNSUPPORTED` when the connected Daemon did not report
   `auto_update_enabled`).
+- `local_models_weight_update` allows the Daemon to include a same-tier update
+  on an installed row. Forward owner actions only for a matching model ID and
+  target revision reported on this live connection. A missing offer after
+  reconnect disables the actions even if TeamHub still has an older snapshot.
 - `local_models_engine_upgrade` is advertised in `runner.welcome`'s
   `service_features` to every Computer (`>= 0.52.0`) so newer Daemons include
   per-model `engine_update` drift/upgrade metadata and `ENGINE_UPGRADE_UNSUPPORTED`

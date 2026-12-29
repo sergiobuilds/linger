@@ -31,6 +31,8 @@ type LocalModelActionCommand struct {
 	RequestID                          string
 	Action                             string
 	ModelID                            string
+	TargetRevision                     string
+	ApprovedDownloadBytes              *int64
 	UnloadFirst                        []string
 	Force                              bool
 	DeferUntilIdle                     bool
@@ -60,6 +62,10 @@ func (g *HTTPGateway) ActOnLocalModels(ctx context.Context, command LocalModelAc
 	}
 	if command.ModelID != "" {
 		request.ModelId = &command.ModelID
+	}
+	if command.TargetRevision != "" {
+		request.TargetRevision = &command.TargetRevision
+		request.ApprovedDownloadBytes = command.ApprovedDownloadBytes
 	}
 	if len(command.UnloadFirst) > 0 {
 		unloadFirst := append([]string(nil), command.UnloadFirst...)

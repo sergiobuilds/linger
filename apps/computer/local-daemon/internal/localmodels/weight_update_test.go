@@ -1,0 +1,580 @@
+package localmodels
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const (
+	weightModelID  = "qwen4-35b-a3b:UD-Q4_K_XL"
+	weightOtherID  = "qwen4-35b-a3b-q4-poly:UD-Q4_K_XL"
+	weightRevision = "bac0ffea33d5d7167d6fb55e74bd742b099716fea92c67dd4f7828774288e1c3"
+)
+
+func weightStatus(t *testing.T, state string, fields map[string]any) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/library-status-dev38.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	row := doc["models"].([]any)[0].(map[string]any)
+	doc["models"] = []any{row}
+	row["id"], row["state"], row["pi_model"] = weightModelID, state, "localmodels-library/model"
+	if fields != nil {
+		update := map[string]any{
+			"schema_version": 1, "available": true, "target_model_id": weightModelID, "target_revision": weightRevision,
+			"download_bytes": 25096552544, "remaining_download_bytes": 25096552544, "reused_bytes": 11520258240 + 614194208,
+			"coexist_disk_need_bytes": 25096552544, "disk_free_bytes": 60000000000, "disk_fits_coexist": true,
+			"resumable_bytes": 0, "paused": false, "staged_ready": false, "in_progress": false, "blocked_reason": nil,
+		}
+		for key, value := range fields {
+			update[key] = value
+		}
+		row["weight_update"] = update
+	}
+	data, err = json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func TestWeightUpdateOffer(t *testing.T) {
+	for _, tt := range []struct {
+		state  string
+		fields map[string]any
+		want   string
+	}{
+		{"idle", nil, ""},
+		{"absent", map[string]any{}, ""},
+		{"idle", map[string]any{"schema_version": 2}, ""},
+		{"idle", map[string]any{"target_revision": strings.Repeat("B", 64)}, ""},
+		{"loaded", map[string]any{"target_revision": strings.Repeat("1", 63)}, ""},
+		{"idle", map[string]any{"resumable_bytes": 1}, ""},
+		{"idle", map[string]any{"disk_fits_coexist": nil}, ""},
+		{"idle", map[string]any{"reused_bytes": nil}, ""},
+		{"idle", map[string]any{"target_model_id": "model:Q8"}, ""},
+		{"idle", map[string]any{"target_revision": " "}, ""},
+		{"idle", map[string]any{"available": false}, ""},
+		{"idle", map[string]any{"staged_ready": true}, ""},
+		{"idle", map[string]any{"remaining_download_bytes": nil}, ""},
+		{"idle", map[string]any{"disk_free_bytes": 12}, "disk_insufficient"},
+		{"idle", map[string]any{"disk_fits_coexist": false}, "disk_insufficient"},
+		{"idle", map[string]any{"blocked_reason": "future_constraint"}, "blocked"},
+		{"idle", map[string]any{}, "available"},
+	} {
+		snapshot, err := mapStatus(weightStatus(t, tt.state, tt.fields), time.Now())
+		if err != nil || len(snapshot.Models) != 1 || snapshot.Models[0].ID != weightModelID {
+			t.Fatalf("lost original row: %v %+v", err, snapshot)
+		}
+		row := snapshot.Models[0]
+		got := ""
+		if u := row.WeightUpdate; u != nil {
+			got = u.State
+			if u.TargetRevision != weightRevision || u.RemainingDownloadBytes != 25096552544 {
+				t.Errorf("wrong offer: %+v", u)
+			}
+		}
+		if got != tt.want {
+			t.Errorf("offer %v: got %q, want %q", tt.fields, got, tt.want)
+		}
+	}
+}
+
+type weightServer struct {
+	client   *KitClient
+	mu       sync.Mutex
+	status   []byte
+	actions  []map[string]any
+	response string
+	onStatus func()
+	onEvents func()
+}
+
+func newWeightServer(t *testing.T) *weightServer {
+	t.Helper()
+	s := &weightServer{status: weightStatus(t, "loaded", map[string]any{})}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		switch {
+		case r.URL.Path == "/v1/library/status":
+			data, fn := s.status, s.onStatus
+			s.mu.Unlock()
+			if fn != nil {
+				fn()
+			}
+			_, _ = w.Write(data)
+		case r.URL.Path == libraryActions && r.Method == http.MethodPost:
+			var request map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			s.actions = append(s.actions, request)
+			s.mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = fmt.Fprintf(w, `{"job_id":%q}`, r.Header.Get("X-LocalModels-Request"))
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			req := s.actions[len(s.actions)-1]
+			result, fn := s.response, s.onEvents
+			s.mu.Unlock()
+			if req["action"] == "cancel" {
+				result = `{"ok":true}`
+			} else {
+				if fn != nil {
+					fn()
+				}
+				if result == "" {
+					result = fmt.Sprintf(`{"type":"result","ok":true,"staged":%t,"switched":%t}`, req["stage_only"] == true, req["apply_staged"] == true)
+				}
+			}
+			_, _ = fmt.Fprintf(w, "{\"data\":%s}\n{\"exit_code\":0}\n", result)
+		default:
+			s.mu.Unlock()
+			t.Errorf("unexpected %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewKitClient(server.URL, strings.Repeat("k", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.management = strings.Repeat("m", 32)
+	t.Cleanup(client.Close)
+	s.client = client
+	return s
+}
+
+func (s *weightServer) library(t *testing.T, root string) *Library {
+	t.Helper()
+	module := filepath.Join(root, "localmodels")
+	if err := os.MkdirAll(module, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(module, "model_management.py"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	l := New(Options{Tool: &Tool{ModuleDirectory: root}, WeightUpdatePath: filepath.Join(root, "approvals.json")})
+	t.Cleanup(l.Close)
+	l.weights.unmetered = func(context.Context) bool { return true }
+	s.mu.Lock()
+	snapshot, err := mapStatus(s.status, time.Now())
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.commit(snapshot, true)
+	return l
+}
+
+func (s *weightServer) check(t *testing.T, l *Library, restore bool) {
+	t.Helper()
+	defer l.holdKit()()
+	l.tryWeightUpdate(t.Context(), s.client, l.toolHandle.Generation(), restore)
+}
+
+func (s *weightServer) expect(t *testing.T, want ...map[string]any) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !reflect.DeepEqual(s.actions, want) {
+		t.Fatalf("got %+v, want %+v", s.actions, want)
+	}
+	s.actions = nil
+}
+
+func approveWeight(t *testing.T, l *Library, action, id string) {
+	t.Helper()
+	request := Action{Name: action, Model: id, TargetRevision: weightRevision}
+	if action != ActionPauseWeights {
+		for _, m := range l.Snapshot().Models {
+			if m.ID == id && m.WeightUpdate != nil {
+				request.ApprovedDownloadBytes = &m.WeightUpdate.RemainingDownloadBytes
+			}
+		}
+	}
+	if refusal, ok := l.Act(t.Context(), request, time.Now().Add(time.Second)); !ok || refusal != nil {
+		t.Fatalf("approval refused: %+v", refusal)
+	}
+}
+
+func weightRequest(id, flag string) map[string]any {
+	return map[string]any{"action": "upgrade_variant", "model": id, "target_model": id, "target_revision": weightRevision, flag: true}
+}
+
+func stagedWeights(t *testing.T, state string) []byte {
+	return weightStatus(t, state, map[string]any{"remaining_download_bytes": 0, "staged_ready": true, "coexist_disk_need_bytes": 0})
+}
+
+func TestWeightUpdatePermissionNetworkAndOfflineRestart(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	l := s.library(t, root)
+	s.check(t, l, false)
+	s.expect(t)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	l.weights.unmetered = func(context.Context) bool { return false }
+	s.check(t, l, false)
+	s.expect(t)
+	approveWeight(t, l, ActionUpdateWeightsAnyNetwork, weightModelID)
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+	restarted := s.library(t, root)
+	restarted.weights.unmetered = func(context.Context) bool { t.Fatal("startup queried network"); return false }
+	s.check(t, restarted, true)
+	s.status = stagedWeights(t, "loaded")
+	s.check(t, restarted, true)
+	s.check(t, restarted, false)
+	s.expect(t)
+	s.status = stagedWeights(t, "idle")
+	s.check(t, restarted, true)
+	s.check(t, restarted, true)
+	s.check(t, s.library(t, root), true)
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func TestWeightUpdateRejectsStaleOrBlockedTargets(t *testing.T) {
+	for _, fields := range []map[string]any{nil, {"target_model_id": "other:Q8"}, {"schema_version": 3}, {"target_revision": strings.Repeat("b", 64)}, {"disk_free_bytes": 32}, {"blocked_reason": "future_block"}, {"in_progress": true}} {
+		s := newWeightServer(t)
+		l := s.library(t, t.TempDir())
+		approveWeight(t, l, ActionUpdateWeights, weightModelID)
+		s.status = weightStatus(t, "idle", fields)
+		s.check(t, l, false)
+		s.expect(t)
+	}
+}
+
+func TestWeightUpdateForegroundWins(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "idle")
+	l := s.library(t, t.TempDir())
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	release := l.AcquireUse("localmodels-library/model")
+	s.check(t, l, false)
+	release()
+	release = l.holdKit()
+	s.check(t, l, false)
+	release()
+	leases := make(chan func(), 1)
+	s.onStatus = func() { leases <- l.AcquireUse("localmodels-library/model") }
+	s.check(t, l, true)
+	select {
+	case release := <-leases:
+		release()
+	case <-time.After(time.Second):
+		t.Fatal("restore never attempted the idle check")
+	}
+	s.mu.Lock()
+	s.onStatus = func() { approveWeight(t, l, ActionPauseWeights, weightModelID) }
+	s.mu.Unlock()
+	s.check(t, l, false)
+	s.expect(t)
+}
+
+func TestWeightUpdatePreemptsOnlyTheMatchingTransfer(t *testing.T) {
+	s := newWeightServer(t)
+	l := s.library(t, t.TempDir())
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	started, finish := make(chan struct{}), make(chan struct{})
+	s.onEvents = func() { close(started); <-finish }
+	done := make(chan struct{})
+	go func() { defer close(done); s.check(t, l, false) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("no download")
+	}
+	release := l.AcquireUse("localmodels-library/model")
+	defer release()
+	close(finish)
+	<-done
+	s.expect(t, weightRequest(weightModelID, "stage_only"), map[string]any{"action": "cancel", "model": weightModelID, "target_revision": weightRevision, "keep_partial": true})
+	s.check(t, l, false)
+	s.expect(t)
+}
+
+func TestWeightUpdateSameRevisionKeepsIDsSeparate(t *testing.T) {
+	s := newWeightServer(t)
+	var doc map[string]any
+	if err := json.Unmarshal(s.status, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var other map[string]any
+	if err := json.Unmarshal(s.status, &other); err != nil {
+		t.Fatal(err)
+	}
+	sibling := other["models"].([]any)[0].(map[string]any)
+	sibling["id"] = weightOtherID
+	sibling["weight_update"].(map[string]any)["target_model_id"] = weightOtherID
+	doc["models"] = append(doc["models"].([]any), sibling)
+	s.status, _ = json.Marshal(doc)
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	if refusal, _ := l.Act(t.Context(), Action{Name: ActionPauseWeights, Model: weightOtherID, TargetRevision: weightRevision}, time.Now().Add(time.Second)); refusal == nil {
+		t.Fatal("paused another model with the same revision")
+	}
+	approveWeight(t, l, ActionUpdateWeights, weightOtherID)
+	approveWeight(t, l, ActionPauseWeights, weightModelID)
+	s.response = `{"type":"error","code":"DOWNLOAD_FAILED"}`
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightOtherID, "stage_only"))
+	s.check(t, l, false)
+	s.expect(t)
+	l = s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.response = ""
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+	if err := json.Unmarshal(stagedWeights(t, "idle"), &other); err != nil {
+		t.Fatal(err)
+	}
+	doc["models"].([]any)[0] = other["models"].([]any)[0]
+	s.status, _ = json.Marshal(doc)
+	s.check(t, s.library(t, root), true)
+	s.check(t, s.library(t, root), false)
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func TestWeightUpdateCommitRefreshesFactsAndDefersBusy(t *testing.T) {
+	for _, code := range []string{"JOB_RUNNING", "INVALID_STATE"} {
+		t.Run(code, func(t *testing.T) {
+			s := newWeightServer(t)
+			root := t.TempDir()
+			s.status = stagedWeights(t, "idle")
+			l := s.library(t, root)
+			now := time.Now()
+			l.now = func() time.Time { return now }
+			approveWeight(t, l, ActionUpdateWeights, weightModelID)
+			var reads atomic.Int32
+			s.onStatus = func() { reads.Add(1) }
+			s.status = nil
+			s.check(t, l, true)
+			s.status = stagedWeights(t, "loaded")
+			s.check(t, l, true)
+			s.expect(t)
+			s.status = stagedWeights(t, "idle")
+			s.response = fmt.Sprintf(`{"type":"error","code":%q}`, code)
+			s.check(t, l, true)
+			s.check(t, l, false)
+			s.check(t, s.library(t, root), true)
+			s.expect(t, weightRequest(weightModelID, "apply_staged"))
+			if reads.Load() != 3 {
+				t.Fatalf("status reads before retry = %d", reads.Load())
+			}
+			now = now.Add(time.Minute)
+			s.response = ""
+			s.check(t, l, false)
+			s.expect(t, weightRequest(weightModelID, "apply_staged"))
+			if reads.Load() != 4 {
+				t.Fatal("did not refresh facts before retry")
+			}
+		})
+	}
+}
+
+func TestWeightUpdateInvalidReceiptReverifiedOnlyInBackground(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+	s.status = weightStatus(t, "idle", map[string]any{"remaining_download_bytes": 0, "coexist_disk_need_bytes": 0})
+	l = s.library(t, root)
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	s.check(t, l, true)
+	s.expect(t)
+	s.check(t, l, false)
+	now = now.Add(2 * time.Minute)
+	s.check(t, l, false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+	s.status = stagedWeights(t, "idle")
+	s.check(t, l, true)
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func TestWeightUpdateRollbackOrLostCommitDoesNotLoop(t *testing.T) {
+	for _, response := range []string{`{"type":"error","code":"ENGINE_START_FAILED","rolled_back":true}`, `{"type":"error","code":"INVALID_STATE","rolled_back":true}`, `{"type":"result","ok":false}`} {
+		s := newWeightServer(t)
+		root := t.TempDir()
+		s.status = stagedWeights(t, "idle")
+		l := s.library(t, root)
+		approveWeight(t, l, ActionUpdateWeights, weightModelID)
+		s.response = response
+		s.check(t, l, false)
+		l = s.library(t, root)
+		l.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+		s.check(t, l, true)
+		s.status = weightStatus(t, "loaded", nil)
+		s.check(t, l, false)
+		s.expect(t, weightRequest(weightModelID, "apply_staged"))
+	}
+}
+
+func TestWeightUpdateNoRequestsWithOldOrIndependentKit(t *testing.T) {
+	s := newWeightServer(t)
+	l := s.library(t, t.TempDir())
+	var reads atomic.Int32
+	s.onStatus = func() { reads.Add(1) }
+	s.check(t, l, false)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.client.management = ""
+	s.check(t, l, false)
+	if reads.Load() != 0 {
+		t.Fatal("independent Kit was probed")
+	}
+	s.client.management = strings.Repeat("m", 32)
+	s.status = weightStatus(t, "idle", nil)
+	s.check(t, l, false)
+	s.expect(t)
+}
+
+func TestWeightUpdateStaleConsentCannotExpand(t *testing.T) {
+	s := newWeightServer(t)
+	l := s.library(t, t.TempDir())
+	limit := uint64(5096552544)
+	for _, n := range []*uint64{nil, &limit} {
+		if refusal, _ := l.Act(t.Context(), Action{Name: ActionUpdateWeights, Model: weightModelID, TargetRevision: weightRevision, ApprovedDownloadBytes: n}, time.Now().Add(time.Second)); refusal == nil {
+			t.Fatal("accepted a larger transfer than the owner saw")
+		}
+	}
+	s.check(t, l, false)
+	s.expect(t)
+}
+
+func TestWeightUpdatePausedOnSpaceOrTransferChange(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = weightStatus(t, "loaded", map[string]any{"remaining_download_bytes": 5096552544, "resumable_bytes": 20000000000, "paused": true})
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.status = weightStatus(t, "loaded", map[string]any{"disk_free_bytes": 1, "remaining_download_bytes": 5096552544})
+	restarted := s.library(t, root)
+	offer := restarted.Snapshot().Models[0].WeightUpdate
+	if offer.State != "disk_insufficient" || offer.CanPause == nil || !*offer.CanPause {
+		t.Fatalf("cannot revoke blocked grant: %+v", offer)
+	}
+	s.check(t, restarted, false)
+	s.status = weightStatus(t, "loaded", map[string]any{})
+	s.check(t, restarted, false)
+	s.expect(t)
+	if u := s.library(t, root).Snapshot().Models[0].WeightUpdate; u.State != "paused" || u.RemainingDownloadBytes != 25096552544 {
+		t.Fatalf("lost partial increased consent: %+v", u)
+	}
+}
+
+func TestWeightUpdateRestartReconcilesOnlyOwnedStage(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.status = weightStatus(t, "loaded", map[string]any{"in_progress": true})
+	s.check(t, l, false)
+	s.expect(t)
+	w := l.weights
+	w.mu.Lock()
+	g := w.grants[weightModelID]
+	g.Staging = true
+	err := w.saveLocked(weightModelID, g)
+	w.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := s.library(t, root)
+	approveWeight(t, orphan, ActionPauseWeights, weightModelID)
+	s.check(t, orphan, false)
+	s.expect(t, map[string]any{"action": "cancel", "model": weightModelID, "target_revision": weightRevision, "keep_partial": true})
+	s.status = weightStatus(t, "idle", map[string]any{"paused": true})
+	s.check(t, orphan, false)
+	s.check(t, s.library(t, root), false)
+	s.expect(t)
+}
+
+func TestWeightUpdateBoundsRetriesAndDeduplicatesStage(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	s.response = `{"type":"error","code":"DOWNLOAD_FAILED"}`
+	now := time.Now()
+	l.now = func() time.Time { return now }
+	for i := 0; i < 3; i++ {
+		s.check(t, l, false)
+		s.check(t, l, false)
+		s.expect(t, weightRequest(weightModelID, "stage_only"))
+		now = now.Add(3 * time.Minute)
+	}
+	s.check(t, l, false)
+	s.expect(t)
+	restarted := s.library(t, root)
+	if u := restarted.Snapshot().Models[0].WeightUpdate; u.State != "failed" {
+		t.Fatalf("update not stopped: %+v", u)
+	}
+	approveWeight(t, restarted, ActionUpdateWeights, weightModelID)
+	s.response = ""
+	s.check(t, restarted, false)
+	s.check(t, restarted, false)
+	s.check(t, s.library(t, root), false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+}
+
+func TestWeightUpdateRevocationSurvivesRestart(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	s.status = stagedWeights(t, "idle")
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	if refusal, _ := l.Act(t.Context(), Action{Name: ActionPauseWeights, Model: weightOtherID, TargetRevision: weightRevision}, time.Now().Add(time.Second)); refusal == nil {
+		t.Fatal("revoked wrong model")
+	}
+	approveWeight(t, l, ActionPauseWeights, weightModelID)
+	s.check(t, s.library(t, root), true)
+	s.expect(t)
+}
+
+func TestWeightUpdateCommitDoesNotHoldTheFirstLoad(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "idle")
+	l := s.library(t, t.TempDir())
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	started, finish := make(chan struct{}), make(chan struct{})
+	s.onEvents = func() { close(started); <-finish }
+	done := make(chan struct{})
+	go func() { defer close(done); s.check(t, l, true) }()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		close(finish)
+		t.Fatal("no commit")
+	}
+	release := l.AcquireUse("localmodels-library/model")
+	defer release()
+	l.mu.Lock()
+	turn := l.ensures[weightModelID]
+	held := turn != nil && len(turn.turn) > 0
+	l.mu.Unlock()
+	close(finish)
+	<-done
+	if held {
+		t.Fatal("a slow commit response blocked foreground model loading")
+	}
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}

@@ -39,7 +39,10 @@ export type LocalModelActionKind =
   | "unload"
   | "remove"
   | "refresh"
-  | "upgrade_engine";
+  | "upgrade_engine"
+  | "update_weights"
+  | "update_weights_any_network"
+  | "pause_weights";
 
 /** One action on an owned Computer's model library. */
 export interface LocalModelActionCommand {
@@ -49,6 +52,8 @@ export interface LocalModelActionCommand {
   readonly action: LocalModelActionKind;
   /** Absent only for refresh. */
   readonly modelId?: string;
+  readonly targetRevision?: string;
+  readonly approvedDownloadBytes?: number;
   /** Only for load. */
   readonly unloadFirst?: readonly string[];
   /** Only for load. Override the memory safety guard when allowed. */
@@ -280,6 +285,26 @@ export class RunnerLocalModels {
         },
       };
     }
+    // Only a live offer on this connection proves the Daemon understands
+    // the action. Never send a new verb to an older, reconnected Computer.
+    if (
+      command.action === "update_weights" ||
+      command.action === "update_weights_any_network" ||
+      command.action === "pause_weights"
+    ) {
+      const offer = connection.localModelsSnapshot?.models.find(
+        (model) => model.id === command.modelId,
+      )?.weight_update;
+      if (
+        !offer ||
+        offer.target_revision !== command.targetRevision ||
+        (command.action !== "pause_weights" &&
+          (command.approvedDownloadBytes === undefined ||
+            offer.remaining_download_bytes > command.approvedDownloadBytes))
+      ) {
+        return { outcome: "refused", refusal: { code: "INVALID_STATE" } };
+      }
+    }
     const commandId = this.context.createId();
     const envelope = parseAgentToDaemonEnvelope({
       type: "execute",
@@ -296,6 +321,12 @@ export class RunnerLocalModels {
       ...(command.unloadFirst === undefined
         ? {}
         : { unload_first: [...command.unloadFirst] }),
+      ...(command.approvedDownloadBytes !== undefined
+        ? { approved_download_bytes: command.approvedDownloadBytes }
+        : {}),
+      ...(command.targetRevision
+        ? { target_revision: command.targetRevision }
+        : {}),
       ...(command.force ? { force: true } : {}),
       ...(command.deferUntilIdle ? { defer_until_idle: true } : {}),
       ...(command.forceTerminate ? { force_terminate: true } : {}),

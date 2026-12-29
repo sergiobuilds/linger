@@ -569,6 +569,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -619,6 +620,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -668,6 +670,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -717,6 +720,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -765,6 +769,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -813,6 +818,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -861,6 +867,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -908,6 +915,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -954,6 +962,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -1000,6 +1009,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -1045,6 +1055,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -1090,6 +1101,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -1134,6 +1146,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -1178,6 +1191,7 @@ describe("Runner Gateway local models", () => {
         "local_models_kit_current_engines",
         "local_models_kit_auto_update",
         "local_models_engine_upgrade",
+        "local_models_weight_update",
         "local_models_inactive",
         "byok_concurrency",
         "model_invoke_delta",
@@ -2871,6 +2885,86 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     await pushState(2, "loading");
     await pushState(3, "loaded");
     await expect(loadPromise).resolves.toBe(true);
+  });
+
+  it("only sends weight actions for the exact revision reported on this connection", async () => {
+    const { gateway, connection, command, computerRegistry } = await connect();
+    const model = snapshot("0.2.0").models[0]!;
+    const targetRevision = "a".repeat(64);
+    const submit = (approvedDownloadBytes = 25_096_552_544) =>
+      gateway.actOnLocalModels({
+        ...target,
+        action: "update_weights",
+        modelId: model.id,
+        targetRevision,
+        approvedDownloadBytes,
+        expiresAt: inSeconds(30),
+      });
+    for (const [revision, reported] of [
+      undefined,
+      "b".repeat(64),
+      targetRevision,
+    ].entries()) {
+      await connection.receive({
+        type: "runner.local_models",
+        protocol_version: "2",
+        runner_id: target.computerId,
+        sent_at: new Date().toISOString(),
+        revision: revision + 1,
+        local_models: {
+          ...snapshot("0.2.0"),
+          models: [
+            {
+              ...model,
+              state: "idle",
+              ...(reported
+                ? {
+                    weight_update: {
+                      state: "available",
+                      target_revision: reported,
+                      remaining_download_bytes: 25_096_552_544,
+                    },
+                  }
+                : {}),
+            },
+          ],
+        },
+      });
+      if (reported !== targetRevision)
+        await expect(submit()).resolves.toMatchObject({
+          outcome: "refused",
+          refusal: { code: "INVALID_STATE" },
+        });
+    }
+    await vi.waitFor(() =>
+      expect(
+        computerRegistry.localModels(target.computerId).at(-1)?.models[0]
+          ?.weight_update?.remaining_download_bytes,
+      ).toBe(25_096_552_544),
+    );
+    await expect(submit(5_096_552_544)).resolves.toMatchObject({
+      outcome: "refused",
+      refusal: { code: "INVALID_STATE" },
+    });
+    const pending = submit();
+    const sent = await command();
+    expect(sent).toMatchObject({
+      action: "update_weights",
+      approved_download_bytes: 25_096_552_544,
+      model_id: model.id,
+      target_revision: targetRevision,
+    });
+    await connection.receive(
+      parseDaemonToAgentEnvelope({
+        ...identityOf(sent),
+        type: "executed",
+        kind: "local_models",
+        outcome: "accepted",
+        action: "update_weights",
+        model_id: model.id,
+      }),
+    );
+    await expect(pending).resolves.toEqual({ outcome: "accepted" });
   });
 
   it("relays upgrade_engine with defer_until_idle and force_terminate to 0.76.0+ Computers and accepts engine_update snapshots", async () => {

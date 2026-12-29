@@ -1024,3 +1024,31 @@ func TestLocalModelsCommandRoutesUpgradeEngineAndGatesRefusals(t *testing.T) {
 		t.Fatalf("expected MODEL_BUSY downgraded to JOB_RUNNING without feature, got %+v", refusal)
 	}
 }
+
+func TestPublishLocalModelsGatesWeightUpdate(t *testing.T) {
+	const revision = "bac0ffea33d5d7167d6fb55e74bd742b099716fea92c67dd4f7828774288e1c3"
+	const id = "qwen4-35b-a3b:UD-Q4_K_XL"
+	snapshot := wire.LocalModelsSnapshot{Available: true, ObservedAt: "2026-12-06T00:00:00Z", Models: []wire.LocalModel{{
+		ID: id, Name: "Qwen4", Quant: "UD-Q4_K_XL", Fit: "gpu", Pool: "gpu:0", State: "loaded",
+		WeightUpdate: &wire.LocalModelWeightUpdate{TargetRevision: revision, RemainingDownloadBytes: 25096552544, State: "available"},
+	}}}
+	for _, feature := range []bool{false, true} {
+		stream := &browserEventStream{}
+		d := &Daemon{computerID: "computer", protocolVersion: protocol.Version, localModelsStream: stream}
+		d.localModelsWeightUpdate.Store(feature)
+		d.PublishLocalModels(snapshot)
+		var frame struct {
+			LocalModels wire.LocalModelsSnapshot `json:"local_models"`
+		}
+		if err := json.Unmarshal(stream.events[0].Payload, &frame); err != nil {
+			t.Fatal(err)
+		}
+		model := frame.LocalModels.Models[0]
+		if model.ID != id || model.State != "loaded" || (model.WeightUpdate != nil) != feature {
+			t.Fatalf("wrong model: %+v", model)
+		}
+		if feature && (model.WeightUpdate.TargetRevision != revision || model.WeightUpdate.RemainingDownloadBytes != 25096552544) {
+			t.Fatalf("wrong offer: %+v", model.WeightUpdate)
+		}
+	}
+}

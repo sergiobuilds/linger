@@ -6459,6 +6459,29 @@ export interface components {
       /** Format: int64 */
       context_delta_tokens: number;
     };
+    /** @description Opaque identity of the exact weight files the owner approved. */
+    LocalModelWeightRevision: string;
+    /** @description A same-tier update on an installed managed model, visible only to its owner. */
+    LocalModelWeightUpdate: {
+      target_revision: components["schemas"]["LocalModelWeightRevision"];
+      /** Format: int64 */
+      remaining_download_bytes: number;
+      /** @description The owner can withdraw a pending approval, even when temporarily blocked. */
+      can_pause?: boolean;
+      /** @enum {string} */
+      state:
+        | "available"
+        | "queued"
+        | "downloading"
+        | "paused"
+        | "staged"
+        | "applying"
+        | "blocked"
+        | "disk_insufficient"
+        | "waiting_for_network"
+        | "retrying"
+        | "failed";
+    };
     /**
      * @description Live in-place inference engine upgrade overlay managed by the Local Computer Daemon while the model row keeps its underlying serving state.
      * @enum {string}
@@ -6599,6 +6622,7 @@ export interface components {
       quality_score?: number;
       /** @description Estimated single-stream decode speed on this host; absent when unknown. */
       estimated_tokens_per_second?: number;
+      weight_update?: components["schemas"]["LocalModelWeightUpdate"];
       /** @description Optional per-model inference engine drift and in-place upgrade status reported by decoupled localmodels kits. Sent only when service_features declares local_models_engine_upgrade. */
       engine_update?: components["schemas"]["LocalModelEngineUpdate"];
     };
@@ -6687,11 +6711,20 @@ export interface components {
         | "load"
         | "unload"
         | "remove"
-        | "upgrade_engine";
+        | "upgrade_engine"
+        | "update_weights"
+        | "update_weights_any_network"
+        | "pause_weights";
       /** @description Loaded models in the same pool to unload before the load starts. */
       unload_first?: components["schemas"]["LocalModelId"][];
       /** @description Only with load. Override the memory safety guard when the Computer allows forced loading. */
       force?: boolean;
+      target_revision?: components["schemas"]["LocalModelWeightRevision"];
+      /**
+       * Format: int64
+       * @description Maximum remaining bytes shown to the owner for update_weights or update_weights_any_network. Zero permits local verification or activation only.
+       */
+      approved_download_bytes?: number;
       /** @description Only with upgrade_engine. Queue the engine upgrade to start as soon as active Agent replies finish on this model. */
       defer_until_idle?: boolean;
       /** @description Only with upgrade_engine. Stop active Agent Runs using this model and upgrade the inference engine immediately. */
@@ -6707,7 +6740,10 @@ export interface components {
         | "load"
         | "unload"
         | "remove"
-        | "upgrade_engine";
+        | "upgrade_engine"
+        | "update_weights"
+        | "update_weights_any_network"
+        | "pause_weights";
     };
     LocalSpeechViewUnavailableReason: {
       /** @enum {string} */

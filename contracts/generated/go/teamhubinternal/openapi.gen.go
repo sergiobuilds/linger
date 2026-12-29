@@ -1652,6 +1652,51 @@ func (e LocalModelStorageFileRole) Valid() bool {
 	}
 }
 
+// Defines values for LocalModelWeightUpdateState.
+const (
+	LocalModelWeightUpdateStateApplying          LocalModelWeightUpdateState = "applying"
+	LocalModelWeightUpdateStateAvailable         LocalModelWeightUpdateState = "available"
+	LocalModelWeightUpdateStateBlocked           LocalModelWeightUpdateState = "blocked"
+	LocalModelWeightUpdateStateDiskInsufficient  LocalModelWeightUpdateState = "disk_insufficient"
+	LocalModelWeightUpdateStateDownloading       LocalModelWeightUpdateState = "downloading"
+	LocalModelWeightUpdateStateFailed            LocalModelWeightUpdateState = "failed"
+	LocalModelWeightUpdateStatePaused            LocalModelWeightUpdateState = "paused"
+	LocalModelWeightUpdateStateQueued            LocalModelWeightUpdateState = "queued"
+	LocalModelWeightUpdateStateRetrying          LocalModelWeightUpdateState = "retrying"
+	LocalModelWeightUpdateStateStaged            LocalModelWeightUpdateState = "staged"
+	LocalModelWeightUpdateStateWaitingForNetwork LocalModelWeightUpdateState = "waiting_for_network"
+)
+
+// Valid indicates whether the value is a known member of the LocalModelWeightUpdateState enum.
+func (e LocalModelWeightUpdateState) Valid() bool {
+	switch e {
+	case LocalModelWeightUpdateStateApplying:
+		return true
+	case LocalModelWeightUpdateStateAvailable:
+		return true
+	case LocalModelWeightUpdateStateBlocked:
+		return true
+	case LocalModelWeightUpdateStateDiskInsufficient:
+		return true
+	case LocalModelWeightUpdateStateDownloading:
+		return true
+	case LocalModelWeightUpdateStateFailed:
+		return true
+	case LocalModelWeightUpdateStatePaused:
+		return true
+	case LocalModelWeightUpdateStateQueued:
+		return true
+	case LocalModelWeightUpdateStateRetrying:
+		return true
+	case LocalModelWeightUpdateStateStaged:
+		return true
+	case LocalModelWeightUpdateStateWaitingForNetwork:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LocalModelsDebugInfoMode.
 const (
 	LocalModelsDebugModeSimulate LocalModelsDebugInfoMode = "simulate"
@@ -3346,22 +3391,22 @@ func (e WorkItemPriority) Valid() bool {
 
 // Defines values for WorkItemResolution.
 const (
-	WorkItemResolutionCompleted  WorkItemResolution = "completed"
-	WorkItemResolutionDuplicate  WorkItemResolution = "duplicate"
-	WorkItemResolutionFailed     WorkItemResolution = "failed"
-	WorkItemResolutionNotPlanned WorkItemResolution = "not_planned"
+	Completed  WorkItemResolution = "completed"
+	Duplicate  WorkItemResolution = "duplicate"
+	Failed     WorkItemResolution = "failed"
+	NotPlanned WorkItemResolution = "not_planned"
 )
 
 // Valid indicates whether the value is a known member of the WorkItemResolution enum.
 func (e WorkItemResolution) Valid() bool {
 	switch e {
-	case WorkItemResolutionCompleted:
+	case Completed:
 		return true
-	case WorkItemResolutionDuplicate:
+	case Duplicate:
 		return true
-	case WorkItemResolutionFailed:
+	case Failed:
 		return true
-	case WorkItemResolutionNotPlanned:
+	case NotPlanned:
 		return true
 	default:
 		return false
@@ -4976,6 +5021,9 @@ type LocalModel struct {
 	// TokensPerSecond Warm speed measured at the last load; absent when unknown.
 	TokensPerSecond *float32 `json:"tokens_per_second,omitempty"`
 	Vision          bool     `json:"vision"`
+
+	// WeightUpdate A same-tier update on an installed managed model, visible only to its owner.
+	WeightUpdate *LocalModelWeightUpdate `json:"weight_update,omitempty"`
 }
 
 // LocalModelArchitecture Weight activation topology: dense activates all parameters per token; moe activates a subset.
@@ -5294,6 +5342,23 @@ type LocalModelStorageFile struct {
 
 // LocalModelStorageFileRole defines model for LocalModelStorageFile.Role.
 type LocalModelStorageFileRole string
+
+// LocalModelWeightRevision Opaque identity of the exact weight files the owner approved.
+type LocalModelWeightRevision = string
+
+// LocalModelWeightUpdate A same-tier update on an installed managed model, visible only to its owner.
+type LocalModelWeightUpdate struct {
+	// CanPause The owner can withdraw a pending approval, even when temporarily blocked.
+	CanPause               *bool                       `json:"can_pause,omitempty"`
+	RemainingDownloadBytes int64                       `json:"remaining_download_bytes"`
+	State                  LocalModelWeightUpdateState `json:"state"`
+
+	// TargetRevision Opaque identity of the exact weight files the owner approved.
+	TargetRevision LocalModelWeightRevision `json:"target_revision"`
+}
+
+// LocalModelWeightUpdateState defines model for LocalModelWeightUpdate.State.
+type LocalModelWeightUpdateState string
 
 // LocalModelsDebugInfo Present only when localmodels debug mode (tiny or simulate) is active on the Computer. config_path is shown only to the Computer owner.
 type LocalModelsDebugInfo struct {

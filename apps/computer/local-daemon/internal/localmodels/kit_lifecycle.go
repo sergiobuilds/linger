@@ -100,6 +100,13 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 		if err != nil {
 			return RestoreResult{}, err
 		}
+		// Check for a verified offline commit only after the supervised server
+		// has reported the old instance stopped. Restore still owns loading.
+		if l.weights != nil {
+			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
+			l.tryWeightUpdate(attempt, client, gen, true)
+			cancel()
+		}
 		// Failed rows do not trigger job polling. Re-read status while Kit
 		// takes over pending loads from a previous owner.
 		l.scheduleBackgroundRefresh()

@@ -1096,6 +1096,7 @@ function Library({
         from?: ModelStatus;
         observedAt?: string;
         upgradeState?: string;
+        weightState?: string;
       }
     >
   >({});
@@ -1199,6 +1200,7 @@ function Library({
         from: current?.status,
         observedAt: view.observed_at,
         upgradeState: current?.model.engine_update?.upgrade_state,
+        weightState: current?.model.weight_update?.state,
       };
     },
     onSuccess: (_result, input, started) =>
@@ -1210,6 +1212,7 @@ function Library({
           from: started?.from,
           observedAt: started?.observedAt,
           upgradeState: started?.upgradeState,
+          weightState: started?.weightState,
         },
       })),
     // The Computer answers at once; a fresh read shows what it started even
@@ -1353,7 +1356,8 @@ function Library({
         request.observedAt === view.observed_at &&
         request.from === current?.status &&
         request.errorCode === current?.model.error?.code &&
-        request.upgradeState === current?.model.engine_update?.upgrade_state
+        request.upgradeState === current?.model.engine_update?.upgrade_state &&
+        request.weightState === current?.model.weight_update?.state
       )
         requests.set(modelId, request.action);
     }
@@ -1703,6 +1707,19 @@ function Library({
             : undefined
         }
         onUpgradeEngine={() => upgradeEngine(entry)}
+        onWeightUpdate={(action, targetRevision) =>
+          act({
+            action,
+            modelId,
+            targetRevision,
+            ...(action === "pause_weights"
+              ? {}
+              : {
+                  approvedDownloadBytes:
+                    entry.model.weight_update?.remaining_download_bytes,
+                }),
+          })
+        }
         onUseForAgents={
           canUseForAgents ? () => switchForAgents(entry) : undefined
         }

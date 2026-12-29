@@ -212,6 +212,93 @@ function DownloadProgress({
   );
 }
 
+type WeightAction = (
+  action: "update_weights" | "update_weights_any_network" | "pause_weights",
+  targetRevision: string,
+) => void;
+
+function WeightUpdate({
+  update,
+  disabled,
+  act,
+}: {
+  update: NonNullable<LocalModel["weight_update"]>;
+  disabled: boolean;
+  act: WeightAction;
+}) {
+  const t = useT();
+  const {
+    state,
+    target_revision: revision,
+    remaining_download_bytes: bytes,
+  } = update;
+  // Data plans are billed in decimal GB. Round up so approval covers the transfer.
+  const size = t(m.gigabytes, { value: Math.ceil(bytes / 100_000_000) / 10 });
+  const labels = {
+    available: bytes ? t(m.weightAvailable, { size }) : t(m.weightOnDisk),
+    paused: bytes ? t(m.weightPaused, { size }) : t(m.weightOnDisk),
+    queued: t(m.weightQueued),
+    downloading: t(m.weightDownloading, { size }),
+    waiting_for_network: t(m.weightNetwork, { size }),
+    staged: t(m.weightReady),
+    applying: t(m.weightApplying),
+    disk_insufficient: t(m.weightDisk),
+    blocked: t(m.weightBlocked),
+    retrying: t(m.weightRetrying),
+    failed: bytes ? t(m.weightFailedDownload, { size }) : t(m.weightFailed),
+  };
+  const start =
+    state === "available" || state === "paused" || state === "failed";
+  const pause =
+    update.can_pause ||
+    state === "queued" ||
+    state === "downloading" ||
+    state === "waiting_for_network" ||
+    state === "retrying" ||
+    state === "staged";
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/40 pt-3 text-xs text-muted-foreground">
+      <span className="mr-auto">{labels[state]}</span>
+      {start ? (
+        <Button
+          size="compact"
+          tone="secondary"
+          disabled={disabled}
+          onClick={() => act("update_weights", revision)}
+        >
+          {t(
+            state === "paused"
+              ? m.actionResume
+              : state === "failed"
+                ? commonMessages.retry
+                : m.weightUpdate,
+          )}
+        </Button>
+      ) : null}
+      {state === "waiting_for_network" ? (
+        <Button
+          disabled={disabled}
+          size="compact"
+          tone="secondary"
+          onClick={() => act("update_weights_any_network", revision)}
+        >
+          {t(m.weightAnyNetwork)}
+        </Button>
+      ) : null}
+      {pause ? (
+        <Button
+          disabled={disabled}
+          size="compact"
+          tone="ghost"
+          onClick={() => act("pause_weights", revision)}
+        >
+          {t(state === "staged" ? commonMessages.cancel : m.weightPause)}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * One catalog model on one Computer: a full-width Connectors-style card whose
  * header carries the status and one action, and which expands to the details.
@@ -227,6 +314,7 @@ export function ModelRow({
   onCancelEngineUpgrade,
   onUpdateDriver,
   onUpgradeEngine,
+  onWeightUpdate,
   requested,
   selectedForAgents = false,
   staticMetrics,
@@ -247,6 +335,7 @@ export function ModelRow({
   onCancelEngineUpgrade?: () => void;
   onUpdateDriver?: () => void;
   onUpgradeEngine?: () => void;
+  onWeightUpdate?: WeightAction;
   /** An action asked for and not yet in a snapshot. */
   requested?: LocalModelAction;
   /** Whether this model is currently selected as the Computer's active local model. */
@@ -598,6 +687,16 @@ export function ModelRow({
             staticMetrics={staticMetrics}
             view={view}
           />
+          {view.viewer_is_owner &&
+          model.weight_update &&
+          onWeightUpdate &&
+          (status === "idle" || status === "loaded") ? (
+            <WeightUpdate
+              update={model.weight_update}
+              disabled={disabled || view.computer.status !== "online"}
+              act={onWeightUpdate}
+            />
+          ) : null}
           {/* One quiet line: the API address on request, then Remove. */}
           {model.endpoint || removable || stopped ? (
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3">

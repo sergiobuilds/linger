@@ -431,6 +431,11 @@ computer` group. An absent model is downloadable unless the Computer refuses
   confirm via `UpgradeEngineDialog` with busy-deferral (_Upgrade after current
   reply_) and force-stop (_Stop active tasks & upgrade now_) paths on `409`
   `AGENT_HAS_ACTIVE_RUNS` / `MODEL_BUSY`.
+  Expanded owner details show an optional same-tier weight update on the
+  existing model row. Display remaining decimal GB after reuse. The owner can
+  approve this revision on unmetered networks, allow metered data separately,
+  pause or resume. A staged update waits for the next model start. None of
+  these actions change selection or prompt the owner to stop a running model.
   Opening the page or
   reconnecting an offline Computer auto-refreshes `model-source` and triggers a
   fresh `POST .../local-models` memory snapshot for an available owner library.

@@ -61,6 +61,8 @@ const (
 
 // Options configures a Library.
 type Options struct {
+	// WeightUpdatePath stores revision-specific approvals only in the resident Daemon.
+	WeightUpdatePath string
 	// StateDirectory locates the managed Pi profile even without a local installation.
 	StateDirectory string
 	// Tool is nil on a Computer the installer gave no localmodels tool.
@@ -121,6 +123,10 @@ type Options struct {
 // Kit workers survive the Daemon. On restart, reconcile their state through
 // catalog snapshots until the live work finishes.
 type Library struct {
+	weights                     *weightUpdates
+	weightCancel                context.CancelFunc
+	weightModel, weightRevision string
+
 	stateDirectory     string
 	remoteChecks       map[string]chan struct{}
 	remote             map[string]*remoteLoad
@@ -327,6 +333,7 @@ func New(options Options) *Library {
 	}
 	initialTool := handle.Current()
 	library := &Library{
+		weights:        newWeightUpdates(options.WeightUpdatePath),
 		stateDirectory: options.StateDirectory, remote: make(map[string]*remoteLoad), remoteChecks: make(map[string]chan struct{}),
 		toolHandle: handle, environment: options.Environment, jobDirectory: options.JobDirectory,
 		publish: options.Publish, runtimeChanged: options.RuntimeChanged, catalogChanged: options.CatalogChanged,
@@ -442,6 +449,9 @@ func (l *Library) ActiveInferenceLeaseCount() int {
 }
 
 func (l *Library) cancelBackgroundPrefetchLocked() {
+	if l.weightCancel != nil {
+		l.weightCancel()
+	}
 	if l.prefetchCancel != nil {
 		l.prefetchCancel()
 		l.prefetchCancel = nil
@@ -1893,6 +1903,7 @@ func (l *Library) preserveSupervisedDownloadsLocked(snapshot *wire.LocalModelsSn
 func (l *Library) commit(snapshot wire.LocalModelsSnapshot, postSettle bool) wire.LocalModelsSnapshot {
 	l.publishMu.Lock()
 	defer l.publishMu.Unlock()
+	l.projectWeights(&snapshot)
 	l.mu.Lock()
 	l.preserveSupervisedDownloadsLocked(&snapshot)
 	l.applyEngineUpgradeOverlaysLocked(&snapshot)
@@ -1974,6 +1985,12 @@ func (l *Library) startKitSetup(ctx context.Context, deadline time.Time) (*wire.
 // outcome reaches the owner through the snapshots published once the tool
 // decides.
 func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (refusal *wire.LocalModelActionRefusal, answered bool) {
+	if action.Name == ActionUpdateWeights || action.Name == ActionUpdateWeightsAnyNetwork || action.Name == ActionPauseWeights {
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return nil, false
+		}
+		return l.changeWeightGrant(action), true
+	}
 	if action.Name == ActionRefresh && l.currentTool() == nil && l.toolHandle != nil {
 		if u := l.toolHandle.updater; u != nil && !u.disabled {
 			return l.startKitSetup(ctx, deadline)
@@ -3570,6 +3587,9 @@ func loadCodeOf(err error) string {
 // lease for a model is released.
 func (l *Library) AcquireUse(piModel string) func() {
 	l.mu.Lock()
+	if l.weightCancel != nil {
+		l.weightCancel()
+	}
 	var ids []string
 	if IsRemoteKitModel(piModel) {
 		ids = []string{NormalizeLocalPiModel(piModel)}

@@ -459,6 +459,7 @@ func (d *Daemon) acceptRunnerWelcome(ctx, connectionCtx context.Context, stream 
 	d.localModelsBestForTier.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsBestForTier))
 	d.localModelsDownloadSource.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsDownloadSource))
 	d.localModelsForwardCompat.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsForwardCompat))
+	d.localModelsWeightUpdate.Store(slices.Contains(command.ServiceFeatures, "local_models_weight_update"))
 	d.localModelsEngineUpgrade.Store(slices.Contains(command.ServiceFeatures, serviceFeatureLocalModelsEngineUpgrade))
 	d.localModelsInactive.Store(slices.Contains(command.ServiceFeatures, "local_models_inactive"))
 	d.remoteAudioMetadata.Store(slices.Contains(command.ServiceFeatures, "remote_audio_metadata"))
@@ -751,6 +752,7 @@ func (d *Daemon) clearDiagnosticsStream(stream transport.Stream) {
 		d.localModelsBestForTier.Store(false)
 		d.localModelsDownloadSource.Store(false)
 		d.localModelsForwardCompat.Store(false)
+		d.localModelsWeightUpdate.Store(false)
 		d.localModelsEngineUpgrade.Store(false)
 		d.localModelUnavailable.Store(false)
 	}

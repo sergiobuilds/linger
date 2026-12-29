@@ -320,6 +320,22 @@
     `previous_version`, `rollback_available`, `release_notes_url`,
     `auto_update_skip_reason`, `auto_update_last_error`) only when
     `local_models_kit_auto_update` is advertised.
+  - Same-tier weight updates (`internal/localmodels/weight_update.go`,
+    `weight_scheduler.go`) use only a supervised Kit's optional v1
+    `weight_update` on an installed row. Keep the model ID intact, including
+    its quantization suffix. The resident Daemon stores per-model revision
+    approvals beside the jobs directory in private `weight-approvals.json`.
+    Neither app nor Kit updates grant download permission. Only a confirmed
+    unmetered connection or a separate, process-local owner exception permits
+    preparation. Foreground work preempts preparation with a revision-bound
+    pause that keeps partial files. Recheck Kit status before every action.
+    Kit owns reuse, disk admission, verification, mutual exclusion and rollback
+    through first healthy load. Only a verified, idle row may receive
+    `apply_staged`, including one offline attempt before normal startup
+    restore. Never unload a model, change the selection, start a download
+    during restore or fall back to a generic upgrade or cancel. Consume
+    consent before commit so an ambiguous outcome cannot restart a failed
+    update on the next launch.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`
