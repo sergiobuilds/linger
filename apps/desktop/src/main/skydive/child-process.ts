@@ -53,8 +53,8 @@ export function spawnSkydiveChild(options: {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     SKYDIVE_SETTINGS_ENABLED: "1",
+    SKYDIVE_HOST_APP_PATH: options.hostAppPath,
   };
-  if (options.hostAppPath) env.SKYDIVE_HOST_APP_PATH = options.hostAppPath;
   for (const key of Object.keys(env)) {
     if (key.toUpperCase() === "ELECTRON_RUN_AS_NODE") delete env[key];
   }
