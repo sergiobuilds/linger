@@ -148,10 +148,8 @@ func TestExecutionResolverRequiresExplicitCodexFirstRunMarker(t *testing.T) {
 }
 
 func TestExecutionResolverRejectsInactiveRegistration(t *testing.T) {
-	for _, status := range []registration.Status{
-		registration.StatusOffline, registration.StatusUnavailable,
-	} {
-		resolver := ExecutionResolver{
+	newResolver := func(status registration.Status) ExecutionResolver {
+		return ExecutionResolver{
 			Providers: map[string]ProviderInstallation{
 				"codex": {Type: "codex", ExecutablePath: "/local/bin/codex"},
 			},
@@ -166,12 +164,26 @@ func TestExecutionResolverRejectsInactiveRegistration(t *testing.T) {
 				},
 			},
 		}
-		_, err := resolver.Resolve(context.Background(), protocol.Command{
-			TenantID: "tenant-acme", RegistrationID: "registration-codex", AssignmentRevision: 2,
-			WorkspaceGrantID: "grant-local", RuntimeType: "codex",
-		}, json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex"},"input":{"text":"Run"}}`))
+	}
+	command := protocol.Command{
+		TenantID: "tenant-acme", RegistrationID: "registration-codex", AssignmentRevision: 2,
+		WorkspaceGrantID: "grant-local", RuntimeType: "codex", ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
+	}
+	request := json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex"},"session":{"threadId":""},"input":{"text":"Run"}}`)
+
+	if _, err := newResolver(registration.StatusOnline).Resolve(context.Background(), command, request); err != nil {
+		t.Fatalf("online Registration control must succeed: %v", err)
+	}
+	for _, status := range []registration.Status{
+		registration.StatusOffline, registration.StatusUnavailable,
+	} {
+		_, err := newResolver(status).Resolve(context.Background(), command, request)
 		if err == nil {
 			t.Fatalf("inactive Registration status %q was accepted", status)
+		}
+		want := "Local Runtime Registration is " + string(status)
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("inactive Registration status %q error = %q, want substring %q", status, err.Error(), want)
 		}
 	}
 }
@@ -189,12 +201,36 @@ func TestExecutionResolverRejectsUnknownReasoningEffort(t *testing.T) {
 			"registration-codex": {RegistrationID: "registration-codex", TenantID: "tenant-acme", OwnerActorID: "actor-alice", ProviderType: "codex", Status: registration.StatusOnline},
 		},
 	}
-	_, err := resolver.Resolve(context.Background(), protocol.Command{
+	command := protocol.Command{
 		TenantID: "tenant-acme", RegistrationID: "registration-codex", AssignmentRevision: 2,
 		WorkspaceGrantID: "grant-local", RuntimeType: "codex", ContextViewRef: json.RawMessage(`{"receipt_ref":"receipt-1"}`),
-	}, json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex","reasoning_effort":"future"},"input":{"text":"Run"}}`))
-	if err == nil {
-		t.Fatal("unknown Runtime reasoning effort was accepted")
+	}
+	spec, err := resolver.Resolve(context.Background(), command, json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex","reasoning_effort":"high"},"session":{"threadId":""},"input":{"text":"Run"}}`))
+	if err != nil {
+		t.Fatalf("valid reasoning effort control must succeed: %v", err)
+	}
+	if spec.ThinkingLevel != "high" {
+		t.Fatalf("ThinkingLevel = %q, want %q", spec.ThinkingLevel, "high")
+	}
+
+	for _, effort := range []string{"-future", "with space", "too_long_effort_token", "bad;effort"} {
+		payload, err := json.Marshal(map[string]any{
+			"kind":    "run.start",
+			"runtime": map[string]string{"type": "codex", "reasoning_effort": effort},
+			"session": map[string]string{"threadId": ""},
+			"input":   map[string]string{"text": "Run"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = resolver.Resolve(context.Background(), command, payload)
+		if err == nil {
+			t.Fatalf("invalid Runtime reasoning effort %q was accepted", effort)
+		}
+		const want = "semantic Runtime reasoning effort is invalid"
+		if err.Error() != want {
+			t.Fatalf("invalid Runtime reasoning effort %q error = %q, want %q", effort, err.Error(), want)
+		}
 	}
 }
 

@@ -28,11 +28,20 @@ try { result = await new AsyncFunction(fs.readFileSync(process.argv[2], "utf8"))
 console.log(JSON.stringify({result, log}));
 `
 
-func TestScriptGuardRefusesForbiddenInputInAJSEngine(t *testing.T) {
+func requireNode(t *testing.T) string {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("node is required in CI to execute CUA script guard tests: %v", err)
+		}
 		t.Skip("node is not installed")
 	}
+	return node
+}
+
+func TestScriptGuardRefusesForbiddenInputInAJSEngine(t *testing.T) {
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	if err := os.WriteFile(harness, []byte(guardHarness), 0o600); err != nil {
@@ -80,10 +89,7 @@ func TestScriptGuardRefusesForbiddenInputInAJSEngine(t *testing.T) {
 // A paced script waits before each input and stops at its input limit, and
 // the inputs past it never reach the driver.
 func TestScriptGuardPacesInputsForTheComputersChrome(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	script := filepath.Join(dir, "script.js")
@@ -108,10 +114,7 @@ func TestScriptGuardPacesInputsForTheComputersChrome(t *testing.T) {
 // makes during that pause, beside an input it did not await, shows the page
 // before the input and is not returned; a read after the input is.
 func TestScriptGuardDropsAReadThatAnInputOverlaps(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	if err := os.WriteFile(harness, []byte(guardHarness), 0o600); err != nil {
@@ -139,10 +142,7 @@ func TestScriptGuardDropsAReadThatAnInputOverlaps(t *testing.T) {
 // characters unless it names one, and one fixed wait lasts at most
 // scriptSleepLimit: pages are waited for with app.waitFor.
 func TestScriptGuardSpeedsTypingAndCapsWaits(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	script := filepath.Join(dir, "script.js")
@@ -168,10 +168,7 @@ func TestScriptGuardSpeedsTypingAndCapsWaits(t *testing.T) {
 // No script opens an app or URL, paced or not: launch_app's site checks hold,
 // and the key rule knows every app the script reaches.
 func TestScriptGuardRefusesLaunchApp(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	if err := os.WriteFile(harness, []byte(guardHarness), 0o600); err != nil {
@@ -202,10 +199,7 @@ func TestScriptGuardRefusesLaunchApp(t *testing.T) {
 // In the user's everyday Chrome a script sends no shortcut, typed text or
 // unbound key; a plain key bound to an element and other input still go.
 func TestScriptGuardRefusesKeysForTheEverydayChrome(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	if err := os.WriteFile(harness, []byte(guardHarness), 0o600); err != nil {
@@ -250,10 +244,7 @@ func TestScriptGuardRefusesKeysForTheEverydayChrome(t *testing.T) {
 }
 
 func TestScriptGuardEnforcesApprovedAppsAndBlocksReroutesInAJSEngine(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
+	node := requireNode(t)
 	dir := t.TempDir()
 	harness := filepath.Join(dir, "harness.mjs")
 	appHarness := strings.Replace(

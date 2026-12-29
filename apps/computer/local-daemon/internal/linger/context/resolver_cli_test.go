@@ -102,22 +102,71 @@ func TestResolverPrepareAndStartShareCLIEnvironment(t *testing.T) {
 }
 
 func TestResolverRejectsCLIConfigurationThroughSymbolicParent(t *testing.T) {
-	root := t.TempDir()
-	outside := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(outside, "cli"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(outside, "cli", "config.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := createTestDirectoryLink(outside, filepath.Join(root, ".teamhub")); err != nil {
-		t.Fatal(err)
-	}
-	resolver := ExecutionResolver{TeamHubCLIBin: "/trusted/cli", Providers: map[string]ProviderInstallation{"codex": {Type: "codex", ExecutablePath: "/trusted/codex"}}, WorkspaceGrants: map[string]WorkspaceGrant{"grant": {GrantID: "grant", TenantID: "tenant", Path: root}}, Registrations: map[string]RegistrationBinding{"registration": {RegistrationID: "registration", TenantID: "tenant", ProviderType: "codex", Status: registration.StatusOnline}}}
-	_, err := resolver.Resolve(context.Background(), protocol.Command{TenantID: "tenant", AgentID: "agent", RegistrationID: "registration", AssignmentRevision: 1, WorkspaceGrantID: "grant", RuntimeType: "codex"}, json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex"},"session":{"threadId":""},"input":{"type":"text","text":"hi"}}`))
-	if err == nil {
-		t.Fatal("symbolic parent configuration must not be passed to the Runtime")
-	}
+	payload := json.RawMessage(`{"kind":"run.start","runtime":{"type":"codex"},"session":{"threadId":""},"input":{"type":"text","text":"hi"}}`)
+
+	t.Run("regular configuration succeeds", func(t *testing.T) {
+		root := t.TempDir()
+		configPath := filepath.Join(root, ".teamhub", "cli", "config.json")
+		if err := os.MkdirAll(filepath.Dir(configPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		store := cliTestCredentialStore(t, true)
+		spec, err := cliTestResolver(root, store).Resolve(context.Background(), cliTestCommand(""), payload)
+		if err != nil {
+			t.Fatalf("regular CLI configuration must resolve cleanly: %v", err)
+		}
+		if spec.Environment["TEAMHUB_CONFIG"] != configPath {
+			t.Fatalf("TEAMHUB_CONFIG = %q, want %q", spec.Environment["TEAMHUB_CONFIG"], configPath)
+		}
+	})
+
+	t.Run("symbolic parent directory rejected", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(outside, "cli"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, "cli", "config.json"), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := createTestDirectoryLink(outside, filepath.Join(root, ".teamhub")); err != nil {
+			t.Fatal(err)
+		}
+		store := cliTestCredentialStore(t, true)
+		_, err := cliTestResolver(root, store).Resolve(context.Background(), cliTestCommand(""), payload)
+		if err == nil {
+			t.Fatal("symbolic parent configuration must not be passed to the Runtime")
+		}
+		if !strings.Contains(err.Error(), "TeamHub CLI configuration path is invalid") {
+			t.Fatalf("unexpected error = %q, want TeamHub CLI configuration path rejection", err.Error())
+		}
+	})
+
+	t.Run("symbolic configuration file rejected", func(t *testing.T) {
+		root := t.TempDir()
+		outside := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(outside, []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cliDir := filepath.Join(root, ".teamhub", "cli")
+		if err := os.MkdirAll(cliDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := createTestFileLink(t, outside, filepath.Join(cliDir, "config.json")); err != nil {
+			t.Fatal(err)
+		}
+		store := cliTestCredentialStore(t, true)
+		_, err := cliTestResolver(root, store).Resolve(context.Background(), cliTestCommand(""), payload)
+		if err == nil {
+			t.Fatal("symbolic configuration file must not be passed to the Runtime")
+		}
+		if !strings.Contains(err.Error(), "TeamHub CLI configuration") {
+			t.Fatalf("unexpected error = %q, want TeamHub CLI configuration rejection", err.Error())
+		}
+	})
 }
 
 func TestResolverForwardsTrustedTeamHubCLINodePath(t *testing.T) {
