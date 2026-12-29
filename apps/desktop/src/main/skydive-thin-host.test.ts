@@ -3139,6 +3139,14 @@ process.stdin.on("end", () => {
         },
       }),
     ).toThrow("Invalid BYOK API URL");
+    expect(() =>
+      applyPreferencesPatch(prefs, {
+        byokOverride: {
+          baseUrl: "https://api.example.com/v1/../secret",
+          model: "gpt-5.4",
+        },
+      }),
+    ).toThrow("Invalid BYOK API URL");
     expect(
       normalizeByokEndpoint("//attacker.example/v1/chat", "openai-chat"),
     ).toBe("/chat/completions");
@@ -3149,7 +3157,66 @@ process.stdin.on("end", () => {
       "/custom/chat",
     );
 
-    // 6. saveHostPrefs writes atomically with owner-only permissions even over an existing file
+    // 6. shapeSkydiveStatus keeps spokenRepliesEnabled tied to user preference while
+    //    local TTS is installed-but-idle (so UI shows Standby + Load instead of snapping Off)
+    const { shapeSkydiveStatus } = await import("./skydive/status-shaper.js");
+    writeFileSync(
+      path.join(stateDir, "tts", "runtime.json"),
+      JSON.stringify({
+        running: false,
+        state: "idle",
+        active_model: "kokoro-v1.0-int8",
+      }),
+      "utf8",
+    );
+    const idleTtsPrefs = {
+      ...DEFAULT_PREFS,
+      enabled: true,
+      speechEnabled: true,
+      launcherShortcut: "Command+Shift+Space",
+    };
+    const idleTtsResolved = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "byok",
+      speechEnabled: idleTtsPrefs.speechEnabled,
+      mode: "drive",
+      launcherShortcut: idleTtsPrefs.launcherShortcut,
+    });
+    expect(idleTtsResolved.payload.speech.enabled).toBe(true);
+    expect(idleTtsResolved.payload.speech.tts).toBeUndefined();
+    const idleTtsStatus = shapeSkydiveStatus({
+      available: true,
+      running: true,
+      platform: "darwin",
+      defaultLauncherShortcut: "Command+Shift+Space",
+      prefs: idleTtsPrefs,
+      resolved: idleTtsResolved,
+      child: undefined,
+      bundleSource: "shell",
+      bundleVersion: "0.3.6",
+      hostLastError: undefined,
+    });
+    expect(idleTtsStatus.speechReady).toBe(true);
+    expect(idleTtsStatus.spokenRepliesEnabled).toBe(true);
+    expect(idleTtsStatus.configuredVoice?.ttsInstalled).toBe(true);
+    expect(idleTtsStatus.configuredVoice?.ttsRunning).toBe(false);
+
+    const offTtsStatus = shapeSkydiveStatus({
+      available: true,
+      running: true,
+      platform: "darwin",
+      defaultLauncherShortcut: "Command+Shift+Space",
+      prefs: { ...idleTtsPrefs, spokenRepliesEnabled: false },
+      resolved: idleTtsResolved,
+      child: undefined,
+      bundleSource: "shell",
+      bundleVersion: "0.3.6",
+      hostLastError: undefined,
+    });
+    expect(offTtsStatus.spokenRepliesEnabled).toBe(false);
+
+    // 7. saveHostPrefs writes atomically with owner-only permissions even over an existing file
     const prefsFile = path.join(home, "skydive-host-prefs.json");
     writeFileSync(prefsFile, "{}\n", { mode: 0o644 });
     await saveHostPrefs(prefsFile, prefs);

@@ -55,6 +55,7 @@ function FallbackTtsPanel({
   hasMultipleInstalled,
   onSetSpokenReplies,
   spokenRepliesEnabled,
+  ttsRunning,
   voiceHref,
 }: {
   activeTtsModel?: string;
@@ -62,6 +63,7 @@ function FallbackTtsPanel({
   hasMultipleInstalled: boolean;
   onSetSpokenReplies: (enabled: boolean) => Promise<boolean>;
   spokenRepliesEnabled: boolean;
+  ttsRunning: boolean;
   voiceHref: string;
 }) {
   const t = useT();
@@ -90,7 +92,13 @@ function FallbackTtsPanel({
           }}
         />
         <SkydiveRadioOptionRow
-          badge={spokenRepliesEnabled ? t(m.voiceSttInUse) : undefined}
+          badge={
+            spokenRepliesEnabled
+              ? ttsRunning
+                ? t(m.voiceSttInUse)
+                : t(m.voiceStandby)
+              : undefined
+          }
           checked={spokenRepliesEnabled}
           disabled={busy}
           label={activeTtsModel}
@@ -156,6 +164,7 @@ function InlineDownloadedTtsPanel({
   onSetSpokenReplies,
   spokenRepliesEnabled,
   tenantId,
+  ttsRunning,
   voiceHref,
 }: {
   activeTtsModel?: string;
@@ -165,6 +174,7 @@ function InlineDownloadedTtsPanel({
   onSetSpokenReplies: (enabled: boolean) => Promise<boolean>;
   spokenRepliesEnabled: boolean;
   tenantId: string;
+  ttsRunning: boolean;
   voiceHref: string;
 }) {
   const t = useT();
@@ -217,6 +227,7 @@ function InlineDownloadedTtsPanel({
         tts_voice: input.voice,
       });
       queryClient.setQueryData(voiceSettingsQueryKey(tenantId), updated);
+      await onSetSpokenReplies(true);
       if (canManageLocalTts && computerId) {
         await configureLocalComputerTts(
           client,
@@ -229,10 +240,9 @@ function InlineDownloadedTtsPanel({
             action: "load",
             model_id: input.model.id,
             use_gpu: updated.use_gpu,
-          }).catch(() => undefined);
+          });
         }
       }
-      await onSetSpokenReplies(true);
       return updated;
     },
     onError: () => setActionError(t(vm.errorSettingsSave)),
@@ -316,6 +326,7 @@ function InlineDownloadedTtsPanel({
         hasMultipleInstalled={hasMultipleInstalled}
         onSetSpokenReplies={onSetSpokenReplies}
         spokenRepliesEnabled={spokenRepliesEnabled}
+        ttsRunning={ttsRunning}
         voiceHref={voiceHref}
       />
     );
@@ -369,7 +380,7 @@ function InlineDownloadedTtsPanel({
                       : checked && model.state === "loading"
                         ? t(m.inlineLocalLoading)
                         : checked && !needsLoad
-                          ? t(m.voiceSttInUse)
+                          ? t(m.voiceStandby)
                           : undefined
                   }
                   checked={checked}
@@ -442,16 +453,19 @@ export function SkydiveTtsRow({
   const ttsInstalled = Boolean(
     ttsModel || diskVoice?.ttsInstalled || installedTtsCount > 0,
   );
+  const ttsRunning = Boolean(diskVoice?.ttsRunning);
+  const spokenRepliesPref = status.spokenRepliesEnabled !== false;
   // Pinned linger-skydive v0.3.6 only activates TTS while local speech input
-  // is running; keep UI badges truthful to runtime provisioning.
-  const ttsActive = Boolean(status.speechReady && status.spokenRepliesEnabled);
+  // is running; keep UI badges truthful to both user preference and sidecar readiness.
   const ttsBadgeLabel = !ttsInstalled
     ? t(m.modelNotConfigured)
     : !status.speechReady
       ? t(m.voiceTtsRequiresStt)
-      : ttsActive
-        ? t(m.voiceTtsOnBadge)
-        : t(m.voiceTtsOffBadge);
+      : !spokenRepliesPref
+        ? t(m.voiceTtsOffBadge)
+        : ttsRunning
+          ? t(m.voiceTtsOnBadge)
+          : t(m.voiceStandby);
 
   return (
     <SkydiveCollapsibleRow
@@ -500,8 +514,9 @@ export function SkydiveTtsRow({
           hasMultipleInstalled={installedTtsCount > 1}
           onConfigChanged={onConfigChanged}
           onSetSpokenReplies={onSetSpokenReplies}
-          spokenRepliesEnabled={ttsActive}
+          spokenRepliesEnabled={spokenRepliesPref}
           tenantId={tenantId}
+          ttsRunning={ttsRunning}
           voiceHref={voiceHref}
         />
       ) : (
@@ -510,7 +525,8 @@ export function SkydiveTtsRow({
           busy={busy}
           hasMultipleInstalled={installedTtsCount > 1}
           onSetSpokenReplies={onSetSpokenReplies}
-          spokenRepliesEnabled={ttsActive}
+          spokenRepliesEnabled={spokenRepliesPref}
+          ttsRunning={ttsRunning}
           voiceHref={voiceHref}
         />
       )}

@@ -83,7 +83,7 @@ function makeStatus(overrides: Partial<SkydiveStatus> = {}): SkydiveStatus {
       sttInstalled: true,
       ttsModel: "kokoro-v1.0-int8",
       ttsVoice: "zm_yunxi",
-      ttsRunning: false,
+      ttsRunning: true,
       ttsInstalled: true,
     },
     launcherShortcut: defaultShortcut,
@@ -757,13 +757,14 @@ describe("SkydiveSettingsPage", () => {
     });
     expect(within(sttRegion).getByText("Ready")).toBeVisible();
     expect(within(sttRegion).getByText("sensevoice-small")).toBeVisible();
-    expect(within(ttsRegion).getByText("On")).toBeVisible();
+    // Installed-but-idle local TTS shows Standby (not On / In use) while staying selected
+    expect(within(ttsRegion).getByText("Standby")).toBeVisible();
     expect(within(ttsRegion).getByText("kokoro-v1.0-int8")).toBeVisible();
     expect(
       screen.getByRole("link", { name: /Voice Settings/i }),
     ).toHaveAttribute("href", "/voice");
 
-    // Expanding STT and TTS reveals active models cleanly and allows toggling STT Off
+    // Expanding STT and TTS reveals active/standby models cleanly
     fireEvent.click(
       within(sttRegion).getByRole("button", {
         name: /Speech Input/i,
@@ -779,9 +780,11 @@ describe("SkydiveSettingsPage", () => {
         expanded: false,
       }),
     );
-    expect(
-      within(ttsRegion).getByRole("radio", { name: /kokoro-v1\.0-int8/i }),
-    ).toHaveAttribute("aria-checked", "true");
+    const ttsRadio = within(ttsRegion).getByRole("radio", {
+      name: /kokoro-v1\.0-int8/i,
+    });
+    expect(ttsRadio).toHaveAttribute("aria-checked", "true");
+    expect(within(ttsRegion).queryByText("In use")).toBeNull();
 
     // Live onStatus update transitions STT to Standby and gates TTS on speechReady for pinned v0.3.6
     emitStatus(

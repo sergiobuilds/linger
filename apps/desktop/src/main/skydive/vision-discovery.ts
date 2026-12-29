@@ -107,12 +107,16 @@ export function normalizeByokBaseUrl(
   try {
     const base = rawUrl.trim();
     if (!base || /[\s?#\\]/.test(base)) return undefined;
+    const schemeEnd = base.indexOf("://");
+    const rawPathStart = schemeEnd >= 0 ? base.indexOf("/", schemeEnd + 3) : -1;
+    if (rawPathStart >= 0 && hasDotPathSegment(base.slice(rawPathStart))) {
+      return undefined;
+    }
     const url = new URL(base);
     if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
     if (url.username || url.password || url.search || url.hash) {
       return undefined;
     }
-    if (hasDotPathSegment(url.pathname)) return undefined;
 
     const originalPathnameEmpty = url.pathname === "" || url.pathname === "/";
     let basePath = url.pathname.replace(/\/+$/, "");
