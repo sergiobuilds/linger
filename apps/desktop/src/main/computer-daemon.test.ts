@@ -2986,7 +2986,7 @@ describe("ComputerDaemonModule external foreground lease", () => {
         mode: "drive",
       },
     });
-    expect(daemon.foregroundLease()?.holderId).toBe("skydive:sync:1");
+    expect(daemon.foregroundLease()).toBeUndefined();
 
     const timedOut = daemon.acquireForegroundLeaseAsync(
       { holderId: "late" },
@@ -3000,7 +3000,7 @@ describe("ComputerDaemonModule external foreground lease", () => {
       ok: true,
       foreground_lease: { active: true, holder_id: "late" },
     });
-    expect(daemon.foregroundLease()?.holderId).toBe("skydive:sync:1");
+    expect(daemon.foregroundLease()).toBeUndefined();
 
     // Broken stdin pipe fails fast instead of waiting for timeoutMs.
     child.failWrites = true;

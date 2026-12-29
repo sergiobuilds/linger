@@ -1117,7 +1117,6 @@ export class ComputerDaemonModule implements Module {
         this.#pendingForegroundLeaseAcks.delete(status.id);
         clearTimeout(pending.timer);
         const lease = parseForegroundLease(status.foreground_lease);
-        if (lease && status.ok === true) this.#setForegroundLease(lease);
         pending.resolve({
           ok: status.ok === true,
           ...(lease ? { lease } : {}),
