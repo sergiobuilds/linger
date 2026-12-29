@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	retiredModelDetail           = "This model has been retired and can no longer start."
 	statusSchema                 = "localmodels.library-status/v1"
 	eventSchema                  = "localmodels.library-event/v1"
 	upgradeEventSchema           = "localmodels.library-upgrade-event/v1"
@@ -49,6 +50,7 @@ var errorCodes = []string{
 }
 
 var (
+	modelFits          = []string{"gpu", "unified", "system", "none"}
 	modelStates        = []string{"absent", "downloading", "idle", "loading", "loaded", "failed"}
 	families           = []string{"qwen", "gemma", "llama", "openai", "deepseek", "mistral", "phi", "glm", "kimi", "claude", "grok", "other"}
 	architectures      = []string{"dense", "moe"}
@@ -93,6 +95,7 @@ func unavailable(code, detail string, now time.Time) wire.LocalModelsSnapshot {
 // These fields sit at depth 0, so they shadow the embedded wire fields.
 type libraryModel struct {
 	wire.LocalModel
+	CatalogStatus            json.RawMessage `json:"catalog_status"`
 	CompatState              json.RawMessage `json:"compat_state"`
 	Storage                  json.RawMessage `json:"storage"`
 	FitsNow                  json.RawMessage `json:"fits_now"`
@@ -255,6 +258,17 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 		if !slices.Contains(modelStates, model.State) {
 			if compat := rawString(entry.CompatState); slices.Contains(modelStates, compat) {
 				model.State = compat
+			}
+		}
+		// A retained record can still report idle after its recipe is removed.
+		// Leave a running engine alone until the user stops it.
+		if rawString(entry.CatalogStatus) == "retired" {
+			switch model.State {
+			case "idle", "failed":
+				model.State = "failed"
+				model.Error = &wire.LocalModelError{Code: "INVALID_STATE", Detail: retiredModelDetail}
+			case "absent":
+				model.Availability.Downloadable = false
 			}
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
@@ -609,7 +623,7 @@ func checkModel(model wire.LocalModel) error {
 	if strings.TrimSpace(model.Quant) == "" || utf8.RuneCountInString(model.Quant) > 64 {
 		return invalid("quant", model.Quant)
 	}
-	if !slices.Contains([]string{"gpu", "unified", "system", "none"}, model.Fit) {
+	if !slices.Contains(modelFits, model.Fit) {
 		return invalid("fit", model.Fit)
 	}
 	if !slices.Contains(modelStates, model.State) {

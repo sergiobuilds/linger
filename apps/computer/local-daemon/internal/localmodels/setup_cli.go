@@ -260,12 +260,35 @@ func isLibraryStatusDocument(status map[string]any) bool {
 	return schema == statusSchema && hasModels
 }
 
+// Admission for a new download requires both v1 fields. fits_now is
+// optional and governs loading, not pre-downloading.
+func invalidSetupRow(row map[string]any) bool {
+	state, _ := row["state"].(string)
+	if state == "loaded" || state == "loading" {
+		return false
+	}
+	if row["catalog_status"] == "retired" {
+		return true
+	}
+	if state == "idle" || state == "failed" && !isStoppedDownloadCode(rowErrorCode(row)) {
+		return false
+	}
+	fit, _ := row["fit"].(string)
+	availability, _ := row["availability"].(map[string]any)
+	_, valid := availability["downloadable"].(bool)
+	return !valid || !slices.Contains(modelFits, fit)
+}
+
 func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDocument, bool) {
 	doc := SetupCheckDocument{Schema: setupCheckSchema, Library: modelID, OK: true}
 	row := libraryRow(status, modelID)
 	if row == nil {
 		doc.Fits = false
 		doc.Code = "MODEL_UNKNOWN"
+		return doc, true
+	}
+	if invalidSetupRow(row) || row["state"] == "failed" && rowErrorCode(row) == "INVALID_STATE" {
+		doc.Code = "PLAN_FAILED"
 		return doc, true
 	}
 	host, _ := status["host"].(map[string]any)
@@ -442,7 +465,15 @@ func Prepare(ctx context.Context, tool Tool, environment map[string]string, mode
 	if row == nil {
 		return writePrepareError(w, "LOCAL_MODELS_UNAVAILABLE", "The chosen local model is not available in the local model library.", nil)
 	}
+	if invalidSetupRow(row) {
+		return writePrepareError(w, "INVALID_STATE", "The chosen local model is unavailable.", nil)
+	}
 	state, _ := row["state"].(string)
+	availability, _ := row["availability"].(map[string]any)
+	if state == "absent" && availability["downloadable"] == false {
+		doc, _ := checkFromLibraryStatus(modelID, status)
+		return writePrepareError(w, doc.Code, "The chosen local model cannot be downloaded.", nil)
+	}
 	switch state {
 	case "loaded":
 		return finishPrepared(modelID, row, false, w)

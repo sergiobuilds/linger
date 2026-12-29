@@ -1239,16 +1239,15 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 
 // refreshForKitSwap reads the live deployment status from candidate
 // newTool while holding refreshMu so concurrent Refresh calls never observe an
-// unverified tool. If status mapping succeeds and does not wipe a previously
-// populated catalog, onVerified swaps ToolHandle before the verified snapshot
+// unverified tool. If status mapping succeeds and preserves installed
+// bindings, onVerified swaps ToolHandle before the verified snapshot
 // is committed and synced to Pi.
 func (l *Library) refreshForKitSwap(
 	callerCtx context.Context,
 	verifyCtx context.Context,
 	newTool *Tool,
 	policy *kitpolicy.Policy,
-	prevAvailable bool,
-	prevModelCount int,
+	previous *wire.LocalModelsSnapshot,
 	stopGenBefore uint64,
 	onVerified func(),
 ) error {
@@ -1277,8 +1276,10 @@ func (l *Library) refreshForKitSwap(
 	if runErr != nil {
 		return fmt.Errorf("post-swap live status failed: %w", runErr)
 	}
-	if prevAvailable && prevModelCount > 0 && len(snapshot.Models) == 0 {
-		return fmt.Errorf("post-swap library refresh returned 0 models (previously %d)", prevModelCount)
+	if previous != nil && previous.Available {
+		if err := verifyKitBindings(previous.Models, snapshot, parsedSpecs); err != nil {
+			return err
+		}
 	}
 	if onVerified != nil {
 		onVerified()
@@ -1705,6 +1706,9 @@ func (l *Library) EnsureLoadedByID(ctx context.Context, modelID string) error {
 	unloading := cached != nil && (l.isUnloadingLocked(cached.ID) || l.isEngineRestartingLocked(cached.ID))
 	snapshotTrusted := !l.settleWaited || l.postSettleSnapshot
 	l.mu.Unlock()
+	if known && snapshotTrusted && cached != nil && loadState(*cached) == stateInvalidState {
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: cached.ID}
+	}
 	cachedLoadedUnhealthy := false
 	failedCachedHealthURL := ""
 	if known && snapshotTrusted && cached != nil && !unloading && cached.State == "loaded" {
@@ -2274,6 +2278,13 @@ func (l *Library) startLoad(ctx context.Context, action Action, deadline time.Ti
 		}
 		if fenced := l.checkLaunchAllowed(gen); fenced != nil {
 			answer.give(fenced)
+			return
+		}
+		l.mu.Lock()
+		target := l.rowLocked(func(row wire.LocalModel) bool { return row.ID == action.Model })
+		l.mu.Unlock()
+		if target != nil && loadState(*target) == stateInvalidState {
+			answer.give(&wire.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: target.Error.Detail})
 			return
 		}
 		refreshOnRefusal := false
@@ -3170,6 +3181,9 @@ func (l *Library) EnsureLoaded(ctx context.Context, piModel string) error {
 	l.mu.Unlock()
 	if known && cached == nil {
 		return nil
+	}
+	if known && snapshotTrusted && cached != nil && loadState(*cached) == stateInvalidState {
+		return &LocalModelLoadError{Code: "INVALID_STATE", ModelID: cached.ID}
 	}
 	cachedLoadedUnhealthy := false
 	failedCachedHealthURL := ""

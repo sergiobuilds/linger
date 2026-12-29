@@ -1590,3 +1590,47 @@ func TestUnknownCatalogReasonsDoNotReachGateway(t *testing.T) {
 		t.Fatalf("unsafe recommendation reasons: %v", got)
 	}
 }
+
+func TestCatalogRetirementKeepsRunningModelUntilStopped(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	live := model(testModel, "loaded")
+	live["catalog_status"] = "retired"
+	fake.write("status.json", status(live))
+	stopped := model(testModel, "idle")
+	stopped["catalog_status"] = "retired"
+	stopped["fit"] = "none"
+	idle, _ := json.Marshal(status(stopped))
+	fake.script("unload", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}, StatusAfter: idle})
+	empty, _ := json.Marshal(status())
+	fake.script("remove", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}, StatusAfter: empty})
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := modelState(lib.Refresh(t.Context()), testModel)
+	if row == nil || row.State != "loaded" || !InPiCatalog(*row) {
+		t.Fatalf("running binding lost: %+v", row)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionUnload, Model: testModel}, soon()); !ok || refusal != nil {
+		t.Fatalf("cannot stop retired model: %+v", refusal)
+	}
+	row = modelState(*lib.Snapshot(), testModel)
+	if row == nil || row.DownloadBytes == 0 || InPiCatalog(*row) || loadState(*row) != stateInvalidState || lib.IsStandbyModel(testPiModel) {
+		t.Fatalf("expected manageable but unselectable model: %+v", row)
+	}
+	writeDiskModelRecord(t, fake.state, sanitizeModelFilename(testModel)+".json",
+		makeDiskModelRecord(testModel, "idle", NormalizeLocalPiModel(testPiModel), "", "Qwen3-4B-Q4_K_M", ""))
+	for _, err := range []error{lib.EnsureLoaded(t.Context(), testPiModel), lib.EnsureLoadedByID(t.Context(), testModel)} {
+		var loadErr *LocalModelLoadError
+		if !errors.As(err, &loadErr) || loadErr.Code != "INVALID_STATE" {
+			t.Fatalf("stale disk record bypassed retirement: %v", err)
+		}
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionLoad, Model: testModel}, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Fatalf("expected stale load to be refused: %+v", refusal)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionRemove, Model: testModel}, soon()); !ok || refusal != nil {
+		t.Fatalf("cannot remove retired model: %+v", refusal)
+	}
+	if len(lib.Snapshot().Models) != 0 || slices.ContainsFunc(fake.calls(), func(call string) bool { return strings.HasPrefix(call, "load ") }) {
+		t.Fatal("retired model reloaded or not removed")
+	}
+}

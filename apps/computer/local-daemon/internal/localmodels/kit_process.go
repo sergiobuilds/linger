@@ -234,6 +234,47 @@ func (l *Library) prepareKitProcess(ctx context.Context, tool *Tool, gen uint64)
 	return r
 }
 
+// A Kit may change the market freely. Installed selectors must still name
+// the same build, and live providers must survive the Pi profile rewrite.
+func verifyKitBindings(previous []wire.LocalModel, next wire.LocalModelsSnapshot, parsed []DirectPiModelSpec) error {
+	if len(previous) > 0 && len(next.Models) == 0 {
+		return fmt.Errorf("post-swap library refresh returned 0 models (previously %d)", len(previous))
+	}
+	// Preserve the endpoint-only fallback used by older Kits. No API key
+	// lookup is needed to check whether the provider can be installed.
+	specs := specsFromSnapshot("", next, parsed)
+	for _, old := range previous {
+		if !InPiCatalog(old) || (old.State != "loaded" && old.State != "idle") {
+			continue
+		}
+		i := slices.IndexFunc(next.Models, func(row wire.LocalModel) bool {
+			return row.ID == old.ID && row.Quant == old.Quant && sameLocalPiModel(row.PiModel, old.PiModel)
+		})
+		if i < 0 {
+			return fmt.Errorf("candidate Kit lost the binding for %s", old.ID)
+		}
+		row := next.Models[i]
+		if old.State == "idle" && row.State == "idle" {
+			continue
+		}
+		// Migration skips running deployments. The Kit control process can
+		// move, but its status must still point at the original live engine.
+		if row.State != "loaded" || row.Endpoint == nil ||
+			(old.Endpoint != nil && !sameEndpointRoot(old.Endpoint.BaseURL, row.Endpoint.BaseURL)) {
+			return fmt.Errorf("candidate Kit changed the live binding for %s", old.ID)
+		}
+		if !slices.ContainsFunc(specs, func(spec DirectPiModelSpec) bool {
+			_, valid := parseLoopbackHTTPURL(spec.BaseURL, true)
+			return valid && sameEndpointRoot(row.Endpoint.BaseURL, spec.BaseURL) &&
+				sameLocalPiModel(row.PiModel, spec.Provider+"/"+spec.Model) &&
+				(spec.PiModel == "" || sameLocalPiModel(row.PiModel, spec.PiModel))
+		}) {
+			return fmt.Errorf("candidate Kit cannot serve the binding for %s", old.ID)
+		}
+	}
+	return nil
+}
+
 // verifyKitCandidate runs the installed transport in isolation. It cannot
 // retire the working child or publish transient credentials into Pi.
 func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, policy *kitpolicy.Policy, now time.Time) (wire.LocalModelsSnapshot, []DirectPiModelSpec, error) {
@@ -253,7 +294,7 @@ func verifyKitCandidate(ctx context.Context, tool *Tool, env map[string]string, 
 	// Only this goroutine uses the private candidate, with no idle sweeper.
 	if child := candidate.kitProcess; child != nil && child.client != nil && child.client.chat {
 		specs := specsFromSnapshot(tool.StateDirectory, snapshot, parsed)
-		bound, err := child.client.bindChat(slices.Clone(specs), nil)
+		bound, err := child.client.bindChat(slices.Clone(specs), snapshot.Models)
 		if err != nil {
 			return snapshot, nil, err
 		}

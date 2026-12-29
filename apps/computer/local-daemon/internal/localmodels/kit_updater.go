@@ -30,6 +30,7 @@ import (
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/kitpolicy"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/artifact"
 	"github.com/simplexai-labs/linger/apps/computer/local-daemon/internal/platform/privatefs"
+	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
 )
 
 const (
@@ -1556,15 +1557,11 @@ func (u *KitUpdater) commitActivationLocked(
 	}
 
 	var (
-		prevAvailable  bool
-		prevModelCount int
-		stopGenBefore  uint64
+		previousLibrary *wire.LocalModelsSnapshot
+		stopGenBefore   uint64
 	)
 	if u.library != nil {
-		if snap := u.library.Snapshot(); snap != nil {
-			prevAvailable = snap.Available
-			prevModelCount = len(snap.Models)
-		}
+		previousLibrary = u.library.Snapshot()
 		var stopping bool
 		stopping, stopGenBefore = u.library.stopState()
 		if stopping {
@@ -1816,7 +1813,7 @@ func (u *KitUpdater) commitActivationLocked(
 
 	// Live verification uses the candidate deployment transport and only
 	// swaps ToolHandle + commits Pi/snapshot state after validation passes.
-	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, activateSwappedTool); liveErr != nil {
+	if liveErr := u.verifyLiveSwap(ctx, newTool, policy, previousLibrary, stopGenBefore, activateSwappedTool); liveErr != nil {
 		return rollbackActivation("live_verify_failed", liveErr)
 	}
 	if prevTool == nil && u.updateComputerConfig != nil {
@@ -1928,8 +1925,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	ctx context.Context,
 	newTool *Tool,
 	policy *kitpolicy.Policy,
-	prevAvailable bool,
-	prevModelCount int,
+	previous *wire.LocalModelsSnapshot,
 	stopGenBefore uint64,
 	onVerified func(),
 ) error {
@@ -1947,7 +1943,7 @@ func (u *KitUpdater) verifyLiveSwap(
 	defer cancel()
 
 	if u.library != nil {
-		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, prevAvailable, prevModelCount, stopGenBefore, onVerified)
+		return u.library.refreshForKitSwap(ctx, verifyCtx, newTool, policy, previous, stopGenBefore, onVerified)
 	}
 
 	// Standalone CLI mode: validate live `library status` against real state/base dir.

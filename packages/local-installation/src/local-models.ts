@@ -4,7 +4,12 @@ import path from "node:path";
 import { sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
-import { isLibraryModel, pickBestFittingSetupModel } from "./setup-models.js";
+import {
+  hasSetupAdmission,
+  rejectsSetupModel,
+  isLibraryModel,
+  pickBestFittingSetupModel,
+} from "./setup-models.js";
 
 import {
   atomicPrivate,
@@ -459,7 +464,7 @@ function observeLibraryStatus(
   const failedModels: ObservedFailedLibraryModel[] = [];
   const allModels: ObservedLibraryModel[] = [];
   for (const entry of parsed.models as Record<string, unknown>[]) {
-    if (!isLibraryModelId(entry?.id)) continue;
+    if (!isLibraryModelId(entry?.id) || !hasSetupAdmission(entry)) continue;
     const availability =
       entry.availability && typeof entry.availability === "object"
         ? (entry.availability as { downloadable?: unknown })
@@ -491,7 +496,7 @@ function observeLibraryStatus(
       state: typeof entry.state === "string" ? entry.state : "",
       fitNone: entry.fit === "none",
       recommended: entry.recommended === true,
-      downloadable: availability?.downloadable !== false,
+      downloadable: availability?.downloadable === true,
       ...(typeof entry.fits_now === "boolean"
         ? { fitsNow: entry.fits_now }
         : {}),
@@ -559,7 +564,10 @@ function buildPlanFromLibrary(
     .map((m) => ({ ...m, fits: true }));
   const picked = localModel
     ? isLibraryModel(localModel)
-      ? library.allModels.find((m) => m.id === localModel)
+      ? library.allModels.find(
+          (m) =>
+            m.id === localModel && (m.state !== "absent" || m.downloadable),
+        )
       : undefined
     : ((preferExisting ? library.loadedModels[0] : undefined) ??
       pickBestFittingSetupModel(confirmedFitting) ??
@@ -732,6 +740,18 @@ export async function prepareLocalModels(
       return action(
         "LOCAL_MODELS_UNAVAILABLE",
         "Could not inspect the local model library. Existing resources were preserved.",
+      );
+    }
+
+    const savedModel = saved?.model_id ?? legacyPlan?.modelId;
+    if (
+      !options.localModelsReplan &&
+      (!options.localModel || options.localModel === savedModel) &&
+      rejectsSetupModel(libraryDocument, savedModel)
+    ) {
+      return action(
+        "LOCAL_MODELS_RECOVERY_REQUIRED",
+        "The saved model is unavailable. Review a new plan to choose another model. Existing files were preserved.",
       );
     }
 

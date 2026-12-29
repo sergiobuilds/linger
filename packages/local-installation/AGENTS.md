@@ -495,7 +495,14 @@ carrying a verified `ramUnlockBytes`, compares candidates on the same basis via
 `comparablePlanRequired` (`max(stackRamRequired, matchedPlanUnlock)`), and
 refreshes a matching `stack.plan` model's RAM threshold upward when its library
 row carries a higher verified `ramUnlockBytes` while preserving `plan`'s
-download and disk budgets. `checkSetupModel` prices one picked model by
+download and disk budgets. For new downloads, library-status/v1 requires
+a recognized `fit` and a boolean `availability.downloadable`. Incomplete
+rows cannot be recommended, promoted by a stale ready stack plan, or
+approved by id. An installed model does not need a fresh download grant.
+A stopped retired model cannot be started. If the library rejects a saved
+build, preserve the plan for review instead of adopting another installation.
+Missing `fits_now` retains the legacy fallback, and temporary load pressure
+does not prevent an allowed pre-download. `checkSetupModel` prices one picked model by
 calling `linger-computer-daemon localmodels setup-check`, which validates the id
 with Go `ValidModelID` and prefers `localmodels library status --json`
 (matching `prepareLocalModels`), falling back to offline `stack plan` when

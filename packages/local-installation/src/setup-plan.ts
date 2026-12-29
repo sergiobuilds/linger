@@ -15,6 +15,7 @@ import {
 } from "./daemon-runtime-probe.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 import {
+  rejectsSetupModel,
   isLibraryModel,
   pickBestFittingSetupModel,
   setupModelsFromDocuments,
@@ -699,6 +700,12 @@ export function resolveSetupLocalModels({
           : "unavailable";
   const upgrade = parseSetupUpgrade(stack.upgrade);
   const rawLibraryModel = plan ? planLibraryModel(plan) : undefined;
+  // A ready legacy stack plan may refer to a row rejected by the library.
+  // No library document (older Kits) still leaves the stack plan in charge.
+  const invalidPlan =
+    stack.available &&
+    rawState === "ready" &&
+    rejectsSetupModel(library, rawLibraryModel);
   const rawMemory = stack.memory
     ? sanitizeMemoryCounts(stack.memory)
     : undefined;
@@ -712,7 +719,8 @@ export function resolveSetupLocalModels({
   // plan-selection block while `library` explicitly confirms a fitting model
   // (`fits_now === true` or `state === "loaded"`), promote it directly.
   const promotedModel =
-    (!stack.available || rawState !== "ready") && blockedOnlyByMemory
+    invalidPlan ||
+    ((!stack.available || rawState !== "ready") && blockedOnlyByMemory)
       ? pickBestFittingSetupModel(
           choices.models.filter((option) =>
             confirmedFittingIds.has(option.library),
@@ -727,11 +735,13 @@ export function resolveSetupLocalModels({
       : [];
   const state: LocalModelsState = promotedModel
     ? "ready"
-    : rawState === "unavailable" &&
-        stack.hardwareCapable !== false &&
-        capableUnfitting.length > 0
-      ? "blocked-now"
-      : rawState;
+    : invalidPlan
+      ? "unavailable"
+      : rawState === "unavailable" &&
+          stack.hardwareCapable !== false &&
+          capableUnfitting.length > 0
+        ? "blocked-now"
+        : rawState;
   const eligible = promotedModel ? true : state === "ready" && stack.available;
   const hardwareCapable =
     typeof stack.hardwareCapable === "boolean" || stack.hardwareCapable === null
@@ -745,7 +755,11 @@ export function resolveSetupLocalModels({
       ? "capacity"
       : undefined;
   let memory = promotedModel ? undefined : rawMemory;
-  let libraryModel = promotedModel ? promotedModel.library : rawLibraryModel;
+  let libraryModel = promotedModel
+    ? promotedModel.library
+    : invalidPlan
+      ? undefined
+      : rawLibraryModel;
   const selectedGpuIndex = promotedModel
     ? (libraryPoolGpuIndex(library, promotedModel.library) ??
       (promotedModel.fit === "gpu" ? (facts.gpus[0]?.index ?? null) : null))

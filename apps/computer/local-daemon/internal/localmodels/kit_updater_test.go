@@ -2672,11 +2672,37 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	allRowsInvalidLiveStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev133","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[{"id":"qwen3-4b:Q4_K_M","fit":"npu","state":"unknown_future"}]}`
 	literalEmptyLiveStatus := `{"schema":"localmodels.library-status/v1","tool_version":"0.1.0.dev133","observed_at":"2026-12-12T00:00:00Z","host":{"platform":"linux","arch":"x86_64","os_label":"Linux","engine_label":"llama.cpp","ram_total_bytes":17179869184,"disk_free_bytes":10737418240,"gpus":[]},"pools":[],"models":[]}`
 
+	candidate := populatedStatus("0.1.0.dev133")
 	populatedWipeCases := []struct {
 		name           string
 		liveStatusJSON string
 		wantErrPart    string
 	}{
+		{
+			name:           "binding_missing_in_nonempty_catalog",
+			liveStatusJSON: strings.ReplaceAll(candidate, "qwen3-4b", "different"),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "same_id_different_quant",
+			liveStatusJSON: strings.Replace(candidate, `"quant":"Q4_K_M"`, `"quant":"Q6_K"`, 1),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "unchanged_selector_but_wrong_provider",
+			liveStatusJSON: strings.Replace(candidate, `"provider":"localmodels-lib-qwen3-4b"`, `"provider":"localmodels-lib-other"`, 1),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "unchanged_selector_but_different_live_engine",
+			liveStatusJSON: strings.ReplaceAll(candidate, "http://127.0.0.1:18080/v1", "http://127.0.0.1:1/v1"),
+			wantErrPart:    "binding",
+		},
+		{
+			name:           "unchanged_selector_but_unusable_endpoint",
+			liveStatusJSON: strings.ReplaceAll(candidate, "http://127.0.0.1:18080/v1", "invalid"),
+			wantErrPart:    "binding",
+		},
 		{
 			name:           "populated_library_all_rows_invalid_rolls_back_without_mutating_pi_state",
 			liveStatusJSON: allRowsInvalidLiveStatus,
@@ -2692,8 +2718,9 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	for _, tc := range populatedWipeCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			engine := startHealthServer(t)
 			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
-				StatusJSON: populatedStatus("0.1.0.dev111"),
+				StatusJSON: strings.ReplaceAll(populatedStatus("0.1.0.dev111"), "http://127.0.0.1:18080", engine.URL),
 			})
 			piCatalogDir := t.TempDir()
 			piCatalog := NewPiCatalog(piCatalogDir)
@@ -2781,19 +2808,18 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				t.Fatalf("expected pre-swap pi-catalog.json to remember model, err=%v data=%q", err, string(data))
 			}
 
-			lib.mu.Lock()
-			lib.activity["qwen3-4b:Q4_K_M"] = &modelActivity{activeLeases: 1, lastUsedAt: time.Now()}
-			lib.mu.Unlock()
+			release := lib.AcquireUse(initial.Models[0].PiModel)
+			defer release()
 
 			observeMu.Lock()
 			tracking = true
 			observeMu.Unlock()
 
-			// Isolated smoke test sees a valid populated model, but live state dir wipes the catalog.
+			// The smoke test sees a valid model, but the live state loses its binding.
 			wipeArch := buildRunnableKitArchive(t, "0.1.0.dev133", strings.Repeat("d", 40), fakeKitPythonConfig{
 				StatusJSON:     populatedStatus("0.1.0.dev133"),
 				LiveStateDir:   env.stateDir,
-				LiveStatusJSON: tc.liveStatusJSON,
+				LiveStatusJSON: strings.ReplaceAll(tc.liveStatusJSON, "http://127.0.0.1:18080", engine.URL),
 			})
 			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 133, wipeArch, nil, nil)
 			target := CurrentKitTarget()
@@ -2830,7 +2856,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 
 			st, err := updater.Apply(context.Background(), KitApplyOptions{})
 			if err == nil {
-				t.Fatalf("expected silent catalog wipeout to trigger rollback, got status=%+v", st)
+				t.Fatalf("expected a broken live catalog to trigger rollback, got status=%+v", st)
 			}
 			if st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" ||
 				st.RolledBackFrom != "0.1.0.dev133" || st.RolledBackTo != "0.1.0.dev111" {
@@ -2878,6 +2904,9 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			lib.mu.Lock()
 			act := lib.activity["qwen3-4b:Q4_K_M"]
 			lib.mu.Unlock()
+			if err := lib.EnsureLoaded(t.Context(), initial.Models[0].PiModel); err != nil {
+				t.Fatalf("prior serving model unavailable after rejection: %v", err)
+			}
 			if act == nil || act.activeLeases != 1 {
 				t.Fatalf("active LLM lease disturbed by live-verify rollback: %+v", act)
 			}

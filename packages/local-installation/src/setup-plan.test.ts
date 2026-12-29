@@ -3125,3 +3125,49 @@ it("keeps subscription discovery independent of a broken local model installatio
   expect(result.localModels.eligible).toBe(false);
   expect(result.recommendation).toBe("codex");
 });
+
+it("does not let a ready stack plan override missing library download permission", async () => {
+  const report = upstream();
+  const planned = {
+    id: "large:Q6",
+    state: "absent",
+    fit: "gpu",
+    fits_now: true,
+    download_bytes: 11,
+  };
+  const small = {
+    ...planned,
+    id: "small:Q4",
+    availability: { downloadable: true },
+  };
+  const inspect = (models: object[]) =>
+    inspectWithoutDaemon({
+      runDaemon: vi.fn(async () => ({
+        code: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          schema: "linger.localmodels-setup-inspect/v1",
+          ok: true,
+          report: {
+            ...report,
+            stack: {
+              ...report.stack,
+              plan: {
+                ...report.stack.plan,
+                llm: {
+                  model: { id: "large", quant: "Q6" },
+                  placement: { gpus: [] },
+                },
+              },
+            },
+          },
+          library: { schema: "localmodels.library-status/v1", models },
+        }),
+      })),
+    });
+  expect((await inspect([planned, small])).localModels).toMatchObject({
+    eligible: true,
+    libraryModel: small.id,
+  });
+  expect((await inspect([planned])).localModels.eligible).toBe(false);
+});

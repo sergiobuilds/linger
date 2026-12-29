@@ -291,8 +291,16 @@
     `kit migrate --base-dir <dir> --json` against the candidate kit before
     exposing it on `ToolHandle`. Under `Library.refreshMu`, verify status using
     the candidate's own transport, including the supervised HTTP handshake
-    and loaded chat bindings when advertised. Commit the live Pi profile
-    with the new tool. Roll back to the prior Kit on failure and record
+    and loaded chat bindings when advertised. Before activating, require
+    installed idle and loaded rows to retain their id, quantization and Pi
+    selector, and loaded rows to retain a usable provider and endpoint.
+    Market-only edits and hidden downloads do not invalidate an installation.
+    An explicit `catalog_status: retired` on a stopped installation maps to
+    the existing removable `failed` / `INVALID_STATE` state. Keep running
+    models intact until stopped. During startup, a partial restore must
+    not migrate a saved selector or build to a different active model.
+    Commit the live Pi profile with the new tool. Roll back to the prior Kit
+    on failure and record
     `<version>:<sha256>` in `rejected.json` on confirmed `kit migrate` failure
     (non-zero exit, timeout, `ok: false`, or non-empty `errors`) or live
     verification failure (including a previously populated library silently

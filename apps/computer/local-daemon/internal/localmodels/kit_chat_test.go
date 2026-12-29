@@ -340,7 +340,7 @@ func TestKitSwapRejectsBrokenServerBeforeActivation(t *testing.T) {
 	}
 	_, gen := lib.stopState()
 	activated := false
-	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true })
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &candidate.tool, kitpolicy.Current(), lib.Snapshot(), gen, func() { activated = true })
 	if err == nil || activated || !lib.Snapshot().Available || lib.LoadedPiModel(testPiModel) != first {
 		t.Fatalf("broken Kit displaced live load, activated=%v err=%v", activated, err)
 	}
@@ -377,7 +377,7 @@ httpd.serve_forever()`
 	if err := os.MkdirAll(filepath.Join(ManagedPiDir(fake.state), "models.json"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	err := lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), true, 1, gen, func() { activated = true })
+	err := lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), lib.Snapshot(), gen, func() { activated = true })
 	if !activated || err == nil || lib.Snapshot().Available {
 		t.Fatalf("failed Pi install must trigger rollback, activated=%v err=%v", activated, err)
 	}
@@ -446,5 +446,38 @@ func TestRemoteKitAdmissionIsolation(t *testing.T) {
 	}
 	if lib.LoadedPiModel(fast) == nil || lib.LoadedPiModel(slow) == nil {
 		t.Fatal("cross-origin binding lost")
+	}
+}
+
+func TestKitSwapPreservesInstalledQuantization(t *testing.T) {
+	fake := newFakeTool(t)
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	const id = "sample:Q6_K"
+	const selector = "localmodels-lib-sample-q6/sample-Q6_K"
+	installed := model(id, "idle")
+	installed["quant"] = "Q6_K"
+	installed["pi_model"] = legacyLocalPiPrefix + selector
+	fake.write("status.json", status(installed, model("previous:Q4", "absent")))
+	before := lib.Refresh(t.Context())
+	installed["pi_model"] = selector
+	installed["availability"] = map[string]any{"downloadable": false}
+	installed["catalog_status"] = "deprecated"
+	change := func() error {
+		fake.write("status.json", status(installed, model("sample:Q4_K_M", "absent")))
+		_, gen := lib.stopState()
+		return lib.refreshForKitSwap(t.Context(), t.Context(), &fake.tool, kitpolicy.Current(), &before, gen, nil)
+	}
+	if err := change(); err != nil || !lib.IsStandbyModel(selector) {
+		t.Fatalf("hidden Q6 was not retained: %v", err)
+	}
+	installed["catalog_status"] = "retired"
+	if err := change(); err == nil || !lib.IsStandbyModel(selector) {
+		t.Fatalf("retired binding displaced the standby model: %v", err)
+	}
+	installed["catalog_status"] = "active"
+	installed["state"] = "failed"
+	installed["error"] = map[string]any{"code": "MODEL_FILES_MISSING"}
+	if err := change(); err == nil || !lib.IsStandbyModel(selector) {
+		t.Fatalf("broken binding displaced the standby model: %v", err)
 	}
 }
