@@ -2021,4 +2021,154 @@ describe("SkydiveSettingsPage", () => {
       within(localRegion).queryByRole("button", { name: "Load" }),
     ).toBeNull();
   });
+
+  it("exposes Load button for idle local STT models and Loading state while starting", async () => {
+    const { bridge } = installDesktopMock(
+      makeStatus({
+        speechEnabled: true,
+        speechReady: false,
+        speechInstalled: true,
+        spokenRepliesEnabled: true,
+        configuredVoice: {
+          sttModel: "sensevoice-small",
+          sttRunning: false,
+          sttInstalled: true,
+          installedSttModels: ["sensevoice-small"],
+          ttsModel: "kokoro-v1.0-int8",
+          ttsRunning: false,
+          ttsInstalled: true,
+          installedTtsModels: ["kokoro-v1.0-int8"],
+        },
+      }),
+      "darwin",
+    );
+
+    let sttModelState: "idle" | "loading" = "idle";
+    const sttActionCalls: unknown[] = [];
+    const runtime = createTestTeamHubRuntime();
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/local-computers", () =>
+      Response.json({
+        items: [
+          {
+            computer_id: "comp-mac-1",
+            display_name: "Mac Studio",
+            platform: "darwin",
+            runtimes: [{ status: "ready", type: "pi" }],
+            status: "online",
+          },
+        ],
+      }),
+    );
+    runtime.server.on("GET", "/v0/tenants/{tenantId}/voice-settings", () =>
+      Response.json({
+        keep_loaded_seconds: 900,
+        language: "auto",
+        local_computer_id: "comp-mac-1",
+        local_model_id: "sensevoice-small",
+        silence_timeout_seconds: 0,
+        speech_provider: "local",
+        tts_auto_read_reply: false,
+        tts_coexist_policy: "yield_to_llm",
+        tts_engine: "local",
+        tts_model_id: "kokoro-v1.0-int8",
+        tts_show_read_button: true,
+        tts_speed: 1,
+        tts_voice: "zm_yunxi",
+        tts_volume: 100,
+        use_gpu: true,
+      }),
+    );
+    runtime.server.on(
+      "GET",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech",
+      () =>
+        Response.json({
+          available: true,
+          computer: {
+            computer_id: "comp-mac-1",
+            display_name: "Mac Studio",
+            status: "online",
+          },
+          config: { model_id: "sensevoice-small" },
+          models: [
+            {
+              active: true,
+              disk_size_bytes: 240 * 1024 * 1024,
+              gpu_supported: false,
+              id: "sensevoice-small",
+              language_count: 5,
+              languages: ["zh", "en", "ja", "ko", "yue"],
+              name: "SenseVoice Small",
+              quality_rating: "fast-cjk",
+              state: sttModelState,
+            },
+          ],
+          remote: false,
+          viewer_is_owner: true,
+        }),
+    );
+    runtime.server.on(
+      "POST",
+      "/v0/tenants/{tenantId}/local-computers/{computerId}/local-speech/actions",
+      async ({ request }) => {
+        sttActionCalls.push(await request.json());
+        sttModelState = "loading";
+        return Response.json({ accepted: true });
+      },
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TeamHubRuntimeProvider runtime={runtime}>
+          <RouterProvider
+            router={createMemoryRouter(
+              [
+                {
+                  element: <SkydiveSettingsPage />,
+                  path: "/t/:tenantId/settings/skydive",
+                },
+              ],
+              { initialEntries: ["/t/tenant-northstar/settings/skydive"] },
+            )}
+          />
+        </TeamHubRuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    const sttRegion = await screen.findByRole("region", {
+      name: "Speech Input (STT)",
+    });
+    const ttsRegion = screen.getByRole("region", {
+      name: "Voice Reply (TTS)",
+    });
+    expect(within(sttRegion).getByText("Standby")).toBeVisible();
+    expect(within(ttsRegion).getByText("Needs speech input")).toBeVisible();
+
+    fireEvent.click(
+      within(sttRegion).getByRole("button", {
+        name: /Speech Input/i,
+        expanded: false,
+      }),
+    );
+    const sttRadio = await within(sttRegion).findByRole("radio", {
+      name: /SenseVoice Small/i,
+    });
+    expect(sttRadio).toHaveAttribute("aria-checked", "true");
+    const loadButton = within(sttRegion).getByRole("button", { name: "Load" });
+    expect(loadButton).toBeVisible();
+
+    fireEvent.click(loadButton);
+    await waitFor(() =>
+      expect(sttActionCalls).toEqual([
+        { action: "load", model_id: "sensevoice-small", use_gpu: true },
+      ]),
+    );
+    expect(bridge.updatePreferences).toHaveBeenCalledWith({
+      speechEnabled: true,
+    });
+    expect(await within(sttRegion).findByText("Loading…")).toBeVisible();
+  });
 });

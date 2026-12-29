@@ -1,17 +1,25 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
 import { FormFeedback } from "@/components/ui/form-feedback";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SettingsStatusBadge } from "@/features/settings/settings-ui";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
-import type { TeamHubLocalSpeechModel } from "@/features/teamhub/teamhub-types";
+import type {
+  TeamHubLocalSpeechModel,
+  TeamHubVoiceSettings,
+} from "@/features/teamhub/teamhub-types";
 import {
+  actOnLocalComputerSpeech,
   activateLocalSpeechModel,
+  DEFAULT_VOICE_SETTINGS,
   localSpeechQueryKey,
   localSpeechQueryOptions,
+  refreshVoiceMediaPolicy,
   visibleLocalSpeechModels,
   voiceSettingsQueryKey,
+  voiceSettingsQueryOptions,
 } from "@/features/voice-settings/voice-settings-queries";
 import { voiceSettingsMessages as vm } from "@/features/voice-settings/voice-settings.messages";
 import { useT } from "@/i18n/use-translation";
@@ -116,12 +124,28 @@ function InlineDownloadedSttPanel({
     isPending: computersPending,
   } = useSkydiveComputerTarget(tenantId);
 
+  const settingsQuery = useQuery(voiceSettingsQueryOptions(client, tenantId));
+  const settings: TeamHubVoiceSettings =
+    settingsQuery.data ?? DEFAULT_VOICE_SETTINGS;
   const speechQuery = useQuery({
     ...localSpeechQueryOptions(client, tenantId, computerId ?? ""),
     enabled: Boolean(computerId),
   });
 
   const [actionError, setActionError] = useState<string | null>(null);
+  const invalidateStt = () => {
+    void queryClient.invalidateQueries({
+      queryKey: voiceSettingsQueryKey(tenantId),
+    });
+    if (computerId) {
+      void queryClient.invalidateQueries({
+        queryKey: localSpeechQueryKey(tenantId, computerId),
+      });
+    }
+    void refreshVoiceMediaPolicy(client, tenantId);
+    onConfigChanged();
+  };
+
   const selectLocalMutation = useMutation({
     mutationFn: async (model: TeamHubLocalSpeechModel) => {
       if (!computerId) throw new Error("Computer unavailable");
@@ -136,20 +160,29 @@ function InlineDownloadedSttPanel({
     },
     onError: () => setActionError(t(vm.errorSettingsSave)),
     onMutate: () => setActionError(null),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: voiceSettingsQueryKey(tenantId),
-      });
-      if (computerId) {
-        void queryClient.invalidateQueries({
-          queryKey: localSpeechQueryKey(tenantId, computerId),
-        });
-      }
-      onConfigChanged();
-    },
+    onSuccess: invalidateStt,
   });
 
-  if (computersPending || (Boolean(computerId) && speechQuery.isPending)) {
+  const loadLocalMutation = useMutation({
+    mutationFn: async (modelId: string) => {
+      if (!computerId) throw new Error("Computer unavailable");
+      await actOnLocalComputerSpeech(client, tenantId, computerId, {
+        action: "load",
+        model_id: modelId,
+        use_gpu: settings.use_gpu,
+      });
+      await onSetSpeechEnabled(true);
+    },
+    onError: () => setActionError(t(vm.errorSettingsSave)),
+    onMutate: () => setActionError(null),
+    onSuccess: invalidateStt,
+  });
+
+  if (
+    settingsQuery.isPending ||
+    computersPending ||
+    (Boolean(computerId) && speechQuery.isPending)
+  ) {
     return (
       <div className="space-y-2" data-skydive-inline-stt-loading="">
         <Skeleton className="h-10 w-full rounded-lg" />
@@ -183,13 +216,17 @@ function InlineDownloadedSttPanel({
   const canSelectLocalStt = Boolean(
     computerId && !sttOffline && speechQuery.data?.viewer_is_owner,
   );
+  const canManageLocalStt = Boolean(
+    canSelectLocalStt && !speechQuery.data?.remote,
+  );
   const activeLocalModelId = speechEnabled
     ? (fallbackSttModel ??
       speechQuery.data?.config?.model_id ??
       downloadedModels.find((item) => item.active)?.id ??
       downloadedModels[0]?.id)
     : undefined;
-  const isBusy = busy || selectLocalMutation.isPending;
+  const isBusy =
+    busy || selectLocalMutation.isPending || loadLocalMutation.isPending;
 
   return (
     <div className="space-y-3" data-skydive-inline-stt="">
@@ -212,21 +249,43 @@ function InlineDownloadedSttPanel({
         />
         {downloadedModels.map((model) => {
           const checked = speechEnabled && activeLocalModelId === model.id;
+          const needsLoad =
+            checked && model.state === "idle" && canManageLocalStt;
           return (
-            <SkydiveRadioOptionRow
-              badge={
-                checked
-                  ? sttRunning
-                    ? t(m.voiceSttInUse)
-                    : t(m.voiceStandby)
-                  : undefined
-              }
-              checked={checked}
-              disabled={isBusy || !canSelectLocalStt}
-              key={model.id}
-              label={model.name || model.id}
-              onSelect={() => selectLocalMutation.mutate(model)}
-            />
+            <div className="flex items-center" key={model.id}>
+              <div className="min-w-0 flex-1">
+                <SkydiveRadioOptionRow
+                  badge={
+                    checked && model.state === "loaded"
+                      ? sttRunning
+                        ? t(m.voiceSttInUse)
+                        : t(m.voiceStandby)
+                      : checked && model.state === "loading"
+                        ? t(m.inlineLocalLoading)
+                        : checked && !needsLoad
+                          ? t(m.voiceStandby)
+                          : undefined
+                  }
+                  checked={checked}
+                  disabled={isBusy || !canSelectLocalStt}
+                  label={model.name || model.id}
+                  onSelect={() => selectLocalMutation.mutate(model)}
+                />
+              </div>
+              {needsLoad ? (
+                <div className="shrink-0 pr-3">
+                  <Button
+                    disabled={isBusy}
+                    loading={loadLocalMutation.isPending}
+                    onClick={() => loadLocalMutation.mutate(model.id)}
+                    size="compact"
+                    tone="secondary"
+                  >
+                    {t(m.inlineLocalLoad)}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           );
         })}
       </div>
