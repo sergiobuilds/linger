@@ -70,11 +70,10 @@ func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time
 			return false
 		}
 	}
-	// A surviving command may still be running on an older Kit. Never infer
-	// settlement from a 404. Only an explicit Start may use the installed
-	// model through Kit's normal load admission while we keep reconciling.
+	// An older server can lose the receipt while its subprocess is still
+	// switching. A 404 cannot release either Start or startup restore.
 	jobs := l.weights.commits()
-	return len(jobs) == 0 || id != "" && (jobs[id].CommitID == "" || jobs[id].missingReceipt)
+	return len(jobs) == 0 || id != "" && jobs[id].CommitID == ""
 }
 
 // A missing receipt fences its own model only. Process the oldest due
@@ -266,6 +265,7 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 	defer func() {
 		l.mu.Lock()
 		l.weightCancel = nil
+		l.weightReconciling = ""
 		if l.weightCommit != nil {
 			close(l.weightCommit)
 			l.weightCommit = nil
@@ -274,6 +274,11 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 		l.mu.Unlock()
 	}()
 	if id, g := w.commit(); id != "" && (restore || !l.now().Before(g.RetryAt)) {
+		// Keep Start out of the gap between clearing the durable ID and
+		// handing the original selection back to Kit for a late warmup.
+		l.mu.Lock()
+		l.weightReconciling = id
+		l.mu.Unlock()
 		job := &kitJob{client: client, id: g.CommitID}
 		result := l.reconcileWeightCommit(ctx, job, id, g)
 		l.finishWeightJob(id, g, true, true, result)

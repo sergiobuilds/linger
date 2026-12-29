@@ -116,14 +116,14 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 			}
 		}
 		if len(jobs) == 0 || pending != "" {
-			intent := &weightRestoreIntent{request: req, gen: gen}
+			intent := &weightRestoreIntent{request: req, gen: gen, model: pending}
 			l.mu.Lock()
 			l.weightRestore = intent
 			l.mu.Unlock()
 			err = l.beforeWeightRestore(ctx, client, gen)
-			_, grant := l.weights.commit()
+			model, grant := l.weights.commit()
 			if pending != "" {
-				grant = l.weights.commits()[pending]
+				model, grant = pending, l.weights.commits()[pending]
 				if grant.CommitID == "" && ctx.Err() == nil {
 					err = nil
 				}
@@ -131,7 +131,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 			l.mu.Lock()
 			if l.weightRestore == intent {
 				if err != nil && ctx.Err() == nil && selected && grant.CommitID != "" {
-					intent.jobID = grant.CommitID
+					intent.model, intent.jobID = model, grant.CommitID
 				} else {
 					l.weightRestore = nil
 				}
@@ -162,6 +162,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 // A new startup reads the persisted job ID and the current selection afresh.
 type weightRestoreIntent struct {
 	request lifecycleRequest
+	model   string
 	jobID   string
 	gen     uint64
 }

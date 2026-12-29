@@ -347,9 +347,10 @@
     restore and an explicit Start join it, never inference or voice.
     Reconnect to the same job after an interrupted response or restart.
     A missing receipt and an unchanged idle deployment still mean pending.
-    Keep the original ID across restarts. Fence automatic restore for that
-    model only, leaving explicit Start to Kit admission if the receipt is
-    missing. A late completion may warm the original selection once, after
+    Keep the original ID across restarts. Fence restore and owner Start
+    for that model only. Return `JOB_RUNNING` while confirmation is pending.
+    A repeated Start must preserve the original warmup and its receipt
+    check. A late completion may warm the original selection once, after
     rechecking its source, idle state and leases. Stop or a new selection
     supersedes the request. Require both a switched result and a successful
     exit to report success. An interrupted job that explicitly left the old

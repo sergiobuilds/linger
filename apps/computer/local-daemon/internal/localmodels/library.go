@@ -128,6 +128,7 @@ type Library struct {
 	weights                     *weightUpdates
 	weightCancel                context.CancelFunc
 	weightCommit                chan struct{}
+	weightReconciling           string
 	weightRestore               *weightRestoreIntent
 	weightModel, weightRevision string
 
@@ -478,9 +479,13 @@ func (l *Library) beginUserPrefetchPreemption() func() {
 		return func() {}
 	}
 	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.beginUserPrefetchPreemptionLocked()
+}
+
+func (l *Library) beginUserPrefetchPreemptionLocked() func() {
 	l.prefetchUserPreempt++
 	l.cancelBackgroundPrefetchLocked()
-	l.mu.Unlock()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -2017,10 +2022,12 @@ func (l *Library) act(ctx context.Context, action Action, deadline time.Time, ow
 			return l.startKitSetup(ctx, deadline)
 		}
 	}
-	if owner && (action.Name == ActionUnload || action.Name == ActionRemove || action.Name == ActionLoad) {
-		// An explicit lifecycle choice supersedes deferred startup prewarming.
+	if owner && (action.Name == ActionUnload || action.Name == ActionRemove) {
+		// A matching Stop supersedes a deferred warmup. Start never revokes it.
 		l.mu.Lock()
-		l.weightRestore = nil
+		if intent := l.weightRestore; intent != nil && (intent.model == "" || intent.model == action.Model) {
+			l.weightRestore = nil
+		}
 		l.mu.Unlock()
 	}
 	if err := l.toolHandle.activate(ctx, false); err != nil {
@@ -2056,9 +2063,19 @@ func (l *Library) act(ctx context.Context, action Action, deadline time.Time, ow
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:
-		defer l.beginUserPrefetchPreemption()()
-		if owner && !l.waitWeightCommit(ctx, action.Model, deadline) {
-			return nil, false
+		// Repeated owner requests must not cancel the receipt read or the
+		// single warmup it may already be dispatching. Inference still wins.
+		l.mu.Lock()
+		recovering := owner && l.weightReconciling != "" && l.weightReconciling == action.Model
+		if !recovering {
+			defer l.beginUserPrefetchPreemptionLocked()()
+		}
+		l.mu.Unlock()
+		if recovering || owner && !l.waitWeightCommit(ctx, action.Model, deadline) {
+			if ctx.Err() != nil || !time.Now().Before(deadline) {
+				return nil, false
+			}
+			return &wire.LocalModelActionRefusal{Code: "JOB_RUNNING", Detail: "the model update is awaiting confirmation"}, true
 		}
 		return l.startLoad(ctx, action, deadline, false)
 	case ActionUpgradeEngine:

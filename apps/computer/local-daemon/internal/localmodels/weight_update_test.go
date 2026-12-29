@@ -1108,8 +1108,8 @@ func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
 				if err := s.beforeRestore(t.Context(), restarted); err == nil {
 					t.Fatal("a missing job and the same staged row let restore race an orphan")
 				}
-				if !restarted.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
-					t.Fatal("missing receipt permanently blocked owner Start")
+				if restarted.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
+					t.Fatal("missing receipt allowed Start during an unconfirmed switch")
 				}
 				if !restarted.waitWeightCommit(t.Context(), weightOtherID, time.Now().Add(time.Second)) {
 					t.Fatal("missing job blocked an unrelated load")
@@ -1157,6 +1157,90 @@ func TestWeightUpdateOriginalReceiptRequiresTerminalEvidence(t *testing.T) {
 			result, _ := followWeightJob(t.Context(), &kitJob{client: s.client, id: "original"}, true)
 			if result != tc.outcome || reads.Load() != 2 {
 				t.Fatalf("receipt %s after %d reads, want %s", result, reads.Load(), tc.outcome)
+			}
+		})
+	}
+}
+
+func TestWeightUpdateOwnerStartWhileUnconfirmed(t *testing.T) {
+	for _, name := range []string{"pending", "missing", "stopped", "other stopped", "different selection", "no startup request"} {
+		t.Run(name, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = weightStatus(t, "idle", nil)
+			root := t.TempDir()
+			l := s.library(t, root)
+			tool := l.currentTool()
+			tool.StateDirectory = filepath.Join(root, "state")
+			tool.Python = filepath.Join(root, "localmodels", "model_management.py")
+			l.toolHandle = NewToolHandle(tool)
+			gen := l.toolHandle.Generation()
+			g := weightGrant{Revision: weightRevision, CommitID: strings.Repeat("c", 32), missingReceipt: name == "missing"}
+			if err := l.weights.saveLocked(weightModelID, g); err != nil {
+				t.Fatal(err)
+			}
+			selectModel := func(id string) {
+				t.Helper()
+				if err := os.WriteFile(PlanFile(tool.StateDirectory), fmt.Appendf(nil, `{"model_id":%q}`, id), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			selectModel(weightModelID)
+			if name != "no startup request" {
+				l.weightRestore = &weightRestoreIntent{model: weightModelID, jobID: g.CommitID, request: lifecycleRequest{Action: "restore", Fallback: weightModelID}, gen: gen}
+			}
+			intent := l.weightRestore
+			start := func() {
+				t.Helper()
+				ref, answered := l.Act(t.Context(), Action{Name: ActionLoad, Model: weightModelID}, time.Now().Add(time.Second))
+				if !answered || ref == nil || ref.Code != "JOB_RUNNING" {
+					t.Fatalf("pending Start: answered=%v refusal=%+v", answered, ref)
+				}
+				if l.weightRestore != intent {
+					t.Fatal("Start replaced the original startup intent")
+				}
+			}
+			start()
+			start()
+			if !l.waitWeightCommit(t.Context(), weightOtherID, time.Now().Add(time.Second)) {
+				t.Fatal("unrelated Start blocked")
+			}
+			switch name {
+			case "stopped", "other stopped":
+				id := weightModelID
+				if name == "other stopped" {
+					id = weightOtherID
+				}
+				l.Act(t.Context(), Action{Name: ActionUnload, Model: id}, time.Now().Add(time.Second))
+			case "different selection":
+				selectModel(weightOtherID)
+			}
+			s.actions = []map[string]any{weightRequest(weightModelID, "apply_staged")}
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				receipt := r.URL.Path == "/v1/jobs/"+g.CommitID+"/events"
+				if receipt || r.URL.Path == lifecycleActions {
+					// Start can also race the receipt read or arrive after
+					// the grant is cleared and restore has been dispatched.
+					ref, answered := l.Act(t.Context(), Action{Name: ActionLoad, Model: weightModelID}, time.Now().Add(time.Second))
+					if !answered || ref == nil || ref.Code != "JOB_RUNNING" {
+						t.Errorf("concurrent Start: answered=%v refusal=%+v", answered, ref)
+					}
+				}
+				if receipt {
+					_, _ = fmt.Fprintln(w, `{"data":{"type":"result","ok":true,"switched":true}}`+"\n"+`{"exit_code":0}`)
+				}
+				return receipt
+			}
+			s.response = `{"schema":"localmodels.model-lifecycle/v1","result":{"restored":["` + weightModelID + `"]}}`
+			for range 2 {
+				s.check(t, l, false)
+			}
+			want := []map[string]any{weightRequest(weightModelID, "apply_staged")}
+			if name == "pending" || name == "missing" || name == "other stopped" {
+				want = append(want, map[string]any{"action": "restore", "fallback": weightModelID})
+			}
+			s.expect(t, want...)
+			if !l.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
+				t.Fatal("settled job blocked Start")
 			}
 		})
 	}
