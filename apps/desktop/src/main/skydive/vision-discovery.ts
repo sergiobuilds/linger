@@ -2,6 +2,12 @@ import { existsSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import {
+  BYOK_PROTOCOL_ENDPOINTS,
+  normalizeByokPath,
+  validByokPath,
+} from "@linger/service-kit/byok-endpoint";
+
 import type {
   ActiveModelSourceMode,
   SkydiveByokWireProtocol,
@@ -17,11 +23,13 @@ import {
   readJsonObject,
 } from "./fs-helpers.js";
 
-const BYOK_ENDPOINT_SUFFIXES = [
-  "/chat/completions",
-  "/responses",
-  "/messages",
-] as const;
+const BYOK_ENDPOINT_SUFFIXES = Object.values(BYOK_PROTOCOL_ENDPOINTS);
+
+function hasDotPathSegment(pathname: string): boolean {
+  return pathname
+    .split("/")
+    .some((segment) => segment === "." || segment === "..");
+}
 
 export function resolveByokProtocol(
   rawProtocol: unknown,
@@ -58,14 +66,7 @@ export function resolveByokProtocol(
 }
 
 export function defaultByokEndpoint(protocol: SkydiveByokWireProtocol): string {
-  switch (protocol) {
-    case "anthropic":
-      return "/messages";
-    case "openai-responses":
-      return "/responses";
-    case "openai-chat":
-      return "/chat/completions";
-  }
+  return BYOK_PROTOCOL_ENDPOINTS[protocol];
 }
 
 export function normalizeByokEndpoint(
@@ -73,13 +74,11 @@ export function normalizeByokEndpoint(
   protocol: SkydiveByokWireProtocol,
 ): string {
   const trimmed = typeof rawEndpoint === "string" ? rawEndpoint.trim() : "";
-  if (
-    trimmed.startsWith("/") &&
-    !/[?#\s\\]/.test(trimmed) &&
-    trimmed.length <= 256
-  ) {
-    const cleaned = trimmed.replace(/\/+$/, "");
-    if (cleaned) return cleaned;
+  if (trimmed.startsWith("/")) {
+    const cleaned = normalizeByokPath(trimmed);
+    if (cleaned && validByokPath(cleaned) && !hasDotPathSegment(cleaned)) {
+      return cleaned;
+    }
   }
   return defaultByokEndpoint(protocol);
 }
@@ -113,6 +112,7 @@ export function normalizeByokBaseUrl(
     if (url.username || url.password || url.search || url.hash) {
       return undefined;
     }
+    if (hasDotPathSegment(url.pathname)) return undefined;
 
     const originalPathnameEmpty = url.pathname === "" || url.pathname === "/";
     let basePath = url.pathname.replace(/\/+$/, "");

@@ -14,13 +14,14 @@ export const skydiveSettingsMessages = defineMessages("skydiveSettings", {
 
   modelRequiredTitle: "Configure a vision model to use Skydive",
   modelRequiredDescription:
-    "Skydive needs a vision model to see and operate your screen. Add a BYOK vision API key below or download and load a local vision model in Model Settings to get started.",
+    "Skydive needs a vision model to see and operate your screen. Open Skydive Settings to add a BYOK vision API key or load a local vision model.",
   modelRequiredLocalTitle: "Load a local vision model or add an API key",
   modelRequiredLocalDescription:
-    "Skydive needs a running vision model before it can see and operate your screen. A local vision model is installed on this computer — load it below, or configure a BYOK vision API key.",
+    "Skydive needs a running vision model before it can see and operate your screen. A local vision model is installed on this computer — open Skydive Settings to load it or configure a BYOK vision API key.",
   modelRequiredHint:
     "Once a vision model is active, press your Skydive hotkey or click the launcher again.",
   modelRequiredOpenModels: "Open Model Settings",
+  modelRequiredOpenSkydive: "Open Skydive Settings",
   modelRequiredLater: "Later",
 
   modelSectionTitle: "Model",
@@ -58,20 +59,18 @@ export const skydiveSettingsMessages = defineMessages("skydiveSettings", {
 
   voiceSectionTitle: "Voice",
   openVoiceSettings: "Voice Settings",
-  microphoneLabel: "Microphone",
-  microphoneSystemDefault: "System default",
-  microphoneGrantAccess: "Allow microphone",
   voiceSttRowLabel: "Speech Input (STT)",
   voiceSttInUse: "In use",
   voiceReady: "Ready",
   voiceStandby: "Standby",
-  voiceCloudBadge: "Cloud",
-  voiceCloudSummary: "Cloud · {provider}",
   voiceTtsRowLabel: "Voice Reply (TTS)",
   voiceTtsOnBadge: "On",
   voiceTtsOffBadge: "Off",
   voiceTtsOffTitle: "Off",
   voiceTtsVoiceLabel: "Voice",
+  voiceTtsRequiresStt: "Needs speech input",
+  voiceTtsRequiresSttHint:
+    "Enable a local speech input model first to use spoken replies.",
 
   interactionSectionTitle: "Preferences",
   launcherShortcutLabel: "Hotkey",

@@ -25,6 +25,7 @@ import {
   hasDesktopUpdateBridge,
 } from "@/features/desktop-update/desktop-update-entry";
 import { SetupTelemetryEntry } from "@/features/setup-telemetry/setup-telemetry-entry";
+import { hasSkydiveDesktopBridge } from "@/features/skydive/skydive-bridge";
 import { authMessages } from "@/features/auth/auth.messages";
 import { useLogout } from "@/features/auth/use-logout";
 
@@ -94,14 +95,6 @@ const SkydiveLauncherEntry = lazy(async () => ({
   default: (await import("@/features/skydive/skydive-launcher-entry"))
     .SkydiveLauncherEntry,
 }));
-
-function hasSkydiveLauncherBridge(): boolean {
-  if (typeof window === "undefined") return false;
-  const desktop = (
-    window as { lingerDesktop?: { platform?: string; skydive?: unknown } }
-  ).lingerDesktop;
-  return Boolean(desktop?.skydive) && desktop?.platform !== "linux";
-}
 
 const EMPTY_ROOMS: TeamHubRoomListItem[] = [];
 
@@ -394,7 +387,7 @@ function RoomShellContent({
             accountMenu={
               <>
                 <DesktopUpdateEntry />
-                {hasSkydiveLauncherBridge() ? (
+                {hasSkydiveDesktopBridge() ? (
                   <Suspense fallback={null}>
                     <SkydiveLauncherEntry />
                   </Suspense>

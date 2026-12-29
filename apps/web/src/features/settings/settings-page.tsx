@@ -15,6 +15,7 @@ import { NavLink, Outlet, useLocation } from "react-router";
 import { Icon } from "@/components/ui/icon";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SkydiveBrandIcon } from "@/features/skydive/skydive-brand-icon";
+import { hasSkydiveDesktopBridge } from "@/features/skydive/skydive-bridge";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { useT } from "@/i18n/use-translation";
 
@@ -101,19 +102,7 @@ export function SettingsLayout() {
               label={t(settingsMessages.services)}
               to="services"
             />
-            {typeof window !== "undefined" &&
-            Boolean(
-              (
-                window as {
-                  lingerDesktop?: { platform?: string; skydive?: unknown };
-                }
-              ).lingerDesktop?.skydive,
-            ) &&
-            (
-              window as {
-                lingerDesktop?: { platform?: string; skydive?: unknown };
-              }
-            ).lingerDesktop?.platform !== "linux" ? (
+            {hasSkydiveDesktopBridge() ? (
               <SettingsLink
                 icon={<SkydiveBrandIcon className="size-3.5" />}
                 label={t(settingsMessages.skydive)}

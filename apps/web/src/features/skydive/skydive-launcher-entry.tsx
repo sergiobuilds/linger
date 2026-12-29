@@ -14,48 +14,12 @@ import { useT } from "@/i18n/use-translation";
 import { cn } from "@/lib/cn";
 
 import { SkydiveBrandIcon } from "./skydive-brand-icon";
+import {
+  getSkydiveDesktopBridge,
+  type SkydiveModelRequiredEvent,
+  type SkydiveStatus,
+} from "./skydive-bridge";
 import { skydiveSettingsMessages as m } from "./skydive-settings.messages";
-
-interface SkydiveModelRequiredEvent {
-  readonly localVisionInstalled: boolean;
-}
-
-interface SkydiveLauncherStatus {
-  readonly available: boolean;
-  readonly enabled: boolean;
-  readonly state:
-    | "unavailable"
-    | "disabled"
-    | "stopped"
-    | "idle"
-    | "visible"
-    | "working";
-  readonly modelStatus?: "ready" | "MODEL_NOT_CONFIGURED";
-  readonly localVisionAvailable?: boolean;
-  readonly lastError?: string;
-}
-
-interface SkydiveLauncherBridge {
-  getStatus(): Promise<SkydiveLauncherStatus>;
-  onStatus(cb: (status: SkydiveLauncherStatus) => void): () => void;
-  onModelRequired?(cb: (event: SkydiveModelRequiredEvent) => void): () => void;
-  openTrigger(): Promise<SkydiveLauncherStatus>;
-  hide?(): Promise<SkydiveLauncherStatus>;
-  stop(): Promise<SkydiveLauncherStatus>;
-}
-
-function getLauncherBridge(): {
-  bridge?: SkydiveLauncherBridge;
-  platform?: string;
-} {
-  if (typeof window === "undefined") return {};
-  const desktop = (
-    window as {
-      lingerDesktop?: { platform?: string; skydive?: SkydiveLauncherBridge };
-    }
-  ).lingerDesktop;
-  return { bridge: desktop?.skydive, platform: desktop?.platform };
-}
 
 /**
  * Left Space Rail Skydive launcher entry mounted beside `<DesktopUpdateEntry />`.
@@ -65,14 +29,14 @@ export function SkydiveLauncherEntry() {
   const t = useT();
   const navigate = useNavigate();
   const { tenantId = "" } = useParams();
-  const { bridge, platform } = getLauncherBridge();
-  const [status, setStatus] = useState<SkydiveLauncherStatus>();
+  const { bridge } = getSkydiveDesktopBridge();
+  const [status, setStatus] = useState<SkydiveStatus>();
   const [pending, setPending] = useState(false);
   const [modelRequired, setModelRequired] =
     useState<SkydiveModelRequiredEvent | null>(null);
 
   useEffect(() => {
-    if (!bridge || platform === "linux") return;
+    if (!bridge) return;
     let active = true;
     void bridge
       .getStatus()
@@ -91,17 +55,17 @@ export function SkydiveLauncherEntry() {
       active = false;
       off();
     };
-  }, [bridge, platform]);
+  }, [bridge]);
 
   const isAvailable = Boolean(status?.available);
   useEffect(() => {
-    if (!bridge?.onModelRequired || platform === "linux" || !isAvailable) {
+    if (!bridge?.onModelRequired || !isAvailable) {
       return;
     }
     return bridge.onModelRequired((event) => {
       setModelRequired(event);
     });
-  }, [bridge, isAvailable, platform]);
+  }, [bridge, isAvailable]);
 
   const handleClick = useCallback(() => {
     if (!bridge || !status || pending) return;
@@ -146,7 +110,7 @@ export function SkydiveLauncherEntry() {
       .finally(() => setPending(false));
   }, [bridge, pending, status]);
 
-  if (!bridge || platform === "linux" || !status?.available) return null;
+  if (!bridge || !status?.available) return null;
 
   const isWorking = status.state === "working";
   const isVisible = status.state === "visible";
@@ -159,10 +123,10 @@ export function SkydiveLauncherEntry() {
         ? t(m.launcherSetupRequired)
         : t(m.launcherOpen);
 
-  const handleOpenModelSettings = () => {
+  const handleOpenSkydiveSettings = () => {
     setModelRequired(null);
     if (tenantId) {
-      void navigate(`/t/${tenantId}/settings/models`);
+      void navigate(`/t/${tenantId}/settings/skydive`);
     }
   };
 
@@ -232,11 +196,11 @@ export function SkydiveLauncherEntry() {
                   {tenantId ? (
                     <Button
                       data-autofocus
-                      onClick={handleOpenModelSettings}
+                      onClick={handleOpenSkydiveSettings}
                       size="compact"
                       tone="primary"
                     >
-                      <span>{t(m.modelRequiredOpenModels)}</span>
+                      <span>{t(m.modelRequiredOpenSkydive)}</span>
                       <Icon icon={ArrowRight01Icon} size={13} />
                     </Button>
                   ) : null}

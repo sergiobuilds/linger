@@ -93,6 +93,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #startGeneration = 0;
   #startInFlight: Promise<void> | undefined;
   #lifecycleChain: Promise<void> = Promise.resolve();
+  #prefsSaveChain: Promise<void> = Promise.resolve();
   #watchersAttached = false;
   readonly #unsubscribe: Array<() => void> = [];
 
@@ -190,7 +191,7 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#stopped = false;
     this.#lastEmittedStatusJson = undefined;
     this.#stateWatcher.reopen();
-    this.#prefs = loadHostPrefs(
+    this.#prefs = await loadHostPrefs(
       this.#prefsPath,
       this.#defaultShortcut(),
       (error) => ctx.log.warn("skydive.thin_host.save_prefs_failed", { error }),
@@ -290,7 +291,7 @@ export class SkydiveHostSupervisorModule implements Module {
   async #setEnabledLocked(enabled: boolean): Promise<SkydiveStatus> {
     if (this.#stopped) return this.getStatus();
     this.#prefs.enabled = enabled;
-    this.#savePrefs();
+    await this.#savePrefs();
     if (!this.#available) {
       return this.#emitStatusChanged();
     }
@@ -335,7 +336,7 @@ export class SkydiveHostSupervisorModule implements Module {
     const { shortcutChanged } = applyPreferencesPatch(this.#prefs, patch, {
       ...(inheritedByok ? { inheritedByok } : {}),
     });
-    this.#savePrefs();
+    await this.#savePrefs();
 
     if (shortcutChanged && this.#prefs.enabled) {
       this.#shortcuts.unregister();
@@ -850,9 +851,22 @@ export class SkydiveHostSupervisorModule implements Module {
     return next;
   }
 
-  #savePrefs(): void {
-    saveHostPrefs(this.#prefsPath, this.#prefs, (error) => {
-      this.#ctx?.log.warn("skydive.thin_host.save_prefs_failed", { error });
-    });
+  #savePrefs(): Promise<void> {
+    const snapshot: PersistedHostPrefs = {
+      ...this.#prefs,
+      ...(this.#prefs.byokOverride
+        ? { byokOverride: { ...this.#prefs.byokOverride } }
+        : {}),
+    };
+    const next = this.#prefsSaveChain.then(() =>
+      saveHostPrefs(this.#prefsPath, snapshot, (error) => {
+        this.#ctx?.log.warn("skydive.thin_host.save_prefs_failed", { error });
+      }),
+    );
+    this.#prefsSaveChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 }

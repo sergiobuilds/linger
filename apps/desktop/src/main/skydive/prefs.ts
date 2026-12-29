@@ -1,5 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
+
+import { atomicPrivate } from "@linger/local-installation/private-files";
 
 import type {
   SkydiveMode,
@@ -55,17 +58,14 @@ export function defaultLauncherShortcutForPlatform(
   return platform === "darwin" ? "Command+Shift+Space" : "Ctrl+Shift+Space";
 }
 
-export function saveHostPrefs(
+export async function saveHostPrefs(
   prefsPath: string,
   prefs: PersistedHostPrefs,
   onWarn?: (error: string) => void,
-): void {
+): Promise<void> {
   try {
-    mkdirSync(path.dirname(prefsPath), { recursive: true });
-    writeFileSync(prefsPath, `${JSON.stringify(prefs, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
+    await mkdir(path.dirname(prefsPath), { recursive: true });
+    await atomicPrivate(prefsPath, `${JSON.stringify(prefs, null, 2)}\n`);
   } catch (error) {
     onWarn?.(String(error));
   }
@@ -103,11 +103,11 @@ function parsePersistedByokOverride(
   };
 }
 
-export function loadHostPrefs(
+export async function loadHostPrefs(
   prefsPath: string,
   defaultShortcut: string,
   onWarn?: (error: string) => void,
-): PersistedHostPrefs {
+): Promise<PersistedHostPrefs> {
   try {
     if (!existsSync(prefsPath)) {
       return { ...DEFAULT_PREFS, launcherShortcut: defaultShortcut };
@@ -184,7 +184,7 @@ export function loadHostPrefs(
       customInstructions,
     };
     if (migratedDryRun) {
-      saveHostPrefs(prefsPath, next, onWarn);
+      await saveHostPrefs(prefsPath, next, onWarn);
     }
     return next;
   } catch {

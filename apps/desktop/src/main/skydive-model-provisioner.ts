@@ -57,7 +57,6 @@ export interface SkydiveHostProvisionPayload {
     readonly launcherShortcut: string;
     readonly pointerSpeedMode?: SkydivePointerSpeedMode;
     readonly customInstructions?: string;
-    readonly spokenRepliesEnabled?: boolean;
     readonly idleCaptureHibernateMs: number;
   };
 }
@@ -203,8 +202,13 @@ export function resolveSkydiveProvision(options: {
     ? (inventory.runnableLocalVision ?? inventory.byok)
     : (inventory.byok ?? inventory.runnableLocalVision);
   const speechActive = options.speechEnabled && Boolean(inventory.stt);
+  // Pinned linger-skydive v0.3.6 only constructs ttsAdapter while
+  // payload.speech.enabled is true; gate TTS provisioning on speechActive so
+  // host status matches runtime behavior until a runtime with decoupled TTS is pinned.
   const ttsActive =
-    options.spokenRepliesEnabled !== false && Boolean(inventory.tts);
+    speechActive &&
+    options.spokenRepliesEnabled !== false &&
+    Boolean(inventory.tts);
 
   const payload: SkydiveHostProvisionPayload = {
     schemaVersion: 1,
@@ -240,7 +244,6 @@ export function resolveSkydiveProvision(options: {
       ...(options.customInstructions !== undefined
         ? { customInstructions: options.customInstructions }
         : {}),
-      spokenRepliesEnabled: ttsActive,
       // Keep hot frames warm briefly between consecutive turns, then hibernate
       // native capture and AX observation when idle.
       idleCaptureHibernateMs: 15_000,

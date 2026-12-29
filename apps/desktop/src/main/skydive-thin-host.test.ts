@@ -2958,9 +2958,10 @@ process.stdin.on("end", () => {
     }
   });
 
-  it("supports decoupled Skydive BYOK override with same-origin key reuse and provisions TTS spokenRepliesEnabled independently of STT", async () => {
+  it("supports decoupled Skydive BYOK override, rejects unsafe endpoints, writes private prefs, and gates TTS on active speech for pinned v0.3.6", async () => {
     const home = makeTempDir("linger-skydive-byok-tts-");
     const stateDir = path.join(home, "runtime", "localmodels", "state");
+    mkdirSync(path.join(stateDir, "speech", "models"), { recursive: true });
     mkdirSync(path.join(stateDir, "tts", "models"), { recursive: true });
     const byokPath = path.join(stateDir, "byok.json");
     const originalByokJson = JSON.stringify({
@@ -2988,14 +2989,15 @@ process.stdin.on("end", () => {
       "utf8",
     );
 
-    const { applyPreferencesPatch, DEFAULT_PREFS } =
+    const { applyPreferencesPatch, DEFAULT_PREFS, saveHostPrefs } =
       await import("./skydive/prefs.js");
-    const { discoverByok } = await import("./skydive/vision-discovery.js");
+    const { discoverByok, normalizeByokEndpoint } =
+      await import("./skydive/vision-discovery.js");
     const { toConfiguredModelSummary } =
       await import("./skydive-model-provisioner.js");
 
-    // 1. Default inherits Models BYOK and defaults spokenRepliesEnabled to true when TTS is running (even with STT absent)
-    const inherited = resolveSkydiveProvision({
+    // 1. Default inherits Models BYOK; on pinned v0.3.6 without active STT, speech.tts is gated off
+    const withoutStt = resolveSkydiveProvision({
       lingerHomeDir: home,
       storageDir: path.join(home, "skydive"),
       modelSourcePreference: "byok",
@@ -3003,25 +3005,53 @@ process.stdin.on("end", () => {
       mode: "drive",
       launcherShortcut: "Command+Shift+Space",
     });
-    expect(inherited.payload.visionModel?.model).toBe("models-default-vlm");
-    expect(inherited.payload.visionModel?.apiKey).toBe("models-secret-key");
-    expect(inherited.inventory.modelsByokConfigured).toBe(true);
+    expect(withoutStt.payload.visionModel?.model).toBe("models-default-vlm");
+    expect(withoutStt.payload.visionModel?.apiKey).toBe("models-secret-key");
+    expect(withoutStt.inventory.modelsByokConfigured).toBe(true);
     const inheritedSummary = toConfiguredModelSummary(
-      inherited.inventory.byok!,
+      withoutStt.inventory.byok!,
     );
     expect(inheritedSummary.isOverride).toBe(false);
     expect(inheritedSummary.apiKeySaved).toBe(true);
     expect("apiKey" in inheritedSummary).toBe(false);
-    // TTS provisioned and spokenRepliesEnabled=true even though STT is not running
-    expect(inherited.payload.speech.enabled).toBe(false);
-    expect(inherited.payload.speech.tts?.baseUrl).toBe(
+    expect(withoutStt.payload.speech.enabled).toBe(false);
+    expect(withoutStt.payload.speech.tts).toBeUndefined();
+    expect(withoutStt.inventory.configuredVoice.installedTtsModels).toEqual([
+      "kokoro-v1.0-int8",
+    ]);
+
+    // Once local STT is running, speech.tts is provisioned by default
+    writeFileSync(
+      path.join(stateDir, "speech", "runtime.json"),
+      JSON.stringify({
+        running: true,
+        state: "loaded",
+        base_url: "http://127.0.0.1:18101",
+        active_model: "sensevoice-small",
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(stateDir, "speech", "models", "sensevoice-small.json"),
+      JSON.stringify({ id: "sensevoice-small", state: "loaded" }),
+      "utf8",
+    );
+    const withStt = resolveSkydiveProvision({
+      lingerHomeDir: home,
+      storageDir: path.join(home, "skydive"),
+      modelSourcePreference: "byok",
+      speechEnabled: true,
+      mode: "drive",
+      launcherShortcut: "Command+Shift+Space",
+    });
+    expect(withStt.payload.speech.enabled).toBe(true);
+    expect(withStt.payload.speech.tts?.baseUrl).toBe(
       "http://127.0.0.1:18102/v1",
     );
-    expect(inherited.payload.speech.tts?.model).toBe("kokoro-v1.0-int8");
-    expect(inherited.payload.speech.tts?.voice).toBe("zm_yunxi");
-    expect(inherited.payload.preferences.spokenRepliesEnabled).toBe(true);
-    expect(inherited.inventory.configuredVoice.installedTtsModels).toEqual([
-      "kokoro-v1.0-int8",
+    expect(withStt.payload.speech.tts?.model).toBe("kokoro-v1.0-int8");
+    expect(withStt.payload.speech.tts?.voice).toBe("zm_yunxi");
+    expect(withStt.inventory.configuredVoice.installedSttModels).toEqual([
+      "sensevoice-small",
     ]);
 
     // 2. Same-origin Skydive BYOK override reuses Models' key without modifying byok.json
@@ -3058,9 +3088,9 @@ process.stdin.on("end", () => {
     expect(
       toConfiguredModelSummary(sameOriginRes.inventory.byok!).isOverride,
     ).toBe(true);
-    // Explicit spokenRepliesEnabled=false suppresses TTS playback
+    // Explicit spokenRepliesEnabled=false suppresses TTS while keeping STT active
+    expect(sameOriginRes.payload.speech.enabled).toBe(true);
     expect(sameOriginRes.payload.speech.tts).toBeUndefined();
-    expect(sameOriginRes.payload.preferences.spokenRepliesEnabled).toBe(false);
 
     // 3. Cross-origin Skydive BYOK override with reuseSavedKey=true MUST NOT leak Models' key
     applyPreferencesPatch(
@@ -3092,7 +3122,7 @@ process.stdin.on("end", () => {
     applyPreferencesPatch(prefs, { byokOverride: null });
     expect(prefs.byokOverride).toBeUndefined();
 
-    // 5. Rejects query strings and fragments in BYOK URLs so endpoint joining never corrupts the request URL
+    // 5. Rejects query strings, fragments, protocol-relative paths, and dot-segments
     expect(() =>
       applyPreferencesPatch(prefs, {
         byokOverride: {
@@ -3109,5 +3139,23 @@ process.stdin.on("end", () => {
         },
       }),
     ).toThrow("Invalid BYOK API URL");
+    expect(
+      normalizeByokEndpoint("//attacker.example/v1/chat", "openai-chat"),
+    ).toBe("/chat/completions");
+    expect(normalizeByokEndpoint("/v1/../secret", "openai-chat")).toBe(
+      "/chat/completions",
+    );
+    expect(normalizeByokEndpoint("/custom/chat", "openai-chat")).toBe(
+      "/custom/chat",
+    );
+
+    // 6. saveHostPrefs writes atomically with owner-only permissions even over an existing file
+    const prefsFile = path.join(home, "skydive-host-prefs.json");
+    writeFileSync(prefsFile, "{}\n", { mode: 0o644 });
+    await saveHostPrefs(prefsFile, prefs);
+    if (process.platform !== "win32") {
+      const { statSync } = await import("node:fs");
+      expect(statSync(prefsFile).mode & 0o077).toBe(0);
+    }
   });
 });
