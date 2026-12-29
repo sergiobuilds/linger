@@ -54,6 +54,13 @@ clean tool completions and the next call, until a narrative beat or Run stop.
 - `src/features/setup-telemetry`: lazy-loaded one-time post-update anonymous setup telemetry prompt mounted inside authenticated, ungated `RoomShell`. `SetupTelemetryEntry` gates on `window.lingerDesktop.setupTelemetry` so browsers pay zero JS/CSS beyond the entry check. `SetupTelemetryRuntime` queries `getState()`, defers via `MutationObserver` until any open `<dialog>`, ARIA dialog, or `.linger-upd-toast` clears (~800 ms settle), renders `SetupTelemetryModal` inside shared `<ModalDialog>` (inheriting native top-layer stacking, `Escape`, backdrop dismiss, and screen-reader isolation), calls `respond("share" | "dismiss")` at most once, and shows a brief porcelain confirmation toast on Share.
 - `src/features/teamhub`: Human API, Session, error, and realtime adapters.
 - `src/features/rooms`: Room routes, Chat, Timeline, the right sidebar (Agent Info, Activity, Thread, Document) and membership UI. External IM Channel Rooms (`room.channel` such as `wechat` or `imessage`) group under the sidebar `Channels` section with `<ChannelBrandIcon>`, render strictly view-only in Web (`ChannelViewOnlyBanner` in place of the composer, with threads, quote replies, `@` mentions, emoji reactions, forwarding into Channel Rooms, and Voice Mode disabled), and omit the top room header chip and Room Settings entry (all channel configuration lives under `Settings › Channels`).
+  Agent chats have a separate Room per Side or Fork session. A Fork shows
+  read-only history and checks source access on each jump. Deleting a session
+  leaves the Agent and other chats intact. Sessions have fixed membership and
+  become read-only when the Agent is deleted. In a Direct, Side or Fork chat
+  with one busy Run reporting steering capability, default to Queue and bind
+  Steer to that Run. Preserve the choice in the outbox. Clear delivery notices
+  on dismissal or the next send and never retry uncertain delivery automatically.
   The Dock and Activity Sidebar localize tool steps from the same action IDs,
   with a compatibility parser for English steps from older Computers. The
   Sidebar shows untitled thinking, queued and background waits only at the
