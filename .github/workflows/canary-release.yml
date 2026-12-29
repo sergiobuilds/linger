@@ -186,7 +186,7 @@ jobs:
   build-macos-window-share:
     name: build-helper (darwin-arm64 & darwin-x64)
     needs: prepare
-    runs-on: [self-hosted, macOS, ARM64, macos-m5]
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -311,7 +311,7 @@ jobs:
 
   macos-smoke:
     needs: [prepare, build]
-    runs-on: [self-hosted, macOS, ARM64, macos-m5]
+    runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
