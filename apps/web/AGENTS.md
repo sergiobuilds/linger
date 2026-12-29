@@ -341,7 +341,8 @@ activity` past the recent block limit rather than pinning permanently; only
   and splits the library into `My Models` (loaded, loading, standby, failed
   load), the `Model Market` (downloadable, downloading, stopped downloads, and
   models only short of disk space), and a collapsed `Not available on this
-computer` group. An absent model is downloadable unless the Computer refuses
+computer` group. A stopped download can be discarded even if the Computer
+  denies a retry. An absent model is downloadable unless the Computer refuses
   it or its `fit` is `none` (judged on total capacity); memory merely in use
   never blocks a download. `blockedReason` reports a stated hardware or
   software reason first (`Not supported`), then a model too large for the

@@ -479,6 +479,13 @@ func Prepare(ctx context.Context, tool Tool, environment map[string]string, mode
 	if row == nil {
 		return writePrepareError(w, "LOCAL_MODELS_UNAVAILABLE", "The chosen local model is not available in the local model library.", nil)
 	}
+	if row["state"] == "failed" && rowErrorCode(row) == "INVALID_STATE" {
+		detail := rowErrorDetail(row)
+		if detail == "" {
+			detail = "Local model " + modelID + " is no longer available in this runtime and cannot be loaded."
+		}
+		return writePrepareError(w, "INVALID_STATE", detail, gpuFromRow(row))
+	}
 	if invalidSetupRow(row) {
 		return writePrepareError(w, "INVALID_STATE", "The chosen local model is unavailable.", nil)
 	}
@@ -507,13 +514,6 @@ func Prepare(ctx context.Context, tool Tool, environment map[string]string, mode
 		return loadAndFinish(ctx, session, modelID, opts, w)
 	case "failed":
 		code := rowErrorCode(row)
-		if code == "INVALID_STATE" {
-			detail := rowErrorDetail(row)
-			if detail == "" {
-				detail = "Local model " + modelID + " is no longer available in this runtime and cannot be loaded."
-			}
-			return writePrepareError(w, "INVALID_STATE", detail, gpuFromRow(row))
-		}
 		if !isStoppedDownloadCode(code) {
 			if err := unloadModel(ctx, session, modelID); err != nil {
 				return writePrepareError(w, CodeToolFailed, err.Error(), nil)

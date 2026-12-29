@@ -1634,3 +1634,46 @@ func TestCatalogRetirementKeepsRunningModelUntilStopped(t *testing.T) {
 		t.Fatal("retired model reloaded or not removed")
 	}
 }
+
+func TestRetiredDownloadCanOnlyBeDiscarded(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	partial := model(testModel, "failed")
+	partial["catalog_status"] = "retired"
+	partial["error"] = map[string]any{"code": "DOWNLOAD_FAILED"}
+	fake.write("status.json", status(partial))
+	empty, _ := json.Marshal(status())
+	fake.script("cancel", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}, StatusAfter: empty})
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	row := modelState(lib.Refresh(t.Context()), testModel)
+	if row == nil || loadState(*row) != stateDownloadStopped || row.Availability.Downloadable || InPiCatalog(*row) {
+		t.Errorf("partial lost its discard state: %+v", row)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionDownload, Model: testModel}, soon()); !ok || refusal == nil || refusal.Code != "INVALID_STATE" {
+		t.Errorf("unexpected download: %+v", refusal)
+	}
+	if refusal, ok := lib.Act(t.Context(), Action{Name: ActionCancel, Model: testModel}, soon()); !ok || refusal != nil || len(lib.Snapshot().Models) != 0 {
+		t.Errorf("discard failed: %+v", refusal)
+	}
+	if slices.ContainsFunc(fake.calls(), func(call string) bool { return strings.HasPrefix(call, "download ") }) {
+		t.Fatal("started a new download")
+	}
+}
+
+func TestRetirementPreservesKitReason(t *testing.T) {
+	t.Parallel()
+	fake := newFakeTool(t)
+	row := model(testModel, "failed")
+	row["catalog_status"] = "retired"
+	const detail = "The installed build is unsupported."
+	row["error"] = map[string]any{"code": "INVALID_STATE", "detail": detail}
+	fake.write("status.json", status(row))
+	lib := newLibrary(t, fake, &recorder{}, time.Second)
+	if got := modelState(lib.Refresh(t.Context()), testModel); got == nil || got.Error == nil || got.Error.Detail != detail || InPiCatalog(*got) {
+		t.Errorf("lost Kit reason: %+v", got)
+	}
+	var out strings.Builder
+	if err := Prepare(t.Context(), fake.tool, setupEnv(), testModel, PrepareOptions{}, &out); err == nil || !strings.Contains(out.String(), detail) {
+		t.Errorf("unexpected setup reason: %s", out.String())
+	}
+}

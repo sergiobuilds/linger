@@ -1312,19 +1312,24 @@ func (l *Library) verifyLiveBindings(verifyCtx context.Context, previous *wire.L
 	if current := l.Snapshot(); current != nil && current.Available {
 		previous = current
 	}
-	if previous == nil || !previous.Available {
-		return nil
-	}
-	if err := verifyKitBindings(previous.Models, snapshot, parsedSpecs); err == nil {
+	if previous == nil || previous.Available && verifyKitBindings(previous.Models, snapshot, parsedSpecs) == nil {
 		return nil
 	}
 	// A teardown can finish while its Refresh waits for refreshMu.
 	// Confirm the transition with the active Kit before rejecting the
 	// candidate. Never let a missing or broken row erase a binding.
 	tool, gen := l.toolHandle.Snapshot()
+	// A failed rollback refresh can leave the next attempt without a
+	// baseline. Re-read the installed Kit, but allow a first installation.
+	if !previous.Available && (tool == nil || !tool.installed()) {
+		return nil
+	}
 	live, _ := l.read(verifyCtx, tool, gen)
 	if !live.Available {
-		return &liveVerifyAbortError{code: "live_verify_failed", err: errors.New("could not confirm the active Kit bindings")}
+		return &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not confirm the active Kit bindings")}
+	}
+	if !previous.Available {
+		return verifyKitBindings(live.Models, snapshot, parsedSpecs)
 	}
 	for i, old := range previous.Models {
 		if old.State != "idle" && old.State != "loaded" {
@@ -2049,6 +2054,12 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		if !known {
 			// Progress lines update the last snapshot; read one first.
 			l.Refresh(ctx)
+		}
+		l.mu.Lock()
+		row := l.rowLocked(func(row wire.LocalModel) bool { return row.ID == action.Model })
+		l.mu.Unlock()
+		if row != nil && !row.Availability.Downloadable && (loadState(*row) == stateDownloadStopped || loadState(*row) == stateInvalidState) {
+			return &wire.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: row.Error.Detail}, true
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:

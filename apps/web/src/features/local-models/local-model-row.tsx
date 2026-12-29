@@ -402,7 +402,8 @@ export function ModelRow({
     (status === "loaded" || status === "idle") &&
     Boolean(handlers.onUseForAgents);
   const action =
-    showsSwitchButton && useReplacesStart && status === "idle"
+    (showsSwitchButton && useReplacesStart && status === "idle") ||
+    (stopped && !model.availability.downloadable)
       ? null
       : statusAction;
   // Keep metadata pills on the second header row when a secondary CTA shares

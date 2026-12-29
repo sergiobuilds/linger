@@ -296,10 +296,13 @@
     selector, and loaded rows to retain a usable provider and endpoint.
     Use the latest committed library after migration. On a mismatch, check
     the active Kit for a stop or removal awaiting refresh before rejecting a
-    candidate. If that check fails, abort without recording a bad release.
+    candidate. If the active Kit cannot be read, use the existing
+    `active_read_failed` backoff and recheck the bindings on retry.
     Market-only edits and hidden downloads do not invalidate an installation.
     An explicit `catalog_status: retired` on a stopped installation maps to
-    the existing removable `failed` / `INVALID_STATE` state. Keep running
+    the existing removable `failed` / `INVALID_STATE` state, preserving
+    the Kit's reason. A stopped download retains its transfer error for
+    discard, with permission to resume revoked. Keep running
     models intact until stopped. During startup, a partial restore must
     not migrate a saved selector or build to a different active model.
     Commit the live Pi profile with the new tool. Roll back to the prior Kit

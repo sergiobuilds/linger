@@ -263,12 +263,17 @@ func mapStatusWithPolicy(encoded []byte, now time.Time, policy *kitpolicy.Policy
 		// A retained record can still report idle after its recipe is removed.
 		// Leave a running engine alone until the user stops it.
 		if rawString(entry.CatalogStatus) == "retired" {
-			switch model.State {
+			model.Availability.Downloadable = false
+			// A stopped transfer has no installation to remove. Keep its
+			// download code so the user can discard the partial files.
+			switch loadState(model) {
 			case "idle", "failed":
 				model.State = "failed"
 				model.Error = &wire.LocalModelError{Code: "INVALID_STATE", Detail: retiredModelDetail}
-			case "absent":
-				model.Availability.Downloadable = false
+			case stateInvalidState:
+				if model.Error.Detail == "" {
+					model.Error.Detail = retiredModelDetail
+				}
 			}
 		}
 		model.Storage = sanitizeStorage(entry.Storage, model.State)
