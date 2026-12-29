@@ -1237,6 +1237,22 @@ func (l *Library) Refresh(ctx context.Context) wire.LocalModelsSnapshot {
 	return l.finishRefreshLocked(ctx, tool, gen, snapshot, parsedSpecs, startStopGen, readAfterSettle)
 }
 
+// kitSwapBaseline reads an installed Kit before migration can change its
+// records. Only a first installation can proceed without a baseline.
+func (l *Library) kitSwapBaseline(ctx context.Context) *wire.LocalModelsSnapshot {
+	if cached := l.Snapshot(); cached != nil && cached.Available {
+		return cached
+	}
+	l.refreshMu.Lock()
+	defer l.refreshMu.Unlock()
+	tool, gen := l.toolHandle.Snapshot()
+	if tool == nil || !tool.installed() {
+		return nil
+	}
+	snapshot, _ := l.read(ctx, tool, gen)
+	return &snapshot
+}
+
 // refreshForKitSwap reads the live deployment status from candidate
 // newTool while holding refreshMu so concurrent Refresh calls never observe an
 // unverified tool. If status mapping succeeds and preserves installed
@@ -1312,24 +1328,16 @@ func (l *Library) verifyLiveBindings(verifyCtx context.Context, previous *wire.L
 	if current := l.Snapshot(); current != nil && current.Available {
 		previous = current
 	}
-	if previous == nil || previous.Available && verifyKitBindings(previous.Models, snapshot, parsedSpecs) == nil {
+	if previous == nil || verifyKitBindings(previous.Models, snapshot, parsedSpecs) == nil {
 		return nil
 	}
 	// A teardown can finish while its Refresh waits for refreshMu.
 	// Confirm the transition with the active Kit before rejecting the
 	// candidate. Never let a missing or broken row erase a binding.
 	tool, gen := l.toolHandle.Snapshot()
-	// A failed rollback refresh can leave the next attempt without a
-	// baseline. Re-read the installed Kit, but allow a first installation.
-	if !previous.Available && (tool == nil || !tool.installed()) {
-		return nil
-	}
 	live, _ := l.read(verifyCtx, tool, gen)
 	if !live.Available {
 		return &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not confirm the active Kit bindings")}
-	}
-	if !previous.Available {
-		return verifyKitBindings(live.Models, snapshot, parsedSpecs)
 	}
 	for i, old := range previous.Models {
 		if old.State != "idle" && old.State != "loaded" {
@@ -2048,18 +2056,35 @@ func (l *Library) Act(ctx context.Context, action Action, deadline time.Time) (r
 		return nil, true
 	case ActionDownload:
 		defer l.beginUserPrefetchPreemption()()
+		match := func(row wire.LocalModel) bool { return row.ID == action.Model }
 		l.mu.Lock()
 		known := l.current != nil
+		row := l.rowLocked(match)
 		l.mu.Unlock()
-		if !known {
-			// Progress lines update the last snapshot; read one first.
-			l.Refresh(ctx)
+		// Owners can free space between attempts without refreshing the library.
+		diskRetry := row != nil && loadState(*row) == stateDownloadStopped &&
+			!row.Availability.Downloadable && row.Availability.Reason != nil && row.Availability.Reason.Code == "DISK_INSUFFICIENT"
+		if !known || diskRetry {
+			snapshot := l.Refresh(ctx)
+			if diskRetry && !snapshot.Available {
+				return &wire.LocalModelActionRefusal{Code: CodeToolFailed}, true
+			}
+			l.mu.Lock()
+			row = l.rowLocked(match)
+			l.mu.Unlock()
+			if diskRetry && row == nil {
+				return &wire.LocalModelActionRefusal{Code: "MODEL_UNKNOWN"}, true
+			}
 		}
-		l.mu.Lock()
-		row := l.rowLocked(func(row wire.LocalModel) bool { return row.ID == action.Model })
-		l.mu.Unlock()
-		if row != nil && !row.Availability.Downloadable && (loadState(*row) == stateDownloadStopped || loadState(*row) == stateInvalidState) {
-			return &wire.LocalModelActionRefusal{Code: "INVALID_STATE", Detail: row.Error.Detail}, true
+		if row != nil && !row.Availability.Downloadable && (diskRetry || loadState(*row) == stateDownloadStopped || loadState(*row) == stateInvalidState) {
+			if reason := row.Availability.Reason; reason != nil && reason.Code == "DISK_INSUFFICIENT" && loadState(*row) != stateInvalidState {
+				return &wire.LocalModelActionRefusal{Code: reason.Code, NeedBytes: reason.NeedBytes, FreeBytes: reason.HaveBytes}, true
+			}
+			refusal := &wire.LocalModelActionRefusal{Code: "INVALID_STATE"}
+			if row.Error != nil {
+				refusal.Detail = row.Error.Detail
+			}
+			return refusal, true
 		}
 		return l.startJob(ctx, action, deadline)
 	case ActionLoad:

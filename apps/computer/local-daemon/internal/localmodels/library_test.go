@@ -437,6 +437,52 @@ func TestDownloadRefusalCarriesWhatTheDiskHas(t *testing.T) {
 	}
 }
 
+func TestDownloadRetryRechecksDiskSpace(t *testing.T) {
+	partial := func(downloadable bool, reason any) map[string]any {
+		row := model(testModel, "failed")
+		row["error"] = map[string]any{"code": "DISK_INSUFFICIENT"}
+		row["availability"] = map[string]any{"downloadable": downloadable, "reason": reason}
+		return status(row)
+	}
+	disk := func(free int) any {
+		return map[string]any{"code": "DISK_INSUFFICIENT", "need_bytes": 10, "have_bytes": free}
+	}
+	for _, tc := range []struct {
+		name string
+		live map[string]any
+		want string
+	}{
+		{"freed", partial(true, nil), ""},
+		{"still full", partial(false, disk(4)), "DISK_INSUFFICIENT"},
+		{"revoked", partial(false, nil), "INVALID_STATE"},
+		{"removed", status(), "MODEL_UNKNOWN"},
+		{"unreadable", map[string]any{}, CodeToolFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeTool(t)
+			fake.write("status.json", partial(false, disk(1)))
+			lib := newLibrary(t, fake, &recorder{}, time.Second)
+			lib.Refresh(t.Context())
+			fake.write("status.json", tc.live)
+			fake.script("download", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}})
+			refusal, ok := lib.Act(t.Context(), Action{Name: ActionDownload, Model: testModel}, soon())
+			downloads := len(callsWithPrefix(fake, "download "))
+			if tc.want == "" {
+				if !ok || refusal != nil || downloads != 1 {
+					t.Fatalf("expected one transfer, got %+v, calls=%v", refusal, fake.calls())
+				}
+				return
+			}
+			if !ok || refusal == nil || refusal.Code != tc.want || downloads != 0 {
+				t.Fatalf("expected %s without a transfer, got %+v, calls=%v", tc.want, refusal, fake.calls())
+			}
+			if tc.want == "DISK_INSUFFICIENT" && (refusal.NeedBytes == nil || *refusal.NeedBytes != 10 || refusal.FreeBytes == nil || *refusal.FreeBytes != 4) {
+				t.Fatalf("stale disk refusal: %+v", refusal)
+			}
+		})
+	}
+}
+
 func TestUnloadAndRemoveAnswerWhenTheToolFinishes(t *testing.T) {
 	t.Parallel()
 	fake := newFakeTool(t)

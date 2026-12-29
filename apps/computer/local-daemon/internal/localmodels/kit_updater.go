@@ -1561,12 +1561,16 @@ func (u *KitUpdater) commitActivationLocked(
 		stopGenBefore   uint64
 	)
 	if u.library != nil {
-		previousLibrary = u.library.Snapshot()
 		var stopping bool
 		stopping, stopGenBefore = u.library.stopState()
 		if stopping {
 			err := errors.New("local models library is stopping")
 			return u.failStatus("library_stopping", err.Error(), prevVersion, prevOrigin), err
+		}
+		previousLibrary = u.library.kitSwapBaseline(ctx)
+		if previousLibrary != nil && !previousLibrary.Available {
+			err := &liveVerifyAbortError{code: "active_read_failed", err: errors.New("could not read the active Kit bindings before migration")}
+			return u.failStatus(err.code, err.Error(), prevVersion, prevOrigin), err
 		}
 	}
 

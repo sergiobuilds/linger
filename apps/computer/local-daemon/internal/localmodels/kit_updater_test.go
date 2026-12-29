@@ -2919,18 +2919,23 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 	}
 
 	coldCases := []struct {
-		name            string
-		seedUnavailable bool
+		name, candidate, want string
+		idle                  bool
+		seedUnavailable       bool
 	}{
-		{name: "cold_library_nil_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: false},
-		{name: "cold_library_unavailable_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: true},
+		{name: "cold_library_nil_snapshot_all_rows_invalid_rolls_back_and_rejects", candidate: allRowsInvalidLiveStatus, want: "dropped all 1 model rows"},
+		{name: "cold_library_unavailable_snapshot_all_rows_invalid_rolls_back_and_rejects", seedUnavailable: true, candidate: allRowsInvalidLiveStatus, want: "dropped all 1 model rows"},
+		{name: "cold_installed_binding_missing", idle: true, candidate: strings.ReplaceAll(candidate, "qwen3-4b", "other"), want: "binding"},
+		{name: "cold_live_binding_changed", candidate: strings.ReplaceAll(candidate, "127.0.0.1:18080", "127.0.0.1:18081"), want: "binding"},
 	}
 	for _, tc := range coldCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
-				StatusJSON: populatedStatus("0.1.0.dev111"),
-			})
+			active := populatedStatus("0.1.0.dev111")
+			if tc.idle {
+				active = strings.Replace(active, `"state":"loaded"`, `"state":"idle"`, 1)
+			}
+			env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{StatusJSON: active})
 			lib := New(Options{ToolHandle: env.handle, JobDirectory: filepath.Join(t.TempDir(), "jobs")})
 			defer lib.Close()
 
@@ -2950,7 +2955,7 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			wipeArch := buildRunnableKitArchive(t, "0.1.0.dev133", strings.Repeat("f", 40), fakeKitPythonConfig{
 				StatusJSON:     populatedStatus("0.1.0.dev133"),
 				LiveStateDir:   env.stateDir,
-				LiveStatusJSON: allRowsInvalidLiveStatus,
+				LiveStatusJSON: tc.candidate,
 			})
 			rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 133, wipeArch, nil, nil)
 			target := CurrentKitTarget()
@@ -2987,14 +2992,14 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 
 			st, err := updater.Apply(context.Background(), KitApplyOptions{})
 			if err == nil {
-				t.Fatalf("expected cold-library total row drop to trigger rollback, got status=%+v", st)
+				t.Fatalf("expected cold-library verification to trigger rollback, got status=%+v", st)
 			}
 			if st.State != KitUpdateStateRolledBack || st.ErrorCode != "live_verify_failed" ||
 				st.RolledBackFrom != "0.1.0.dev133" || st.RolledBackTo != "0.1.0.dev111" {
 				t.Fatalf("unexpected cold-library rollback status: %+v", st)
 			}
-			if !strings.Contains(st.ErrorMessage, "dropped all 1 model rows") {
-				t.Fatalf("expected error mentioning dropped all 1 model rows, got %q", st.ErrorMessage)
+			if !strings.Contains(st.ErrorMessage, tc.want) {
+				t.Fatalf("expected error mentioning %q, got %q", tc.want, st.ErrorMessage)
 			}
 			if cur := env.handle.Current(); cur == nil || cur.Python != env.bundled.Python || env.handle.ActiveOrigin() != KitOriginBundled {
 				t.Fatalf("ToolHandle did not roll back to bundled: cur=%+v origin=%q", cur, env.handle.ActiveOrigin())
