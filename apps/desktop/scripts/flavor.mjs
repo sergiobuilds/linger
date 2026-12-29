@@ -49,29 +49,17 @@ function normalizeEd25519PublicKey(pem, label) {
 }
 
 export function readStableUpdatePublicKey(desktopDir) {
-  const source = readFileSync(
-    path.join(desktopDir, "src/main/update-manifest.ts"),
-    "utf8",
-  );
-  let match = PUBLIC_KEY_PEM_RE.exec(source);
-  if (!match) {
-    const sharedPath = path.resolve(
-      desktopDir,
-      "../../packages/local-installation/src/desktop-app-manifest.ts",
-    );
-    if (existsSync(sharedPath)) {
-      match = PUBLIC_KEY_PEM_RE.exec(readFileSync(sharedPath, "utf8"));
-    }
+  const sources = [
+    "../../packages/local-installation/src/desktop-app-manifest.ts",
+    "src/main/update-manifest.ts",
+  ];
+  for (const source of sources) {
+    const file = path.resolve(desktopDir, source);
+    if (!existsSync(file)) continue;
+    const match = PUBLIC_KEY_PEM_RE.exec(readFileSync(file, "utf8"));
+    if (match) return normalizeEd25519PublicKey(match[0], source);
   }
-  if (!match) {
-    throw new Error(
-      "Could not locate stable UPDATE_PUBLIC_KEY in src/main/update-manifest.ts",
-    );
-  }
-  return normalizeEd25519PublicKey(
-    match[0],
-    "src/main/update-manifest.ts UPDATE_PUBLIC_KEY",
-  );
+  throw new Error("Could not locate the stable Desktop update public key");
 }
 
 export function resolveBuildUpdatePublicKey(
