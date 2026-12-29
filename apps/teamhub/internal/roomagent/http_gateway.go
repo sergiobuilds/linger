@@ -23,6 +23,8 @@ type HTTPGateway struct {
 	toolClient    *agentapi.ClientWithResponses
 	// localModelsClient waits out a local-models action acknowledgement.
 	localModelsClient *agentapi.ClientWithResponses
+	// localModelsImportClient covers Node Services' 45s local-model import and relink budget.
+	localModelsImportClient *agentapi.ClientWithResponses
 	// localTtsSynthesizeClient covers Node Services' 60s local TTS synthesis budget.
 	localTtsSynthesizeClient *agentapi.ClientWithResponses
 	// modelSourceClient waits out a model-source switch.
@@ -71,6 +73,12 @@ func NewHTTPGateway(baseURL, token string, client *http.Client) (*HTTPGateway, e
 	if err != nil {
 		return nil, fmt.Errorf("create local models contract client: %w", err)
 	}
+	localModelsImportHTTPClient := *client
+	localModelsImportHTTPClient.Timeout = localModelsImportRequestTimeout
+	localModelsImportClient, err := NewAgentManagementClient(baseURL, token, &localModelsImportHTTPClient)
+	if err != nil {
+		return nil, fmt.Errorf("create local models import contract client: %w", err)
+	}
 	localTtsSynthesizeHTTPClient := *client
 	localTtsSynthesizeHTTPClient.Timeout = localTtsSynthesizeRequestTimeout
 	localTtsSynthesizeClient, err := NewAgentManagementClient(baseURL, token, &localTtsSynthesizeHTTPClient)
@@ -88,6 +96,7 @@ func NewHTTPGateway(baseURL, token string, client *http.Client) (*HTTPGateway, e
 		browserClient:            browserClient,
 		toolClient:               toolClient,
 		localModelsClient:        localModelsClient,
+		localModelsImportClient:  localModelsImportClient,
 		localTtsSynthesizeClient: localTtsSynthesizeClient,
 		modelSourceClient:        modelSourceClient,
 	}, nil

@@ -577,6 +577,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -627,6 +628,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -676,6 +678,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -725,6 +728,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -773,6 +777,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -821,6 +826,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -869,6 +875,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -916,6 +923,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -962,6 +970,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -1008,6 +1017,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -1053,6 +1063,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -1098,6 +1109,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -1142,6 +1154,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     [
@@ -1186,6 +1199,7 @@ describe("Runner Gateway local models", () => {
         "local_plugins",
         "local_plugin_setup",
         "local_plugin_media",
+        "local_models_import",
       ],
     ],
     ["0.51.0", undefined],

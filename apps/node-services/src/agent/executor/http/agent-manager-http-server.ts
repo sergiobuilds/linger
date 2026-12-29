@@ -44,6 +44,10 @@ import {
   registerLocalComputerTtsRoutes,
 } from "./local-computer-http.js";
 import {
+  createLocalComputerImportRouteHandlers,
+  registerLocalComputerImportRoutes,
+} from "./local-computer-import-http.js";
+import {
   readBodyWithLimit,
   startHttpHost,
   type HttpHost,
@@ -144,6 +148,7 @@ type JsonStatus =
   | 409
   | 410
   | 413
+  | 422
   | 501
   | 502
   | 500
@@ -454,9 +459,15 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
     pathId,
     readJsonBody,
   });
+  const localComputerImportHandlers = createLocalComputerImportRouteHandlers({
+    localComputerManagement,
+    pathId,
+    readJsonBody,
+  });
   const debugApi = api as Partial<AgentDebugInspectionApi>;
   const handlers = {
     ...localComputerHandlers,
+    ...localComputerImportHandlers,
     callLocalComputerTool: async (context: Context) => {
       const body = await readJsonBody(context);
       if (
@@ -729,6 +740,7 @@ const createAgentManagerHttpApp = <TRuntimeSettings>(
   registerLocalComputerModelSourceRoutes(app, handlers);
   registerLocalComputerDownloadSourceRoutes(app, handlers);
   registerLocalComputerStaticMetricsRoutes(app, handlers);
+  registerLocalComputerImportRoutes(app, handlers);
   registerLocalComputerPluginRoutes(app, handlers);
 
   app.notFound((context) =>

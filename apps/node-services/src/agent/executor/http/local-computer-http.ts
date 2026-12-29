@@ -55,12 +55,14 @@ import {
 } from "@linger/service-kit/byok-endpoint";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 
-type LocalComputerHttpStatus =
+export type LocalComputerHttpStatus =
   | 400
+  | 403
   | 404
   | 405
   | 409
   | 410
+  | 422
   | 501
   | 502
   | 503

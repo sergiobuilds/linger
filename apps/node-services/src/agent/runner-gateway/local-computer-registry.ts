@@ -265,10 +265,33 @@ const buildTeamHubLocalComputerRegistry = (
     }
   },
   async recordLocalModels(computerId, snapshot) {
-    await client.recordLocalModels({
-      computer_id: computerId,
-      snapshot: structuredClone(snapshot),
-    });
+    const cloned = structuredClone(snapshot);
+    try {
+      await client.recordLocalModels({
+        computer_id: computerId,
+        snapshot: cloned,
+      });
+    } catch (error) {
+      // Older TeamHub decoders run DisallowUnknownFields() and reject the
+      // whole snapshot if Agent Service deploys ahead of TeamHub. Strip the
+      // newer local_import fields on a clone and retry once so library state
+      // keeps updating during rolling deploys without mutating live memory.
+      if (
+        !(error instanceof TeamHubRuntimeStateError) ||
+        error.status !== 400 ||
+        !hasLocalImportSnapshotFields(cloned)
+      ) {
+        throw error;
+      }
+      logAgentEvent("warn", "runner.local_models.local_import_rejected", {
+        computer_id: computerId,
+        error: String(error),
+      });
+      await client.recordLocalModels({
+        computer_id: computerId,
+        snapshot: stripLocalImportSnapshotFields(cloned),
+      });
+    }
   },
   async recordLocalModelsKit(computerId, report) {
     await client.recordLocalModelsKit?.({
@@ -351,3 +374,24 @@ export const runtimeRegistrationId = (
 
 const jsonObjects = (values: readonly object[]): Record<string, unknown>[] =>
   values.map((value) => structuredClone(value) as Record<string, unknown>);
+
+function hasLocalImportSnapshotFields(snapshot: LocalModelsSnapshot): boolean {
+  return (
+    snapshot.local_import_supported !== undefined ||
+    snapshot.models.some((model) => model.local_import !== undefined)
+  );
+}
+
+function stripLocalImportSnapshotFields(
+  snapshot: LocalModelsSnapshot,
+): LocalModelsSnapshot {
+  const { local_import_supported: _ignoredFlag, ...restSnapshot } = snapshot;
+  return {
+    ...restSnapshot,
+    models: snapshot.models.map((model) => {
+      if (model.local_import === undefined) return model;
+      const { local_import: _ignoredImport, ...restModel } = model;
+      return restModel;
+    }),
+  };
+}
