@@ -1679,9 +1679,46 @@ describe("Runner Gateway WebSocket", () => {
 
   it("closes the Gateway listener idempotently", async () => {
     const fixture = await startFixture();
+    fixture.server.on("request", (_request, response) => {
+      response.setHeader("Connection", "close");
+      response.statusCode = 404;
+      response.end();
+    });
+    expect(fixture.server.listenerCount("upgrade")).toBe(1);
 
-    await Promise.all([fixture.webSocket.close(), fixture.webSocket.close()]);
-    await fixture.webSocket.close();
+    const active = new WebSocket(fixture.url, {
+      headers: { authorization: "Bearer runner-secret" },
+    });
+    await opened(active);
+    const activeClosed = onceClosed(active);
+
+    const offSpy = vi.spyOn(fixture.server, "off");
+    try {
+      const firstClose = fixture.webSocket.close();
+      const secondClose = fixture.webSocket.close();
+      expect(secondClose).toBe(firstClose);
+      await Promise.all([firstClose, secondClose]);
+
+      const thirdClose = fixture.webSocket.close();
+      expect(thirdClose).toBe(firstClose);
+      await expect(thirdClose).resolves.toBeUndefined();
+
+      expect(offSpy).toHaveBeenCalledTimes(1);
+      expect(offSpy).toHaveBeenCalledWith("upgrade", expect.any(Function));
+      expect(fixture.server.listenerCount("upgrade")).toBe(0);
+      await expect(activeClosed).resolves.toMatchObject({
+        code: 1001,
+        reason: "Agent Service shutting down",
+      });
+
+      await expect(
+        unexpectedStatus(fixture.url, {
+          authorization: "Bearer runner-secret",
+        }),
+      ).resolves.toBe(404);
+    } finally {
+      offSpy.mockRestore();
+    }
   });
 });
 

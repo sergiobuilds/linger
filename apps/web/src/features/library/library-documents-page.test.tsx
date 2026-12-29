@@ -2021,7 +2021,7 @@ describe("Library Documents", () => {
     const folder = seedFolder(runtime, "internal-drop-target", {
       name: "Internal target",
     });
-    seedNativeDocument(runtime, "internal-drop-source");
+    const document = seedNativeDocument(runtime, "internal-drop-source");
     const upload = vi.spyOn(runtime.client, "uploadPersonalWikiDocument");
     renderTree(runtime);
     const source = await screen.findByRole("treeitem", { name: "untitled.md" });
@@ -2031,12 +2031,14 @@ describe("Library Documents", () => {
     fireEvent.dragStart(source, { dataTransfer: transfer });
     fireEvent.drop(target, { dataTransfer: transfer });
 
-    await waitFor(() =>
-      expect(readMyDocumentTree(runtime)).resolves.toEqual(
-        expect.objectContaining({ items: expect.any(Array) }),
-      ),
-    );
-    expect(folder.id).toBeTruthy();
+    await waitFor(async () => {
+      const tree = await readMyDocumentTree(runtime);
+      const moved = tree.items.find(
+        (item) =>
+          item.node_kind === "document" && item.document_id === document.id,
+      );
+      expect(moved?.parent_id).toBe(folder.id);
+    });
     expect(upload).not.toHaveBeenCalled();
   });
 
