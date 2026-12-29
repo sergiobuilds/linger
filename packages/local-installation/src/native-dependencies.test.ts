@@ -54,13 +54,25 @@ const source = {
 };
 describe("trusted native dependency inputs", () => {
   it("rejects credentials, unsupported targets and unpinned versions", () => {
-    for (const value of [
-      { ...source, url: "https://user:secret@example.com/a" },
-      { ...source, target: "win32-arm64" },
-      { ...source, postgresVersion: "latest" },
-      { ...source, pgvectorVersion: "0.8" },
-    ])
-      expect(() => validateNativeSource(value)).toThrow();
+    for (const [value, expectedError] of [
+      [
+        { ...source, url: "https://user:secret@example.com/a" },
+        /The published service source requires a credential-free HTTPS URL\./,
+      ],
+      [
+        { ...source, target: "win32-arm64" },
+        /Native PostgreSQL metadata requires a supported target and pinned PostgreSQL 17\/pgvector 0\.8 versions\./,
+      ],
+      [
+        { ...source, postgresVersion: "latest" },
+        /Native PostgreSQL metadata requires a supported target and pinned PostgreSQL 17\/pgvector 0\.8 versions\./,
+      ],
+      [
+        { ...source, pgvectorVersion: "0.8" },
+        /Native PostgreSQL metadata requires a supported target and pinned PostgreSQL 17\/pgvector 0\.8 versions\./,
+      ],
+    ] as const)
+      expect(() => validateNativeSource(value)).toThrow(expectedError);
     expect(validateNativeSource(source)).toEqual(source);
   });
   it("loads publisher nativeSources without accepting another distribution target", async () => {
@@ -116,7 +128,9 @@ describe("trusted native dependency inputs", () => {
     // An http url is still refused; bundling is not a way around HTTPS.
     expect(() =>
       validateNativeSource({ ...source, url: "http://host/native.tgz" }),
-    ).toThrow();
+    ).toThrow(
+      /The published service source requires a credential-free HTTPS URL\./,
+    );
     const file = path.join(await temp(), "distribution.json");
     await writeFile(
       file,

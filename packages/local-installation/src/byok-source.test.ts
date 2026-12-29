@@ -67,14 +67,22 @@ describe("isAllowedByokUrl", () => {
       path: "",
       endpoint: "",
     });
-    for (const bad of [
-      { path: "v1" },
-      { path: "/v1/" },
-      { endpoint: "//evil.example.com/x" },
-      { endpoint: "/chat?key=1" },
-      { protocol: "gemini" },
-    ])
-      expect(() => validateByokConfiguration({ ...base, ...bad })).toThrow();
+    for (const [bad, expectedError] of [
+      [{ path: "v1" }, /Path must be empty or a path such as \/v1\./],
+      [{ path: "/v1/" }, /Path must be empty or a path such as \/v1\./],
+      [
+        { endpoint: "//evil.example.com/x" },
+        /Endpoint must be empty or a path such as \/v1\./,
+      ],
+      [
+        { endpoint: "/chat?key=1" },
+        /Endpoint must be empty or a path such as \/v1\./,
+      ],
+      [{ protocol: "gemini" }, /Invalid BYOK wire format\./],
+    ] as const)
+      expect(() => validateByokConfiguration({ ...base, ...bad })).toThrow(
+        expectedError,
+      );
   });
 
   it("blocks link-local metadata, public HTTP, IPv6 IMDS/bypass, and URL credentials", () => {

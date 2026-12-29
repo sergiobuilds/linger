@@ -61,12 +61,35 @@ it("rejects HTTP, credential-bearing URLs, and downloads over the size bound", a
     maxBytes: 2,
     signal: new AbortController().signal,
   };
+  const fetcher = vi.fn<typeof fetch>(async () => {
+    throw new Error("unexpected network fetch");
+  });
   for (const url of [
     "http://example.com/kit",
     "https://secret@example.com/kit",
     "https://example.com/kit?token=secret",
-  ])
-    await expect(downloadVerified({ ...options, url })).rejects.toThrow();
+    "https://example.com/kit#fragment",
+  ]) {
+    await expect(
+      downloadVerified({ ...options, url }, fetcher),
+    ).rejects.toThrow(
+      /Download requires a public HTTPS URL without credentials or query parameters\./,
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+  }
+  await expect(
+    downloadVerified(
+      {
+        ...options,
+        url: "https://example.com/kit",
+        mirrors: ["http://mirror.example/kit"],
+      },
+      fetcher,
+    ),
+  ).rejects.toThrow(
+    /Download requires a public HTTPS URL without credentials or query parameters\./,
+  );
+  expect(fetcher).not.toHaveBeenCalled();
   await expect(
     downloadVerified(
       { ...options, url: "https://example.com/kit" },

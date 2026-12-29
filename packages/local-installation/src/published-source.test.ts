@@ -37,22 +37,59 @@ it("loads the publisher's pinned service source without user environment setup",
   expect(await readPublishedSource(await metadata(source))).toEqual(source);
 });
 it("rejects unsafe or incomplete publisher metadata before any download", async () => {
-  for (const source of [
-    { url: "https://downloads.example/release.tgz" },
-    { url: "https://downloads.example/release.tgz", sha256: "a".repeat(64) },
-    { url: "http://downloads.example/release.tgz", sha256: "a".repeat(64) },
-    {
-      url: "https://secret@downloads.example/release.tgz",
-      sha256: "a".repeat(64),
-      bytes: 1_419_822_394,
-    },
-    {
-      url: "https://downloads.example/release.tgz?token=x",
-      sha256: "a".repeat(64),
-      bytes: 1_419_822_394,
-    },
-  ])
-    await expect(readPublishedSource(await metadata(source))).rejects.toThrow();
+  for (const [source, expectedError] of [
+    [
+      { url: "https://downloads.example/release.tgz" },
+      /The published service source is incomplete\./,
+    ],
+    [
+      { url: "https://downloads.example/release.tgz", sha256: "a".repeat(64) },
+      /The published service source is incomplete\./,
+    ],
+    [
+      {
+        url: "http://downloads.example/release.tgz",
+        sha256: "a".repeat(64),
+        bytes: 1_419_822_394,
+      },
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [
+      {
+        url: "https://secret@downloads.example/release.tgz",
+        sha256: "a".repeat(64),
+        bytes: 1_419_822_394,
+      },
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [
+      {
+        url: "https://downloads.example/release.tgz?token=x",
+        sha256: "a".repeat(64),
+        bytes: 1_419_822_394,
+      },
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [
+      {
+        url: "https://downloads.example/release.tgz#frag",
+        sha256: "a".repeat(64),
+        bytes: 1_419_822_394,
+      },
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [
+      {
+        url: "not a url",
+        sha256: "a".repeat(64),
+        bytes: 1_419_822_394,
+      },
+      /The published service URL is invalid\./,
+    ],
+  ] as const)
+    await expect(readPublishedSource(await metadata(source))).rejects.toThrow(
+      expectedError,
+    );
 });
 it("rejects metadata for another operating system", async () => {
   await expect(
@@ -81,13 +118,26 @@ it("keeps the publisher's mirrors and checks them like the primary URL", async (
     bytes: 1_419_822_394,
   };
   expect(await readPublishedSource(await metadata(source))).toEqual(source);
-  for (const mirrors of [
-    "https://mirror.example/release.tgz",
-    ["http://mirror.example/release.tgz"],
-    ["https://mirror.example/release.tgz?token=x"],
-    [1],
-  ])
+  for (const [mirrors, expectedError] of [
+    [
+      "https://mirror.example/release.tgz",
+      /The published service mirrors are invalid\./,
+    ],
+    [
+      ["http://mirror.example/release.tgz"],
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [
+      ["https://secret@mirror.example/release.tgz"],
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [
+      ["https://mirror.example/release.tgz?token=x"],
+      /The published service source requires a credential-free HTTPS URL\./,
+    ],
+    [[1], /The published service mirrors are invalid\./],
+  ] as const)
     await expect(
       readPublishedSource(await metadata({ ...source, mirrors })),
-    ).rejects.toThrow();
+    ).rejects.toThrow(expectedError);
 });
