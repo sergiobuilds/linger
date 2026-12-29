@@ -47,10 +47,12 @@ func (t *Tool) managementSession(ctx context.Context, env map[string]string) (*K
 
 type kitJob struct {
 	client *KitClient
-	path   string
+	id     string
 }
 
-func (c *KitClient) startJob(ctx context.Context, path string, action any) (*kitJob, error) {
+// Separate job allocation from submission so an offline commit can persist
+// its lookup key before the first byte of the mutation reaches Kit.
+func (c *KitClient) newJob() (*kitJob, error) {
 	if c == nil || c.management == "" {
 		return nil, errors.New("Kit management unavailable")
 	}
@@ -58,23 +60,37 @@ func (c *KitClient) startJob(ctx context.Context, path string, action any) (*kit
 	if _, err := rand.Read(key[:]); err != nil {
 		return nil, err
 	}
-	id := hex.EncodeToString(key[:])
-	data, err := json.Marshal(action)
+	return &kitJob{client: c, id: hex.EncodeToString(key[:])}, nil
+}
+
+func (c *KitClient) startJob(ctx context.Context, path string, action any) (*kitJob, error) {
+	job, err := c.newJob()
 	if err != nil {
 		return nil, err
 	}
-	resp, err := c.manage(ctx, http.MethodPost, path, id, data)
-	if err != nil {
+	if err := job.submit(ctx, path, action); err != nil {
 		return nil, err
+	}
+	return job, nil
+}
+
+func (j *kitJob) submit(ctx context.Context, path string, action any) error {
+	data, err := json.Marshal(action)
+	if err != nil {
+		return err
+	}
+	resp, err := j.client.manage(ctx, http.MethodPost, path, j.id, data)
+	if err != nil {
+		return err
 	}
 	defer resp.Body.Close()
 	var reply struct {
 		ID string `json:"job_id"`
 	}
-	if resp.StatusCode != http.StatusAccepted || json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&reply) != nil || reply.ID != id {
-		return nil, fmt.Errorf("invalid Kit job response (HTTP %d)", resp.StatusCode)
+	if resp.StatusCode != http.StatusAccepted || json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&reply) != nil || reply.ID != j.id {
+		return fmt.Errorf("invalid Kit job response (HTTP %d)", resp.StatusCode)
 	}
-	return &kitJob{client: c, path: "/v1/jobs/" + id}, nil
+	return nil
 }
 
 func (c *KitClient) manage(ctx context.Context, method, path, id string, data []byte) (*http.Response, error) {
@@ -94,7 +110,7 @@ func (c *KitClient) manage(ctx context.Context, method, path, id string, data []
 func (j *kitJob) cancel(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	resp, err := j.client.manage(ctx, http.MethodPost, j.path+"/cancel", "", []byte("{}"))
+	resp, err := j.client.manage(ctx, http.MethodPost, "/v1/jobs/"+j.id+"/cancel", "", []byte("{}"))
 	if err == nil {
 		_ = resp.Body.Close()
 	}
@@ -119,11 +135,14 @@ func (j *kitJob) follow(ctx context.Context, onData func([]byte)) (int, error) {
 }
 
 func (j *kitJob) read(ctx context.Context, seen *int, onData func([]byte)) (int, error) {
-	resp, err := j.client.manage(ctx, http.MethodGet, j.path+"/events", "", nil)
+	resp, err := j.client.manage(ctx, http.MethodGet, "/v1/jobs/"+j.id+"/events", "", nil)
 	if err != nil {
 		return -1, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return -1, kitHTTPStatus(http.StatusNotFound)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return -1, fmt.Errorf("Kit event stream HTTP %d", resp.StatusCode)
 	}

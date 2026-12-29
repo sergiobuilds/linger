@@ -2,6 +2,7 @@ package localmodels
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"os/exec"
@@ -71,6 +72,7 @@ type weightGrant struct {
 	Limit      uint64    `json:"remaining_bytes"`
 	Staging    bool      `json:"staging,omitempty"`
 	Staged     bool      `json:"staged,omitempty"`
+	CommitID   string    `json:"commit_id,omitempty"`
 	Failures   int       `json:"failures,omitempty"`
 	RetryAt    time.Time `json:"retry_at,omitzero"`
 	anyNetwork bool
@@ -110,6 +112,11 @@ func (w *weightUpdates) load() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		for id, g := range grants {
+			if g.CommitID != "" {
+				if _, err := hex.DecodeString(g.CommitID); len(g.CommitID) != 32 || err != nil {
+					continue
+				}
+			}
 			if ValidModelID(id) && kitHex64Pattern.MatchString(g.Revision) && g.Failures >= 0 && g.Failures <= 3 {
 				w.grants[id] = g
 			}
@@ -171,8 +178,8 @@ func (l *Library) projectWeights(snapshot *wire.LocalModelsSnapshot) {
 			} else if u.State == "staged" {
 				u.State = "available"
 			}
-		case g.phase == "applying":
-			u.State = g.phase
+		case g.CommitID != "":
+			u.State = "applying"
 		case u.State == "disk_insufficient" || u.State == "blocked":
 			if g.Approved {
 				u.CanPause = &g.Approved
@@ -218,7 +225,7 @@ func (l *Library) changeWeightGrant(action Action) *wire.LocalModelActionRefusal
 	old := w.grants[action.Model]
 	direct := (state == "available" || state == "failed" || state == "paused") && (cost == "metered" || cost == "unknown")
 	waiting := old.Approved && old.Revision == action.TargetRevision && old.phase == "waiting_for_network"
-	if old.phase == "applying" || (action.Name == ActionPauseWeights && old.Revision != action.TargetRevision) ||
+	if old.CommitID != "" || (action.Name == ActionPauseWeights && old.Revision != action.TargetRevision) ||
 		(action.Name == ActionUpdateWeightsAnyNetwork && !direct && !waiting) ||
 		(action.Name != ActionPauseWeights && (state == "blocked" || state == "disk_insufficient")) {
 		w.mu.Unlock()

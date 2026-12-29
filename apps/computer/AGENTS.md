@@ -337,11 +337,16 @@
     through first healthy load. Only a verified, idle row may receive
     `apply_staged`, including one offline attempt before normal startup
     restore. Recheck immediately on idle transitions and after unload
-    fences clear. Only an explicit Start waits for an already submitted
-    commit. Never unload a model, change the selection, start a download
-    during restore or fall back to a generic upgrade or cancel. Consume
-    consent before commit so an ambiguous outcome cannot restart a failed
-    update on the next launch.
+    fences clear. A startup probe can time out or yield to foreground work
+    without consuming approval. Persist the Kit job ID before submission.
+    After submission the commit has its own bounded wait. Only startup
+    restore and an explicit Start join it, never inference or voice.
+    Reconnect to the same job after an interrupted response or restart.
+    If Kit lost the job, verify the current deployment before allowing
+    restore. Keep unresolved jobs pending and never replay an uncertain
+    commit. A confirmed rollback stops automatic attempts. Never unload
+    a model, change the selection, start a download during restore or
+    fall back to a generic upgrade or cancel.
   - In-place inference engine upgrades (`internal/localmodels/library_engine_upgrade.go`,
     `status.go`, `tool_version.go`): parses optional per-model `installed_engine`,
     `target_engine`, and `engine_update` drift fields from `library status --json`

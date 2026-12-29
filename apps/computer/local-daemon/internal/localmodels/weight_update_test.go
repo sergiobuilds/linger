@@ -104,6 +104,7 @@ type weightServer struct {
 	response string
 	onStatus func()
 	onEvents func()
+	onJob    func(http.ResponseWriter, *http.Request) bool
 }
 
 func newWeightServer(t *testing.T) *weightServer {
@@ -125,13 +126,20 @@ func newWeightServer(t *testing.T) *weightServer {
 				t.Error(err)
 			}
 			s.actions = append(s.actions, request)
+			handle := s.onJob
 			s.mu.Unlock()
+			if handle != nil && handle(w, r) {
+				return
+			}
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = fmt.Fprintf(w, `{"job_id":%q}`, r.Header.Get("X-LocalModels-Request"))
 		case strings.HasSuffix(r.URL.Path, "/events"):
 			req := s.actions[len(s.actions)-1]
-			result, fn := s.response, s.onEvents
+			result, fn, handle := s.response, s.onEvents, s.onJob
 			s.mu.Unlock()
+			if handle != nil && handle(w, r) {
+				return
+			}
 			if req["action"] == "cancel" {
 				result = `{"ok":true}`
 			} else {
@@ -725,5 +733,224 @@ func TestWeightUpdateExceptionCannotExpandOrCrossModels(t *testing.T) {
 	l.commit(snap, true)
 	if refusal := l.changeWeightGrant(Action{Name: ActionUpdateWeightsAnyNetwork, Model: weightModelID, TargetRevision: weightRevision, ApprovedDownloadBytes: &limit}); refusal == nil {
 		t.Fatal("accepted stale partial budget")
+	}
+}
+
+func TestWeightUpdateRestoreProbeBudgetEndsAtSubmission(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "idle")
+	l := s.library(t, t.TempDir())
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	probe, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started, finish := make(chan struct{}), make(chan struct{})
+	s.onEvents = func() { close(started); <-finish }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer l.holdKit()()
+		l.tryWeightUpdate(probe, s.client, l.toolHandle.Generation(), true)
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		close(finish)
+		t.Fatal("commit not submitted")
+	}
+	cancel()
+	select {
+	case <-done:
+		t.Error("restore could start before the submitted commit finished")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(finish)
+	<-done
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+	if g := l.weights.grants[weightModelID]; g.Revision != "" {
+		t.Fatalf("acknowledged commit retained a grant: %+v", g)
+	}
+}
+
+func TestWeightUpdateRecoverLostReceiptAcrossRestart(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "idle")
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	var key atomic.Value
+	var readable atomic.Bool
+	var reads atomic.Int32
+	s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodPost {
+			id := r.Header.Get("X-LocalModels-Request")
+			key.Store(id)
+			// The server accepted the mutation, but the response was lost.
+			w.WriteHeader(http.StatusAccepted)
+			return true
+		}
+		if r.URL.Path != "/v1/jobs/"+key.Load().(string)+"/events" {
+			t.Errorf("read a different job: %s", r.URL.Path)
+		}
+		reads.Add(1)
+		if readable.Load() {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return true
+	}
+	s.check(t, l, true)
+	if reads.Load() == 0 || l.weights.grants[weightModelID].Failures != 0 {
+		t.Error("lost submission response was treated as a failed commit")
+	}
+	if l.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
+		t.Error("Start could race an unresolved operation")
+	}
+	restarted := s.library(t, root)
+	if state := restarted.Snapshot().Models[0].WeightUpdate.State; state != "applying" {
+		t.Errorf("unresolved commit projected as %s", state)
+	}
+	readable.Store(true)
+	s.check(t, restarted, true)
+	if g := restarted.weights.grants[weightModelID]; g.Revision != "" {
+		t.Errorf("did not consume the recovered receipt: %+v", g)
+	}
+	s.check(t, restarted, false)
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func (s *weightServer) beforeRestore(ctx context.Context, l *Library) error {
+	defer l.holdKit()()
+	return l.beforeWeightRestore(ctx, s.client, l.toolHandle.Generation())
+}
+
+func TestWeightUpdateExpiredProbePreservesConsent(t *testing.T) {
+	s := newWeightServer(t)
+	s.status = stagedWeights(t, "idle")
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	l.statusTimeout = 50 * time.Millisecond
+	resume := make(chan struct{})
+	s.onStatus = func() { <-resume }
+	err := s.beforeRestore(t.Context(), l)
+	close(resume)
+	if err != nil {
+		t.Fatalf("status timeout blocked ordinary restore: %v", err)
+	}
+	s.expect(t)
+	restarted := s.library(t, root)
+	if err := s.beforeRestore(t.Context(), restarted); err != nil {
+		t.Fatal(err)
+	}
+	s.expect(t, weightRequest(weightModelID, "apply_staged"))
+}
+
+func TestWeightUpdateReadOnlyRecovery(t *testing.T) {
+	for _, test := range []string{"submission timeout", "stream disconnected", "canceled restore", "daemon shutdown"} {
+		t.Run(test, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = stagedWeights(t, "idle")
+			root := t.TempDir()
+			l := s.library(t, root)
+			approveWeight(t, l, ActionUpdateWeights, weightModelID)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var reads atomic.Int32
+			s.client.http.Timeout = 250 * time.Millisecond
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost {
+					switch test {
+					case "submission timeout":
+						w.WriteHeader(http.StatusAccepted)
+						w.(http.Flusher).Flush()
+						<-r.Context().Done()
+						return true
+					case "canceled restore":
+						cancel()
+					case "daemon shutdown":
+						l.stop()
+					}
+					return false
+				}
+				return reads.Add(1) <= 2 && test == "stream disconnected"
+			}
+			err := s.beforeRestore(ctx, l)
+			switch test {
+			case "canceled restore":
+				if err != context.Canceled {
+					t.Fatalf("restore cancellation lost: %v", err)
+				}
+			case "daemon shutdown":
+				if err == nil {
+					t.Fatal("shutdown allowed concurrent restore")
+				}
+				l = s.library(t, root)
+				if err := s.beforeRestore(t.Context(), l); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if reads.Load() == 0 || l.weights.grants[weightModelID].Revision != "" {
+				t.Fatal("did not recover the original success receipt")
+			}
+			s.check(t, l, false)
+			s.expect(t, weightRequest(weightModelID, "apply_staged"))
+		})
+	}
+}
+
+func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
+	for _, test := range []string{"no longer offered", "same revision", "status unavailable"} {
+		t.Run(test, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = stagedWeights(t, "idle")
+			root := t.TempDir()
+			l := s.library(t, root)
+			approveWeight(t, l, ActionUpdateWeights, weightModelID)
+			var reads atomic.Int32
+			s.onStatus = func() { reads.Add(1) }
+			after := weightStatus(t, "idle", nil)
+			switch test {
+			case "same revision":
+				after = stagedWeights(t, "idle")
+			case "status unavailable":
+				after = nil
+			}
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost {
+					s.mu.Lock()
+					s.status = after
+					s.mu.Unlock()
+					return false
+				}
+				w.WriteHeader(http.StatusNotFound)
+				return true
+			}
+			err := s.beforeRestore(t.Context(), l)
+			if (err != nil) != (test == "status unavailable") || reads.Load() != 2 {
+				t.Fatalf("restore=%v, status reads=%d", err, reads.Load())
+			}
+			g := l.weights.grants[weightModelID]
+			if g.Failures != 0 || g.Approved || (g.CommitID != "") != (err != nil) {
+				t.Fatalf("wrong reconciliation: %+v", g)
+			}
+			if test == "no longer offered" && g.Revision != "" {
+				t.Fatal("stale approval survived deployment change")
+			}
+			s.check(t, l, false)
+			if reads.Load() != 2 {
+				t.Fatal("immediate retry after an uncertain transaction")
+			}
+			s.mu.Lock()
+			s.status = stagedWeights(t, "idle")
+			s.mu.Unlock()
+			if err := s.beforeRestore(t.Context(), s.library(t, root)); err != nil {
+				t.Fatal(err)
+			}
+			s.expect(t, weightRequest(weightModelID, "apply_staged"))
+		})
 	}
 }

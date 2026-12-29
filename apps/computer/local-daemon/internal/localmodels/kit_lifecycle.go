@@ -88,28 +88,31 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 		req.Busy = append(req.Busy, id)
 	}
 	l.mu.Unlock()
-	var client *KitClient
 	if selected {
-		defer l.holdKit()()
 		req.Fallback = planID
 		if source != nil {
 			req.Selector = NormalizeLocalPiModel(source.RuntimeModel)
 		}
+	}
+	var client *KitClient
+	// Kit may have pending resume entries even without a selected model.
+	// Reconcile an interrupted commit before either form of restore.
+	if pending, _ := l.weights.commit(); selected || pending != "" {
+		defer l.holdKit()()
 		var err error
 		client, err = l.modelClient(ctx, tool, gen)
 		if err != nil {
 			return RestoreResult{}, err
 		}
-		// Check for a verified offline commit only after the supervised server
-		// has reported the old instance stopped. Restore still owns loading.
-		if l.weights != nil {
-			attempt, cancel := context.WithTimeout(ctx, 3*time.Second)
-			l.tryWeightUpdate(attempt, client, gen, true)
-			cancel()
-		}
+		err = l.beforeWeightRestore(ctx, client, gen)
 		// Failed rows do not trigger job polling. Re-read status while Kit
 		// takes over pending loads from a previous owner.
-		l.scheduleBackgroundRefresh()
+		if ctx.Err() == nil {
+			l.scheduleBackgroundRefresh()
+		}
+		if err != nil {
+			return RestoreResult{}, err
+		}
 	}
 	var result RestoreResult
 	if err := tool.runLifecycle(ctx, client, l.environment, l.jobDirectory, req, &result); err != nil {

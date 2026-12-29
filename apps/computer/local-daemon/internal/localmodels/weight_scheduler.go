@@ -3,10 +3,17 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	wire "github.com/simplexai-labs/linger/contracts-go/runnergateway"
+)
+
+const (
+	weightCommitTimeout  = 5 * time.Second
+	weightReceiptTimeout = 2 * time.Second
 )
 
 // A status transition may arrive before the unload has released its own
@@ -23,26 +30,64 @@ func (l *Library) resumeIdleWeightUpdate(id string) {
 	}
 }
 
-// Only an explicit Start waits for an already submitted offline transaction.
-// Its foreground fence prevents another commit from starting in between.
-// Inference and voice never join this wait.
+// Startup may abandon its idle probe, but it cannot race an offline
+// transaction that crossed the submission boundary here or on a prior run.
+func (l *Library) beforeWeightRestore(ctx context.Context, client *KitClient, gen uint64) error {
+	if l.weights == nil {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	l.tryWeightUpdate(probe, client, gen, true)
+	cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !l.waitWeightCommit(ctx, "", time.Now().Add(weightCommitTimeout+weightReceiptTimeout)) {
+		return errors.New("Kit weight commit awaiting confirmation")
+	}
+	return ctx.Err()
+}
+
+// Only owner Start and lifecycle restore join an already submitted commit.
+// Inference and voice never wait. A closed channel ends the local wait, but
+// a durable job key still fences loads until Kit confirms the outcome.
 func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time.Time) bool {
-	l.mu.Lock()
-	done := l.weightCommit
-	same := l.weightModel == id
-	l.mu.Unlock()
-	if done == nil || !same {
+	if l.weights == nil {
 		return true
 	}
-	wait, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	select {
-	case <-done:
-		return wait.Err() == nil
-	case <-wait.Done():
-	case <-l.ctx.Done():
+	l.mu.Lock()
+	done := l.weightCommit
+	same := id == "" || l.weightModel == id
+	l.mu.Unlock()
+	if done != nil && same {
+		wait, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+		select {
+		case <-done:
+		case <-wait.Done():
+			return false
+		case <-l.ctx.Done():
+			return false
+		}
 	}
-	return false
+	pending, _ := l.weights.commit()
+	return pending == "" || id != "" && pending != id
+}
+
+// Only one offline commit can be outstanding on the supervised Kit.
+func (w *weightUpdates) commit() (string, weightGrant) {
+	if w == nil {
+		return "", weightGrant{}
+	}
+	w.load()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id, g := range w.grants {
+		if g.CommitID != "" {
+			return id, g
+		}
+	}
+	return "", weightGrant{}
 }
 
 // StartWeightUpdates resumes owner-approved work off the startup and Run paths.
@@ -103,6 +148,10 @@ func (l *Library) StartWeightUpdates(ctx context.Context) {
 // A cached row can suppress polling a stopped or older Kit, but never
 // authorizes a mutation. The scheduler always reads a fresh status first.
 func (l *Library) hasWeightWork() bool {
+	// The successful commit may already have removed the offer.
+	if id, _ := l.weights.commit(); id != "" {
+		return true
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.current == nil || !l.current.Available {
@@ -120,15 +169,19 @@ func (l *Library) hasWeightWork() bool {
 func (w *weightUpdates) pending(now time.Time, restore bool) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	ready := false
 	for _, g := range w.grants {
+		if g.CommitID != "" {
+			return restore || !now.Before(g.RetryAt)
+		}
 		if restore && (!g.Approved || !g.Staged && !g.Staging && g.Limit > 0) {
 			continue
 		}
 		if (g.Approved || g.Staging) && !now.Before(g.RetryAt) {
-			return true
+			ready = true
 		}
 	}
-	return false
+	return ready
 }
 
 func (l *Library) weightBusy(ctx context.Context, gen uint64) bool {
@@ -198,6 +251,14 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 		l.weightModel, l.weightRevision = "", ""
 		l.mu.Unlock()
 	}()
+	if id, g := w.commit(); id != "" {
+		if restore || !l.now().Before(g.RetryAt) {
+			job := &kitJob{client: client, id: g.CommitID}
+			result := l.reconcileWeightCommit(ctx, job, id, g)
+			l.finishWeightJob(id, g, true, restore, result)
+		}
+		return
+	}
 	check, cancel := context.WithTimeout(ctx, l.statusTimeout)
 	defer cancel()
 	data, _, err := client.librarySnapshot(check)
@@ -295,12 +356,19 @@ func (l *Library) runWeightJob(ctx context.Context, client *KitClient, gen uint6
 		w.mu.Unlock()
 		return
 	}
+	var job *kitJob
 	if apply {
-		// Consume consent durably before committing. Only a structured busy
-		// refusal can re-arm it after an otherwise ambiguous transaction.
-		g.phase = "applying"
+		// A crash after submission must lead to a read of this job, never a
+		// replay of the mutation. A pending receipt is not a failed grant.
+		var err error
+		job, err = client.newJob()
+		if err != nil {
+			w.mu.Unlock()
+			return
+		}
+		g.CommitID = job.id
 		g.Approved = false
-		g.Failures = 3
+		g.Failures = 0
 	} else {
 		g.phase = "downloading"
 		g.Staging = true
@@ -326,14 +394,32 @@ func (l *Library) runWeightJob(ctx context.Context, client *KitClient, gen uint6
 		if !restore {
 			l.RefreshAsync()
 		}
-		result = l.transferWeights(ctx, client, gen, id, g, apply)
+		if apply {
+			result = l.applyWeightJob(job, id, g)
+		} else {
+			result = l.stageWeightJob(ctx, client, gen, id, g)
+		}
 	}
+	l.finishWeightJob(id, g, apply, restore, result)
+}
+
+func (l *Library) finishWeightJob(id string, g weightGrant, apply, restore bool, result string) {
+	w := l.weights
 	w.mu.Lock()
 	if w.grants[id] == g {
 		g.phase = ""
 		g.Staging = !apply && (result == "failed" || result == "preempted")
+		if result != "unknown" {
+			g.CommitID = ""
+		}
 		switch {
-		case result == "success" && apply:
+		case result == "unknown":
+			g.RetryAt = l.now().Add(30 * time.Second)
+		case result == "unconfirmed":
+			// The job is over but the target is still offered. Let the
+			// owner resume explicitly without replaying an uncertain swap.
+			g.Approved = false
+		case result == "success" && apply || result == "settled":
 			g = weightGrant{}
 		case result == "success":
 			g.Staged = true
@@ -351,10 +437,12 @@ func (l *Library) runWeightJob(ctx context.Context, client *KitClient, gen uint6
 			if result == "busy" {
 				g.RetryAt = l.now().Add(30 * time.Second)
 			}
-		case !apply:
+		case apply:
+			g.Failures = 3
+		default:
 			g.stageFailed(l.now())
 		}
-		if err := w.saveLocked(id, g); err != nil {
+		if err := w.saveLocked(id, g); err != nil && !apply {
 			// A storage error must not turn a failure into a hot retry loop.
 			w.grants[id] = weightGrant{Revision: g.Revision, Failures: 3}
 		}
@@ -381,55 +469,97 @@ func (c *KitClient) pauseWeights(id, revision string) {
 	_, _, _ = c.runManagement(ctx, libraryActions, map[string]any{"action": "cancel", "model": id, "target_revision": revision, "keep_partial": true})
 }
 
-func (l *Library) transferWeights(ctx context.Context, client *KitClient, gen uint64, id string, g weightGrant, apply bool) string {
-	req := map[string]any{"action": "upgrade_variant", "model": id, "target_model": id, "target_revision": g.Revision}
-	if apply {
-		req["apply_staged"] = true
-	} else {
-		req["stage_only"] = true
+// The three-second startup probe is disposable. Once the lease lock grants
+// submission, only the Library lifetime and the commit's own bound apply.
+func (l *Library) applyWeightJob(job *kitJob, id string, g weightGrant) string {
+	ctx, cancel := context.WithTimeout(l.ctx, weightCommitTimeout)
+	defer cancel()
+	req := map[string]any{"action": "upgrade_variant", "model": id, "target_model": id, "target_revision": g.Revision, "apply_staged": true}
+	if job.submit(ctx, libraryActions, req) == nil {
+		if result, _ := followWeightJob(ctx, job, true); result != "unknown" {
+			return result
+		}
 	}
+	return l.reconcileWeightCommit(l.ctx, job, id, g)
+}
+
+// Reconnect only to the original job. A vanished job after a server restart
+// needs a fresh installed row before the restore fence can be released.
+func (l *Library) reconcileWeightCommit(parent context.Context, job *kitJob, id string, g weightGrant) string {
+	ctx, cancel := context.WithTimeout(parent, weightReceiptTimeout)
+	defer cancel()
+	result, err := followWeightJob(ctx, job, true)
+	if result != "unknown" || err != nil && !errors.Is(err, kitHTTPStatus(http.StatusNotFound)) {
+		return result
+	}
+	data, _, err := job.client.librarySnapshot(ctx)
+	if err != nil {
+		return "unknown"
+	}
+	snapshot, err := mapStatus(data, l.now())
+	if err != nil || !snapshot.Available {
+		return "unknown"
+	}
+	for _, row := range snapshot.Models {
+		if row.ID != id || row.State != "idle" && row.State != "loaded" {
+			continue
+		}
+		if u := row.WeightUpdate; u == nil || u.TargetRevision != g.Revision {
+			return "settled"
+		} else if u.State != "downloading" {
+			return "unconfirmed"
+		}
+	}
+	return "unknown"
+}
+
+func (l *Library) stageWeightJob(ctx context.Context, client *KitClient, gen uint64, id string, g weightGrant) string {
+	req := map[string]any{"action": "upgrade_variant", "model": id, "target_model": id, "target_revision": g.Revision, "stage_only": true}
 	if ctx.Err() != nil || l.toolHandle.Generation() != gen {
 		return "preempted"
 	}
-	if apply {
-		var stop context.CancelFunc
-		ctx, stop = context.WithTimeout(ctx, 5*time.Second)
-		defer stop()
-	}
 	job, err := client.startJob(ctx, libraryActions, req)
 	if err != nil {
-		if !apply && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			client.pauseWeights(id, g.Revision)
 			return "preempted"
 		}
 		return "failed"
 	}
-	run := ctx
-	if !apply {
-		var cancel context.CancelFunc
-		run, cancel = context.WithCancel(ctx)
-		done := make(chan struct{})
-		defer func() { cancel(); <-done }()
-		go func() {
-			defer close(done)
-			ticker := time.NewTicker(5 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-run.Done():
+	run, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	defer func() { cancel(); <-done }()
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-run.Done():
+				return
+			case <-ticker.C:
+				if l.weightBusy(run, gen) || (!g.anyNetwork && l.sampleNetworkCost(run) != "unmetered") {
+					cancel()
 					return
-				case <-ticker.C:
-					if l.weightBusy(run, gen) || (!g.anyNetwork && l.sampleNetworkCost(run) != "unmetered") {
-						cancel()
-						return
-					}
-					l.RefreshAsync()
 				}
+				l.RefreshAsync()
 			}
-		}()
+		}
+	}()
+	result, err := followWeightJob(run, job, false)
+	if run.Err() != nil {
+		client.pauseWeights(id, g.Revision)
+		return "preempted"
 	}
-	result := "failed"
-	code, err := job.follow(run, func(raw []byte) {
+	if err != nil || result == "unknown" {
+		return "failed"
+	}
+	return result
+}
+
+func followWeightJob(ctx context.Context, job *kitJob, apply bool) (string, error) {
+	result := "unknown"
+	code, err := job.follow(ctx, func(raw []byte) {
 		var event struct {
 			Type       string
 			OK         bool
@@ -447,17 +577,18 @@ func (l *Library) transferWeights(ctx context.Context, client *KitClient, gen ui
 				result = "success"
 			}
 		case "error":
-			if !event.RolledBack && (event.Code == "JOB_RUNNING" || event.Code == "INVALID_STATE") {
+			switch {
+			case event.RolledBack:
+				result = "rolled_back"
+			case event.Code == "JOB_RUNNING" || event.Code == "INVALID_STATE":
 				result = "busy"
+			case event.Code != "":
+				result = "failed"
 			}
 		}
 	})
-	if !apply && run.Err() != nil {
-		client.pauseWeights(id, g.Revision)
-		return "preempted"
+	if err != nil || code != 0 && result == "success" {
+		return "unknown", err
 	}
-	if err != nil || code != 0 && result != "busy" {
-		return "failed"
-	}
-	return result
+	return result, nil
 }
