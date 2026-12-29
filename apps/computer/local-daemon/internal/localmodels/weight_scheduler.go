@@ -475,10 +475,13 @@ func (l *Library) applyWeightJob(job *kitJob, id string, g weightGrant) string {
 	ctx, cancel := context.WithTimeout(l.ctx, weightCommitTimeout)
 	defer cancel()
 	req := map[string]any{"action": "upgrade_variant", "model": id, "target_model": id, "target_revision": g.Revision, "apply_staged": true}
-	if job.submit(ctx, libraryActions, req) == nil {
-		if result, _ := followWeightJob(ctx, job, true); result != "unknown" {
-			return result
-		}
+	if err := job.submit(ctx, libraryActions, req); err != nil {
+		// Even when the acceptance response was lost, use the rest of
+		// the commit window to observe the same server job.
+		slog.Debug("local_models.weight_commit_receipt_missing", "model", id)
+	}
+	if result, _ := followWeightJob(ctx, job, true); result != "unknown" {
+		return result
 	}
 	return l.reconcileWeightCommit(l.ctx, job, id, g)
 }

@@ -3,6 +3,7 @@ package localmodels
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -468,6 +469,68 @@ func TestWeightUpdateStaleConsentCannotExpand(t *testing.T) {
 	s.expect(t)
 }
 
+func TestWeightUpdateChecksumRequoteRequiresFreshApproval(t *testing.T) {
+	const full = uint64(12 << 20)
+	for _, tt := range []struct {
+		name, action string
+		budget       uint64
+	}{
+		{"unmetered", ActionUpdateWeights, 8 << 20},
+		{"metered", ActionUpdateWeightsAnyNetwork, 8 << 20},
+		{"unverified complete file", ActionUpdateWeightsAnyNetwork, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newWeightServer(t)
+			quote := func(remaining uint64) []byte {
+				return weightStatus(t, "idle", map[string]any{
+					"download_bytes": full, "remaining_download_bytes": remaining,
+					"resumable_bytes": full - remaining, "coexist_disk_need_bytes": remaining,
+				})
+			}
+			root := t.TempDir()
+			s.status = quote(tt.budget)
+			l := s.library(t, root)
+			approveWeight(t, l, tt.action, weightModelID)
+			s.response = `{"type":"error","code":"CHECKSUM_MISMATCH"}`
+			s.check(t, l, false)
+			if tt.budget != 0 {
+				// The first bad mirror leaves the checkpoint reusable.
+				// A second mismatch at the same prefix invalidates it.
+				l.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
+				s.check(t, l, false)
+				s.expect(t, weightRequest(weightModelID, "stage_only"), weightRequest(weightModelID, "stage_only"))
+			} else {
+				s.expect(t, weightRequest(weightModelID, "stage_only"))
+			}
+			s.status = quote(full)
+			snap, err := mapStatus(s.status, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.commit(snap, true)
+			for _, lib := range []*Library{l, s.library(t, root)} {
+				u := lib.Snapshot().Models[0].WeightUpdate
+				if u.State != "paused" || u.RemainingDownloadBytes != full {
+					t.Fatalf("did not publish increased quote: %+v", u)
+				}
+				stale := Action{Name: tt.action, Model: weightModelID, TargetRevision: weightRevision, ApprovedDownloadBytes: &tt.budget}
+				if lib.changeWeightGrant(stale) == nil {
+					t.Fatal("accepted stale consent after a checksum mismatch")
+				}
+				lib.now = func() time.Time { return time.Now().Add(time.Hour) }
+				s.check(t, lib, true)
+				s.check(t, lib, false)
+				s.expect(t)
+				l = lib
+			}
+			s.response = ""
+			approveWeight(t, l, tt.action, weightModelID)
+			s.check(t, l, false)
+			s.expect(t, weightRequest(weightModelID, "stage_only"))
+		})
+	}
+}
+
 func TestWeightUpdatePausedOnSpaceOrTransferChange(t *testing.T) {
 	s := newWeightServer(t)
 	s.status = weightStatus(t, "loaded", map[string]any{"remaining_download_bytes": 5096552544, "resumable_bytes": 20000000000, "paused": true})
@@ -877,7 +940,7 @@ func TestWeightUpdateReadOnlyRecovery(t *testing.T) {
 			err := s.beforeRestore(ctx, l)
 			switch test {
 			case "canceled restore":
-				if err != context.Canceled {
+				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("restore cancellation lost: %v", err)
 				}
 			case "daemon shutdown":

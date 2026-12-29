@@ -442,6 +442,15 @@ describe("LocalModelsPage", () => {
     await consent("Pause", "pause_weights");
     publishSnapshot(fixture, update("paused", 5_096_552_544));
     await consent("Resume", "update_weights", 5_096_552_544);
+    publishSnapshot(fixture, update("paused", 8 * 1024 * 1024, "metered"));
+    await screen.findByText("Model update paused · 8.4 MB left");
+    const allowMetered = "Use any network until paused or Linger restarts";
+    await consent(allowMetered, "update_weights_any_network", 8 * 1024 * 1024);
+    const approved = fixture.actions.length;
+    publishSnapshot(fixture, update("paused", 12 * 1024 * 1024, "metered"));
+    await screen.findByText("Model update paused · 12.6 MB left");
+    expect(fixture.actions).toHaveLength(approved);
+    await consent(allowMetered, "update_weights_any_network", 12 * 1024 * 1024);
     publishSnapshot(fixture, update("staged", 0));
     expect(
       await screen.findByText(
@@ -467,13 +476,15 @@ describe("LocalModelsPage", () => {
     expect(
       screen.getByRole("button", { name: "Wait for unmetered" }),
     ).toBeVisible();
+    await consent(allowMetered, "update_weights_any_network", 0);
     publishSnapshot(fixture, update("available", 8));
     expect(await screen.findByText("Model update · 8 B")).toBeVisible();
+    await consent("Update model", "update_weights", 8);
     publishSnapshot(fixture, { ...initial, viewer_is_owner: false });
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "Update model" })).toBeNull(),
     );
-    expect(fixture.actions).toHaveLength(5);
+    expect(fixture.actions).toHaveLength(9);
   });
 
   it("lists every model once with its status, as the Computer reported it", async () => {
