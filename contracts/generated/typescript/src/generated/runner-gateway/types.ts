@@ -89,7 +89,8 @@ export type ServiceFeature =
   | "antigravity_model_source"
   | "activity_progress"
   | "local_plugins"
-  | "local_plugin_setup";
+  | "local_plugin_setup"
+  | "local_plugin_media";
 export type JsonValue =
   | null
   | boolean
@@ -1968,9 +1969,20 @@ export interface PluginChannelRequest {
   text?: string;
   delivery_id?: string;
   verify_code?: string;
+  /**
+   * Language tag of the interface the owner pairs from. Only in a pair request, and only to a Computer whose plugin inventory has media_download.
+   */
+  language?: string;
   filename?: string;
   media_type?: string;
+  /**
+   * One file to send, of at most 512 KiB before encoding.
+   */
   data_base64?: string;
+  /**
+   * Names a larger file to send. The Computer downloads it from context_content_url at media/<data_sha256>. Sent instead of data_base64, and only to a Computer whose plugin inventory has media_download.
+   */
+  data_sha256?: string;
   active?: boolean;
 }
 export interface PluginEnvEntry {
@@ -2357,6 +2369,10 @@ export interface PluginInventory {
    * @maxItems 32
    */
   plugins: PluginDiagnostic[];
+  /**
+   * The Computer can download a file named by data_sha256 and accepts language in a channel request. Sent only when runner.welcome service_features names local_plugin_media.
+   */
+  media_download?: boolean;
   allow_unverified: boolean;
 }
 export interface PluginDiagnostic {
@@ -2379,6 +2395,9 @@ export interface PluginDiagnostic {
   plugin_version?: string;
   icon_svg?: string;
   uninstalled?: boolean;
+  /**
+   * True when this plugin may run local programs whatever the Computer-wide switch says. Otherwise the switch decides.
+   */
   allow_unverified?: boolean;
   install_hint?: string;
   /**
@@ -4822,9 +4841,19 @@ export interface PluginChannelResult {
     | "failed";
   qr?: string;
   peer?: string;
+  /**
+   * The account on the external service that Another Me uses, for the owner to read. Only in a paired result, and only when runner.welcome service_features names local_plugin_media.
+   */
+  account?: string;
   cursor?: string;
   external_id?: string;
   text?: string;
+  filename?: string;
+  media_type?: string;
+  /**
+   * One received attachment of at most 1 MiB before encoding. Sent only when runner.welcome service_features names local_plugin_media.
+   */
+  data_base64?: string;
   challenge?: PluginChannelChallenge;
 }
 export interface PluginChannelChallenge {

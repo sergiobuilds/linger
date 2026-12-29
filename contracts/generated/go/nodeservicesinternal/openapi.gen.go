@@ -3358,9 +3358,12 @@ type InternalIMChannelReconcileResult struct {
 
 // InternalIMChannelTarget defines model for InternalIMChannelTarget.
 type InternalIMChannelTarget struct {
-	ComputerId   string `json:"computer_id"`
-	Fingerprint  string `json:"fingerprint"`
-	OwnerActorId string `json:"owner_actor_id"`
+	ComputerId  string `json:"computer_id"`
+	Fingerprint string `json:"fingerprint"`
+
+	// Language Language tag of the interface the owner pairs from.
+	Language     *string `json:"language,omitempty"`
+	OwnerActorId string  `json:"owner_actor_id"`
 
 	// Session Owner-scoped session reserved for cleanup before contacting a local plugin.
 	Session  *string `json:"session,omitempty"`
@@ -3448,6 +3451,7 @@ type LocalAsrTranscribeSegment struct {
 
 // LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
 type LocalComputerPlugin struct {
+	// AllowUnverified True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides.
 	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
@@ -4618,8 +4622,10 @@ type PocketNoteTrackingRefreshRequest struct {
 type ProactiveEventJudgeRequest struct {
 	// OpenItems The Human's open Tracking Items.
 	OpenItems []struct {
-		Content string     `json:"content"`
-		DueAt   *time.Time `json:"dueAt,omitempty"`
+		Content    string     `json:"content"`
+		DueAt      *time.Time `json:"dueAt,omitempty"`
+		DueText    *string    `json:"dueText,omitempty"`
+		SourceDate *string    `json:"sourceDate,omitempty"`
 	} `json:"openItems"`
 
 	// Specific The Human's learned specific rules.
@@ -5117,6 +5123,12 @@ type NormalizeDocumentParams struct {
 
 	// XSourceRepresentationFormat Representation format recorded for the source Version. It picks the extractor when neither the media type nor the filename does.
 	XSourceRepresentationFormat *string `json:"X-Source-Representation-Format,omitempty"`
+}
+
+// JudgeProactiveEventParams defines parameters for JudgeProactiveEvent.
+type JudgeProactiveEventParams struct {
+	// XLingerEventSummaryRunes Unicode code points in the trimmed event summary TeamHub appends to the instructions. When omitted, reserve the maximum length.
+	XLingerEventSummaryRunes *int `json:"X-Linger-Event-Summary-Runes,omitempty"`
 }
 
 // ExportDocumentJSONRequestBody defines body for ExportDocument for application/json ContentType.
@@ -6265,9 +6277,9 @@ type ClientInterface interface {
 	CallModel(ctx context.Context, body CallModelJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// JudgeProactiveEventWithBody request with any body
-	JudgeProactiveEventWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	JudgeProactiveEventWithBody(ctx context.Context, params *JudgeProactiveEventParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	JudgeProactiveEvent(ctx context.Context, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	JudgeProactiveEvent(ctx context.Context, params *JudgeProactiveEventParams, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RemoveLocalComputer request
 	RemoveLocalComputer(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -7072,8 +7084,8 @@ func (c *Client) CallModel(ctx context.Context, body CallModelJSONRequestBody, r
 	return c.Client.Do(req)
 }
 
-func (c *Client) JudgeProactiveEventWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewJudgeProactiveEventRequestWithBody(c.Server, contentType, body)
+func (c *Client) JudgeProactiveEventWithBody(ctx context.Context, params *JudgeProactiveEventParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewJudgeProactiveEventRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -7084,8 +7096,8 @@ func (c *Client) JudgeProactiveEventWithBody(ctx context.Context, contentType st
 	return c.Client.Do(req)
 }
 
-func (c *Client) JudgeProactiveEvent(ctx context.Context, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewJudgeProactiveEventRequest(c.Server, body)
+func (c *Client) JudgeProactiveEvent(ctx context.Context, params *JudgeProactiveEventParams, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewJudgeProactiveEventRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -9104,18 +9116,18 @@ func NewCallModelRequestWithBody(server string, contentType string, body io.Read
 }
 
 // NewJudgeProactiveEventRequest calls the generic JudgeProactiveEvent builder with application/json body
-func NewJudgeProactiveEventRequest(server string, body JudgeProactiveEventJSONRequestBody) (*http.Request, error) {
+func NewJudgeProactiveEventRequest(server string, params *JudgeProactiveEventParams, body JudgeProactiveEventJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewJudgeProactiveEventRequestWithBody(server, "application/json", bodyReader)
+	return NewJudgeProactiveEventRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewJudgeProactiveEventRequestWithBody generates requests for JudgeProactiveEvent with any type of body
-func NewJudgeProactiveEventRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewJudgeProactiveEventRequestWithBody(server string, params *JudgeProactiveEventParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -9139,6 +9151,21 @@ func NewJudgeProactiveEventRequestWithBody(server string, contentType string, bo
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		if params.XLingerEventSummaryRunes != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-Linger-Event-Summary-Runes", *params.XLingerEventSummaryRunes, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "integer", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("X-Linger-Event-Summary-Runes", headerParam0)
+		}
+
+	}
 
 	return req, nil
 }
@@ -10893,9 +10920,9 @@ type ClientWithResponsesInterface interface {
 	CallModelWithResponse(ctx context.Context, body CallModelJSONRequestBody, reqEditors ...RequestEditorFn) (*CallModelResponse, error)
 
 	// JudgeProactiveEventWithBodyWithResponse request with any body
-	JudgeProactiveEventWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error)
+	JudgeProactiveEventWithBodyWithResponse(ctx context.Context, params *JudgeProactiveEventParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error)
 
-	JudgeProactiveEventWithResponse(ctx context.Context, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error)
+	JudgeProactiveEventWithResponse(ctx context.Context, params *JudgeProactiveEventParams, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error)
 
 	// RemoveLocalComputerWithResponse request
 	RemoveLocalComputerWithResponse(ctx context.Context, tenantId TenantId, ownerActorId OwnerActorId, computerId ComputerId, reqEditors ...RequestEditorFn) (*RemoveLocalComputerResponse, error)
@@ -13656,16 +13683,16 @@ func (c *ClientWithResponses) CallModelWithResponse(ctx context.Context, body Ca
 }
 
 // JudgeProactiveEventWithBodyWithResponse request with arbitrary body returning *JudgeProactiveEventResponse
-func (c *ClientWithResponses) JudgeProactiveEventWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error) {
-	rsp, err := c.JudgeProactiveEventWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) JudgeProactiveEventWithBodyWithResponse(ctx context.Context, params *JudgeProactiveEventParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error) {
+	rsp, err := c.JudgeProactiveEventWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseJudgeProactiveEventResponse(rsp)
 }
 
-func (c *ClientWithResponses) JudgeProactiveEventWithResponse(ctx context.Context, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error) {
-	rsp, err := c.JudgeProactiveEvent(ctx, body, reqEditors...)
+func (c *ClientWithResponses) JudgeProactiveEventWithResponse(ctx context.Context, params *JudgeProactiveEventParams, body JudgeProactiveEventJSONRequestBody, reqEditors ...RequestEditorFn) (*JudgeProactiveEventResponse, error) {
+	rsp, err := c.JudgeProactiveEvent(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}

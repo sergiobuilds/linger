@@ -52,7 +52,6 @@ export interface SkydiveHostProvisionPayload {
     readonly launcherShortcut: string;
     readonly pointerSpeedMode?: SkydivePointerSpeedMode;
     readonly customInstructions?: string;
-    readonly sendSystemAudio?: boolean;
     readonly idleCaptureHibernateMs: number;
   };
 }
@@ -140,7 +139,6 @@ export function resolveSkydiveProvision(options: {
   readonly launcherShortcut: string;
   readonly pointerSpeedMode?: SkydivePointerSpeedMode;
   readonly customInstructions?: string;
-  readonly sendSystemAudio?: boolean;
 }): ProvisionResolution {
   const inventory = discoverLocalModelsInventory({
     lingerHomeDir: options.lingerHomeDir,
@@ -155,18 +153,13 @@ export function resolveSkydiveProvision(options: {
       : {}),
   });
 
-  const runnableLocal = inventory.runnableLocalVision;
-  let visionModel: SkydiveHostProvisionVisionModel | undefined;
-  if (options.modelSourcePreference === "byok") {
-    visionModel = inventory.byok ?? runnableLocal;
-  } else if (options.modelSourcePreference === "local-downloaded") {
-    visionModel = runnableLocal ?? inventory.byok;
-  } else if (inventory.activeSourceMode === "local") {
-    visionModel = runnableLocal ?? inventory.byok;
-  } else {
-    visionModel = inventory.byok ?? runnableLocal;
-  }
-
+  const preferLocal =
+    options.modelSourcePreference === "local-downloaded" ||
+    (options.modelSourcePreference === "auto" &&
+      inventory.activeSourceMode === "local");
+  const visionModel = preferLocal
+    ? (inventory.runnableLocalVision ?? inventory.byok)
+    : (inventory.byok ?? inventory.runnableLocalVision);
   const speechActive = options.speechEnabled && Boolean(inventory.stt);
 
   const payload: SkydiveHostProvisionPayload = {
@@ -202,9 +195,6 @@ export function resolveSkydiveProvision(options: {
         : {}),
       ...(options.customInstructions !== undefined
         ? { customInstructions: options.customInstructions }
-        : {}),
-      ...(options.sendSystemAudio !== undefined
-        ? { sendSystemAudio: options.sendSystemAudio }
         : {}),
       // Keep hot frames warm briefly between consecutive turns, then hibernate
       // native capture and AX observation when idle.

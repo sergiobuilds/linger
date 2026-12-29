@@ -70,6 +70,8 @@ import {
   type AppManifestV3,
   type UpdatePackage,
 } from "./update-manifest.js";
+import { parseWindowsInstallLayout } from "./windows-install-layout.js";
+import { cleanupVersionedWindowsInstall } from "./windows-versioned-gc.js";
 
 export type UpdateState =
   | { readonly kind: "idle" }
@@ -107,7 +109,12 @@ export type UpdateInstall =
   // Windows, installed by the setup program: background-extracts the portable
   // archive into a sibling directory when available, falling back to running
   // the setup program silently over the installation.
-  | { readonly kind: "windows-setup"; readonly installDir?: string }
+  | {
+      readonly kind: "windows-setup";
+      readonly installDir?: string;
+      readonly versionDir?: string;
+      readonly layout?: "flat" | "versioned";
+    }
   // Linux and the portable Windows folder: the person downloads the release.
   | { readonly kind: "download" };
 
@@ -1658,6 +1665,21 @@ export class UpdaterModule implements Module {
         });
       }
     }
+    const install = this.#options.install;
+    if (
+      this.#options.platform === "win32" &&
+      install?.kind === "windows-setup" &&
+      install.layout === "versioned" &&
+      install.installDir &&
+      install.versionDir
+    ) {
+      await cleanupVersionedWindowsInstall({
+        installDir: install.installDir,
+        runningVersionDir: install.versionDir,
+        platform: "win32",
+        ...(this.#ctx?.log ? { log: this.#ctx.log } : {}),
+      });
+    }
   }
 
   // Sets the state and tells the person once per version.
@@ -1792,9 +1814,17 @@ export function updateInstallFor(
     if (appBundle) return { kind: "app-bundle", appBundle };
   }
   if (platform === "win32") {
-    const installDir = path.win32.dirname(execPath);
-    if (exists(path.win32.join(installDir, "Uninstall Linger.exe")))
-      return { kind: "windows-setup", installDir };
+    const layout = parseWindowsInstallLayout(execPath, exists);
+    if (layout) {
+      return {
+        kind: "windows-setup",
+        installDir: layout.installDir,
+        layout: layout.layout,
+        ...(layout.layout === "versioned"
+          ? { versionDir: layout.versionDir }
+          : {}),
+      };
+    }
   }
   return { kind: "download" };
 }

@@ -1180,6 +1180,8 @@ export interface components {
         content: string;
         /** Format: date-time */
         dueAt?: string;
+        dueText?: string;
+        sourceDate?: string;
       }[];
     };
     /** @description The rules Another Me applies when it is woken with the event. */
@@ -2679,6 +2681,7 @@ export interface components {
       plugin_version?: string;
       icon_svg?: string;
       uninstalled?: boolean;
+      /** @description True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides. */
       allow_unverified?: boolean;
       install_hint?: string;
       /** @description Exact HTTPS origins declared for the plugin's CLI sign-in links. */
@@ -3321,6 +3324,8 @@ export interface components {
       fingerprint: string;
       /** @description Owner-scoped session reserved for cleanup before contacting a local plugin. */
       session?: string;
+      /** @description Language tag of the interface the owner pairs from. */
+      language?: string;
     };
     InternalIMChannelPairingStartRequest: {
       provider: components["schemas"]["IMChannelProvider"];
@@ -3539,7 +3544,10 @@ export interface operations {
   judgeProactiveEvent: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        /** @description Unicode code points in the trimmed event summary TeamHub appends to the instructions. When omitted, reserve the maximum length. */
+        "X-Linger-Event-Summary-Runes"?: number;
+      };
       path?: never;
       cookie?: never;
     };

@@ -16,19 +16,26 @@ build:assets` to check the initial JS budget.
 
 Room runtime status reads composition, recovery, review, and response labels
 from the activity kind and machine title. Task presentations can omit activity
-content. Concise Activity counts retain open and unsuccessful composition phases
-and keep a successful composition visible until its tool or the next phase arrives
-during an active Run. The Dock prioritizes human input,
-remote review, and recovery before provider waits or typing. The Sidebar shows
-live phases at the frontier and omits successful response and review phases
-from history. Parallel tools share a frontier row that follows the most recently
-started tool still running and shows the number still running. The left Room
-navigation spinner (`useRoomActivity`) reflects both active Meta Runs and
-visible running background Tasks, refreshing on `work_item.changed` Room
-Events, `room` / `room-run-status` SSE hints, and background-task cancellation
-without issuing extra `background-tasks` requests for idle Rooms. Unsuccessful outcomes each
-get a visible row. The frontier stays mounted without shimmer between clean
-tool completions and the next call, until a narrative beat or Run stop.
+content. Settled failed or canceled `phase-*` tool composition steps and all
+settled response phases (`awaiting_model`, `prefilling_context`, `responding`)
+drop from history (and open ephemeral frontier placeholders also drop when a
+Run is inactive or yielded), whereas succeeded `phase-*` composition steps stay
+hidden in the default activity view (appearing only at the live handoff until
+their tool or the next phase arrives during an active Run, or when expanding
+`Show all activity`). Failed or canceled composition steps also drop from the
+Chat status line, and Run-level failures surface on the Outcome Card.
+The Dock prioritizes human input, remote review, and recovery before provider
+waits or typing. The Sidebar shows live phases at the frontier, omits settled
+response phases and succeeded review phases from history, and keeps declined
+reviews and recovery steps visible. Parallel tools share a frontier row that
+follows the most recently started tool still running and shows the number still
+running. The left Room navigation spinner (`useRoomActivity`) reflects both
+active Meta Runs and visible running background Tasks, refreshing on
+`work_item.changed` Room Events, `room` / `room-run-status` SSE hints, and
+background-task cancellation without issuing extra `background-tasks` requests
+for idle Rooms. Unrecovered failure waves, canceled steps, and declined steps
+each keep a visible row. The frontier stays mounted without shimmer between
+clean tool completions and the next call, until a narrative beat or Run stop.
 
 ## Structure
 
@@ -120,15 +127,24 @@ tool completions and the next call, until a narrative beat or Run stop.
   Structured tool input hides protocol metadata from display and copy.
   Failed, canceled, and declined steps
   show one muted outcome chip beside the step title and render card errors in
-  muted monospace. TeamHub CLI failures fold inside clusters that make forward
-  progress (showing `Retried`, `Skipped`, or `Waiting` where applicable), do not
-  pin past the recent history limit, and simplify CLI error envelopes to one
-  localized line; settled steps omit ephemeral fixed progress labels such as
-  `Receiving output`, and `teamhub web open` presents as `fetch_web` with the
-  site hostname and browse icon (including for legacy `teamhub_open_web`
-  records) using non-completed phrasing when failed. Native reads of `.md`, `.mdx`, and `.markdown` files
+  muted monospace. Tool and command failures (`outcome === "failed"`) fold
+  inside clusters when followed by forward execution progress or an active
+  parallel step (with TeamHub CLI steps showing `Retried`, `Skipped`, or
+  `Waiting` where applicable and simplifying CLI error envelopes to one
+  localized line), while trailing unrecovered failures and failure-only
+  clusters keep each step visible individually and `declined` or `canceled`
+  steps split out explicitly.
+  Historical ordinary `failed` and `canceled` clusters fold behind `Show all
+activity` past the recent block limit rather than pinning permanently; only
+  live clusters, `declined` steps, plans, and abnormal Task blocks stay pinned,
+  and Run-level failures stay explicit on the Outcome Card. Settled steps omit
+  ephemeral fixed progress labels such as `Receiving output`, failed file,
+  skill, directory, script, command, search, web, and message steps use
+  non-completed phrasing, and `teamhub web open` presents as `fetch_web` with
+  the site hostname and browse icon (including for legacy `teamhub_open_web`
+  records). Native reads of `.md`, `.mdx`, and `.markdown` files
   preserve the source and highlight headings, list markers, and bold spans.
-- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Account ID, Reconnect, and Disconnect), registry-driven network pairing (plugin-declared QR, HTTPS link, notice, input, choice and confirmation views) and manifest capabilities, and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
+- `src/features/settings` & `src/features/local-computer/desktop-imessage*`: Settings › Channels (`settings/channels`) presents every external messaging channel as a `<ChannelCard>` row inside one `SettingsCard` (errors and unavailable notices above it), each a collapsible shell (`collapsible` decoupled from `enabled` so paused server bindings remain expandable for Another Me's own account, the only account it accepts messages from, Reconnect, and Disconnect), registry-driven network pairing (plugin-declared QR, HTTPS link, notice, input, choice and confirmation views), and macOS Desktop iMessage permission steps, QR pairing, and allowed sender management.
   The optional manifest scan hint sets dialog instructions and retry wording.
   The plugin view alone determines the active controls. A verification step
   can keep the original QR and copy action visible alongside the input.
@@ -170,7 +186,7 @@ tool completions and the next call, until a narrative beat or Run stop.
   show them in details. Keep setup visible in the row. Runtime-only plugins needing
   credentials open setup before activation. Block local runtime activation and
   explain the Computer policy before submitting secrets if local execution is
-  explicitly off. Keep disable and removal available. Clearing a required credential
+  explicitly off, unless the plugin reports that it may run without the switch. Keep disable and removal available. Clearing a required credential
   disables the runtime. An expired grant remains revocable in setup.
   Explicit enable can start browser sign-in for one stdio connector reporting
   `required` with a matching package fingerprint. Offer partial grants and
@@ -568,10 +584,10 @@ computer` group. An absent model is downloadable unless the Computer refuses
 - `src/features/settings`: Settings shell (`SettingsLayout`) and sections,
   including Settings › Phones (`settings/phones`, `PhonesSettingsPage`) for
   one-time QR phone pairing, paired phone approval and removal, same-Wi-Fi and
-  Tailscale direct connection status, and Relay status and toggle. On the
-  desktop that owns the local server, Phones also mirrors General's Keep
-  online setting. Only shells reporting `closedLid` show lid guidance.
-  A failure with the switch off warns that power settings may need recovery.
+  Tailscale direct connection status, and Relay status and toggle. Keep online
+  lives only in Settings › General (not duplicated in Phones); only shells
+  reporting `closedLid` show lid guidance, and a failure with the switch off
+  warns that power settings may need recovery.
 - `src/i18n`: the interface languages (English and Simplified Chinese).
   `messages.ts` re-exports the React-free core from
   `@linger/service-kit/messages`, which the desktop shell shares,

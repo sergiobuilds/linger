@@ -29,10 +29,6 @@ import {
   type HostIpcStatusFromChild,
 } from "./skydive/ipc-client.js";
 import {
-  applyChildPermissionsUpdate,
-  routeSkydiveIpcEvent,
-} from "./skydive/ipc-events.js";
-import {
   dispatchSkydivePermissionRequest,
   GlobalShortcutBridge,
 } from "./skydive/os-bridge.js";
@@ -48,15 +44,15 @@ import {
 import { SkydiveProvisionSyncQueue } from "./skydive/provision-sync.js";
 import { SkydiveRestartScheduler } from "./skydive/restart-policy.js";
 import { SkydiveStateWatcher } from "./skydive/state-watcher.js";
+import { shapeSkydiveStatus } from "./skydive/status-shaper.js";
 import {
-  clearOfflineSkydiveMemory,
-  shapeSkydiveStatus,
-} from "./skydive/status-shaper.js";
-import type { SkydiveHostSupervisorOptions } from "./skydive/types.js";
-import {
-  resolveSkydiveProvision,
-  type SkydiveHostProvisionPayload,
-} from "./skydive-model-provisioner.js";
+  applyChildPermissionsUpdate,
+  extractPermissionBlockedUpdate,
+  type SkydiveHostSupervisorOptions,
+} from "./skydive/types.js";
+import { resolveSkydiveProvision } from "./skydive-model-provisioner.js";
+
+import { resolveToolsNodePath } from "./v2-runtime-helpers.js";
 
 class SkydiveStartupCancelledError extends Error {
   constructor() {
@@ -64,8 +60,6 @@ class SkydiveStartupCancelledError extends Error {
     this.name = "SkydiveStartupCancelledError";
   }
 }
-
-export { resolveSkydiveBundlePaths, type SkydiveHostSupervisorOptions };
 
 export class SkydiveHostSupervisorModule implements Module {
   readonly name = "Skydive";
@@ -121,11 +115,9 @@ export class SkydiveHostSupervisorModule implements Module {
         this.#ctx?.log.warn("skydive.thin_host.ipc_error", { error: message });
       },
     });
-    this.#stateWatcher = new SkydiveStateWatcher(() => {
-      if (this.#stopped) return;
-      this.#stateWatcher.sync(this.#resolvedStateDir());
-      void this.#handleExternalStateChange();
-    });
+    this.#stateWatcher = new SkydiveStateWatcher(
+      () => void this.#handleExternalStateChange(),
+    );
   }
 
   #resolvedPlatform(): "darwin" | "win32" | "linux" {
@@ -161,17 +153,6 @@ export class SkydiveHostSupervisorModule implements Module {
     );
   }
 
-  #isBundleAvailable(
-    paths: ReturnType<typeof resolveSkydiveBundlePaths>,
-  ): boolean {
-    return isSkydiveBundleAvailable(paths, {
-      ...(this.#options.bundleDirOverride
-        ? { bundleDirOverride: this.#options.bundleDirOverride }
-        : {}),
-      ...(this.#options.platform ? { platform: this.#options.platform } : {}),
-    });
-  }
-
   #enqueueLifecycle<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.#lifecycleChain.then(fn, fn);
     this.#lifecycleChain = next.then(
@@ -184,10 +165,7 @@ export class SkydiveHostSupervisorModule implements Module {
   #ensureExternalWatchersAttached(): void {
     if (this.#watchersAttached || this.#stopped || !this.#ctx) return;
     this.#watchersAttached = true;
-    const onExternalStateChange = () => {
-      this.#stateWatcher.sync(this.#resolvedStateDir());
-      void this.#handleExternalStateChange();
-    };
+    const onExternalStateChange = () => void this.#handleExternalStateChange();
     this.#unsubscribe.push(
       this.#ctx.bus.on("computer.runtime", onExternalStateChange),
       this.#ctx.bus.on("local-server.changed", onExternalStateChange),
@@ -198,6 +176,7 @@ export class SkydiveHostSupervisorModule implements Module {
   async start(ctx: ModuleContext): Promise<void> {
     this.#ctx = ctx;
     this.#stopped = false;
+    this.#lastEmittedStatusJson = undefined;
     this.#stateWatcher.reopen();
     this.#prefs = loadHostPrefs(
       this.#prefsPath,
@@ -205,8 +184,8 @@ export class SkydiveHostSupervisorModule implements Module {
       (error) => ctx.log.warn("skydive.thin_host.save_prefs_failed", { error }),
     );
 
-    const paths = this.#currentBundlePaths();
-    this.#available = this.#isBundleAvailable(paths);
+    const paths = resolveSkydiveBundlePaths(this.#options);
+    this.#available = isSkydiveBundleAvailable(paths, this.#options);
     this.#activeBundleVersion = this.#available
       ? readSkydiveBundleVersion(paths.bundleDir)
       : undefined;
@@ -283,7 +262,7 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#stateWatcher.sync(this.#resolvedStateDir());
     if (this.#running && this.#ipc.connected) {
       try {
-        await this.#syncProvisionIfChanged();
+        await this.#syncProvisionSerialized(false);
       } catch {
         // Keep last known provision state when child is busy or reconnecting.
       }
@@ -301,8 +280,7 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#prefs.enabled = enabled;
     this.#savePrefs();
     if (!this.#available) {
-      this.#emitStatusChanged();
-      return this.getStatus();
+      return this.#emitStatusChanged();
     }
     if (enabled) {
       this.#restarts.clear();
@@ -332,8 +310,7 @@ export class SkydiveHostSupervisorModule implements Module {
       await this.#startInFlight?.catch(() => undefined);
       await this.#stopChild();
     }
-    this.#emitStatusChanged();
-    return this.getStatus();
+    return this.#emitStatusChanged();
   }
 
   async updatePreferences(
@@ -347,16 +324,8 @@ export class SkydiveHostSupervisorModule implements Module {
       this.#registerGlobalShortcut();
     }
 
-    if (this.#running) {
-      await this.refreshProvision();
-    }
-    this.#emitStatusChanged();
-    return this.getStatus();
-  }
-
-  async refreshProvision(): Promise<void> {
-    if (!this.#running || !this.#ipc.connected) return;
-    await this.#syncProvisionSerialized(true);
+    if (this.#running) await this.#syncProvisionSerialized(true);
+    return this.#emitStatusChanged();
   }
 
   async openTrigger(): Promise<SkydiveStatus> {
@@ -378,7 +347,7 @@ export class SkydiveHostSupervisorModule implements Module {
           throw error;
         }
       } else if (this.#ipc.connected) {
-        await this.#syncProvisionIfChanged().catch((error) => {
+        await this.#syncProvisionSerialized(false).catch((error) => {
           this.#ctx?.log.warn("skydive.thin_host.refresh_provision_failed", {
             error: String(error),
           });
@@ -387,39 +356,31 @@ export class SkydiveHostSupervisorModule implements Module {
       return !this.#stopped && this.#running && this.#ipc.connected;
     });
     if (!ready) return this.getStatus();
-    await this.#callStatusRpc("session.open_launcher");
-    return this.getStatus();
+    return this.#callStatusRpc("session.open_launcher");
   }
 
   async hide(): Promise<SkydiveStatus> {
-    if (this.#ipc.connected) await this.#callStatusRpc("session.hide");
-    return this.getStatus();
+    return this.#callStatusRpc("session.hide");
   }
 
   async stopSession(): Promise<SkydiveStatus> {
-    if (this.#running) await this.#callStatusRpc("session.stop");
-    return this.getStatus();
+    return this.#callStatusRpc("session.stop");
   }
 
-  async #callStatusRpc(method: string): Promise<void> {
+  async #callStatusRpc(method: string): Promise<SkydiveStatus> {
+    if (!this.#ipc.connected) return this.getStatus();
     const res = (await this.#ipc.callRpc(method, {})) as
       | HostIpcStatusFromChild
       | undefined;
     if (res) this.#lastChildStatus = res;
-    this.#emitStatusChanged();
+    return this.#emitStatusChanged();
   }
 
   async clearMemory(): Promise<SkydiveStatus> {
-    if (this.#running && this.#ipc.connected) {
-      const res = (await this.#ipc.callRpc("session.clear_memory", {})) as
-        | HostIpcStatusFromChild
-        | undefined;
-      if (res) this.#lastChildStatus = res;
-    } else {
-      clearOfflineSkydiveMemory(this.#resolvedStorageDir());
-    }
-    this.#emitStatusChanged();
-    return this.getStatus();
+    // The engine owns the database and can clear history without erasing settings.
+    if (!this.#running || !this.#ipc.connected)
+      throw new Error("Skydive must be running to clear memory");
+    return this.#callStatusRpc("session.clear_memory");
   }
 
   async requestPermission(
@@ -496,18 +457,13 @@ export class SkydiveHostSupervisorModule implements Module {
     });
   }
 
-  async #syncProvisionIfChanged(): Promise<void> {
-    if (!this.#running || !this.#ipc.connected) return;
-    await this.#syncProvisionSerialized(false);
-  }
-
   #resolveProvision(): ReturnType<typeof resolveSkydiveProvision> {
     const lingerHomeDir = this.#resolvedLingerHomeDir();
-    const localmodelsStateDir = this.#options.localmodelsStateDir?.();
+
     const localmodelsBaseDir = this.#options.localmodelsBaseDir?.();
     return resolveSkydiveProvision({
       lingerHomeDir,
-      ...(localmodelsStateDir ? { localmodelsStateDir } : {}),
+      localmodelsStateDir: this.#resolvedStateDir(),
       ...(localmodelsBaseDir ? { localmodelsBaseDir } : {}),
       storageDir: this.#resolvedStorageDir(),
       modelSourcePreference: this.#prefs.modelSource,
@@ -519,17 +475,6 @@ export class SkydiveHostSupervisorModule implements Module {
       launcherShortcut: this.#prefs.launcherShortcut,
       pointerSpeedMode: this.#prefs.pointerSpeedMode,
       customInstructions: this.#prefs.customInstructions,
-    });
-  }
-
-  #currentBundlePaths(): ReturnType<typeof resolveSkydiveBundlePaths> {
-    return resolveSkydiveBundlePaths({
-      bundleDirOverride: this.#options.bundleDirOverride,
-      isPackaged: this.#options.isPackaged,
-      resourcesPath: this.#options.resourcesPath,
-      mainDir: this.#options.mainDir,
-      platform: this.#options.platform,
-      arch: this.#options.arch,
     });
   }
 
@@ -558,34 +503,37 @@ export class SkydiveHostSupervisorModule implements Module {
     this.#clearRestartTimer();
     const startGen = this.#startGeneration;
 
-    const initialPaths = this.#currentBundlePaths();
-    if (!existsSync(initialPaths.runtimeEntry)) {
-      throw new Error(
-        `Missing Skydive runtime bundle: ${initialPaths.runtimeEntry}`,
-      );
-    }
-
     await privateDirectory(this.#resolvedStorageDir());
     if (this.#isStartupCancelled(startGen)) {
       throw new SkydiveStartupCancelledError();
     }
 
-    const paths = this.#currentBundlePaths();
+    const paths = resolveSkydiveBundlePaths(this.#options);
     if (!existsSync(paths.runtimeEntry)) {
       throw new Error(`Missing Skydive runtime bundle: ${paths.runtimeEntry}`);
     }
     const { payload } = this.#resolveProvision();
+    const {
+      electronExecPath,
+      hostAppPath,
+      skipCompanionLaunch,
+      isPackaged,
+      resourcesPath,
+    } = this.#options;
+    const nodeExecPath = electronExecPath
+      ? undefined
+      : resolveToolsNodePath({
+          home: this.#resolvedLingerHomeDir(),
+          resourcesPath,
+          isPackaged,
+          platform: this.#resolvedPlatform(),
+        });
     const child = spawnSkydiveChild({
       paths,
-      ...(this.#options.electronExecPath
-        ? { electronExecPath: this.#options.electronExecPath }
-        : {}),
-      ...(this.#options.hostAppPath
-        ? { hostAppPath: this.#options.hostAppPath }
-        : {}),
-      ...(this.#options.skipCompanionLaunch !== undefined
-        ? { skipCompanionLaunch: this.#options.skipCompanionLaunch }
-        : {}),
+      nodeExecPath,
+      electronExecPath,
+      hostAppPath,
+      skipCompanionLaunch,
       log: this.#ctx?.log,
       onExit: (exitedChild, code, signal) => {
         const wasActiveChild = this.#child === exitedChild;
@@ -653,10 +601,7 @@ export class SkydiveHostSupervisorModule implements Module {
         throw new SkydiveStartupCancelledError();
       }
       this.#running = true;
-      if (this.#lastChildStatus?.state === "visible") {
-        this.#guardVisibleWithoutModel();
-      }
-      this.#emitStatusChanged();
+      this.#publishChildStatus();
     } catch (error) {
       if (this.#child === child) {
         await this.#stopChild();
@@ -707,65 +652,66 @@ export class SkydiveHostSupervisorModule implements Module {
   }
 
   #handleIpcEvent(event: string, data: unknown): void {
-    routeSkydiveIpcEvent(event, data, {
-      log: this.#ctx?.log,
-      hasRelaunchHost: Boolean(this.#options.relaunchHost),
-      relaunchHost: () => this.#options.relaunchHost?.(),
-      onStatusChanged: (status) => {
-        this.#lastChildStatus = status;
-        if (status.state === "visible") {
-          this.#guardVisibleWithoutModel();
+    if (event === "event.status_changed" && data && typeof data === "object") {
+      this.#lastChildStatus = data as HostIpcStatusFromChild;
+      this.#publishChildStatus();
+      return;
+    }
+    if (event === "event.relaunch_requested") {
+      if (this.#options.relaunchHost) return this.#options.relaunchHost();
+      const relaunchGen = this.#startGeneration;
+      void this.#enqueueLifecycle(async () => {
+        if (this.#isStartupCancelled(relaunchGen)) return;
+        await this.#stopChild();
+        if (this.#isStartupCancelled(relaunchGen)) return;
+        await this.#ensureChildStarted();
+      }).catch((error) => {
+        if (
+          error instanceof SkydiveStartupCancelledError ||
+          this.#isStartupCancelled(relaunchGen)
+        ) {
+          return;
         }
-        this.#emitStatusChanged();
-      },
-      onRelaunchRequested: () => {
-        const relaunchGen = this.#startGeneration;
-        void this.#enqueueLifecycle(async () => {
-          if (this.#isStartupCancelled(relaunchGen)) return;
-          await this.#stopChild();
-          if (this.#isStartupCancelled(relaunchGen)) return;
-          await this.#ensureChildStarted();
-        }).catch((error) => {
-          if (
-            error instanceof SkydiveStartupCancelledError ||
-            this.#isStartupCancelled(relaunchGen)
-          ) {
-            return;
-          }
-          this.#lastError =
-            error instanceof Error ? error.message : String(error);
-          this.#ctx?.log.warn("skydive.thin_host.relaunch_restart_failed", {
-            error: this.#lastError,
-          });
-          this.#emitStatusChanged();
-          this.#scheduleAutoRestart();
+        this.#lastError =
+          error instanceof Error ? error.message : String(error);
+        this.#ctx?.log.warn("skydive.thin_host.relaunch_restart_failed", {
+          error: this.#lastError,
         });
-      },
-      onPermissionBlocked: (permissions, prompt) => {
-        this.#lastChildStatus = applyChildPermissionsUpdate(
-          this.#lastChildStatus,
-          permissions,
-        );
-        const now = Date.now();
-        if (prompt && now - this.#lastPermissionPromptAt > 5_000) {
-          this.#lastPermissionPromptAt = now;
-          void this.requestPermission(prompt.permission, prompt.action).catch(
-            () => {},
-          );
-        }
         this.#emitStatusChanged();
-      },
-    });
+        this.#scheduleAutoRestart();
+      });
+      return;
+    }
+    if (event === "event.permission_blocked" && data) {
+      const { permissions, promptPermission, promptAction } =
+        extractPermissionBlockedUpdate(data);
+      this.#lastChildStatus = applyChildPermissionsUpdate(
+        this.#lastChildStatus,
+        permissions,
+      );
+      const now = Date.now();
+      if (promptPermission && now - this.#lastPermissionPromptAt > 5_000) {
+        this.#lastPermissionPromptAt = now;
+        void this.requestPermission(promptPermission, promptAction).catch(
+          () => {},
+        );
+      }
+      this.#emitStatusChanged();
+    }
   }
 
-  #guardVisibleWithoutModel(): void {
-    if (this.#stopped || !this.#prefs.enabled) return;
-    const resolved = this.#resolveProvision();
-    if (resolved.modelStatus !== "MODEL_NOT_CONFIGURED") return;
-    if (this.#ipc.connected) {
-      void this.#callStatusRpc("session.hide").catch(() => undefined);
+  #publishChildStatus(): void {
+    const status = this.getStatus();
+    if (
+      !this.#stopped &&
+      status.enabled &&
+      this.#lastChildStatus?.state === "visible" &&
+      status.modelStatus === "MODEL_NOT_CONFIGURED"
+    ) {
+      void this.hide().catch(() => undefined);
+      this.#notifyModelNotConfigured(status.localVisionAvailable);
     }
-    this.#notifyModelNotConfigured(Boolean(resolved.inventory.localVision));
+    this.#emitStatusChanged(status);
   }
 
   #notifyModelNotConfigured(localVisionInstalled: boolean): void {
@@ -820,10 +766,10 @@ export class SkydiveHostSupervisorModule implements Module {
 
   async #handleExternalStateChange(): Promise<void> {
     if (this.#stopped) return;
-    const beforeEmitted = this.#lastEmittedStatusJson;
+    this.#stateWatcher.sync(this.#resolvedStateDir());
     if (this.#running && this.#ipc.connected) {
       try {
-        await this.#syncProvisionIfChanged();
+        await this.#syncProvisionSerialized(false);
       } catch (error) {
         this.#ctx?.log.warn("skydive.thin_host.refresh_provision_failed", {
           error: String(error),
@@ -831,20 +777,16 @@ export class SkydiveHostSupervisorModule implements Module {
       }
     }
     if (this.#stopped) return;
-    const nextStatus = this.getStatus();
-    const nextJson = JSON.stringify(nextStatus);
-    if (
-      nextJson !== beforeEmitted &&
-      nextJson !== this.#lastEmittedStatusJson
-    ) {
-      this.#emitStatusChanged(nextStatus);
-    }
+    this.#emitStatusChanged();
   }
 
-  #emitStatusChanged(precomputed?: SkydiveStatus): void {
-    const next = precomputed ?? this.getStatus();
-    this.#lastEmittedStatusJson = JSON.stringify(next);
-    this.#ctx?.bus.emit("skydive.changed", next);
+  #emitStatusChanged(next = this.getStatus()): SkydiveStatus {
+    const json = JSON.stringify(next);
+    if (json !== this.#lastEmittedStatusJson) {
+      this.#lastEmittedStatusJson = json;
+      this.#ctx?.bus.emit("skydive.changed", next);
+    }
+    return next;
   }
 
   #savePrefs(): void {
@@ -853,5 +795,3 @@ export class SkydiveHostSupervisorModule implements Module {
     });
   }
 }
-
-export type { SkydiveHostProvisionPayload };

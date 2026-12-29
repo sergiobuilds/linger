@@ -41,7 +41,6 @@ export interface HostIpcStatusFromChild {
 export interface HostIpcReadyEvent {
   readonly host_ipc_socket?: string;
   readonly host_ipc_token?: string;
-  readonly companion_pid?: number;
 }
 
 export function waitForSkydiveReadyLine(
@@ -93,10 +92,6 @@ export function waitForSkydiveReadyLine(
                 host_ipc_token:
                   typeof parsed.host_ipc_token === "string"
                     ? parsed.host_ipc_token
-                    : undefined,
-                companion_pid:
-                  typeof parsed.companion_pid === "number"
-                    ? parsed.companion_pid
                     : undefined,
               }),
             );

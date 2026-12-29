@@ -641,6 +641,7 @@ export class RunnerConnections {
               "activity_progress",
               "local_plugins",
               "local_plugin_setup",
+              "local_plugin_media",
             ],
           }
         : {}),
@@ -1342,7 +1343,9 @@ export class RunnerConnections {
         const selected = inventory.plugins.find((plugin) => plugin.id === id);
         if (
           !selected?.enabled ||
-          (selected.source === "local" && !inventory.allow_unverified)
+          (selected.source === "local" &&
+            !inventory.allow_unverified &&
+            !selected.allow_unverified)
         ) {
           throw new LocalComputerModelError(
             "acp",

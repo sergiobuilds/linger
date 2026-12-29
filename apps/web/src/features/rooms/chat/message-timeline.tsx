@@ -63,6 +63,7 @@ import type {
   TeamHubRuntimePresentationEventRecord,
 } from "@/features/teamhub/teamhub-types";
 import {
+  isEphemeralFrontierActivity,
   isRuntimePhaseNotice,
   livePhasePriority,
   projectRuntimeChatPresentation,
@@ -164,6 +165,7 @@ interface MessageTimelineProps {
   memberActorIds?: ReadonlySet<string>;
   mentionableActorIds?: ReadonlySet<string>;
   onCancel: (clientId: string) => Promise<void> | void;
+  onCardComposeIntent?: () => void;
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
   onCloseLinkedSource: () => void;
   onOpenMessageFile: (
@@ -235,6 +237,7 @@ export function MessageTimeline({
   memberActorIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
   mentionableActorIds = EMPTY_STATIC_AGENT_ACTOR_IDS,
   onCancel,
+  onCardComposeIntent,
   onCardDecision,
   onCloseLinkedSource,
   onOpenMessageFile,
@@ -477,6 +480,7 @@ export function MessageTimeline({
           messageFilePreview={messageFilePreview}
           canMentionAuthor={mentionableActorIds.has(message.author.id)}
           isAuthorMember={memberActorIds.has(message.author.id)}
+          onCardComposeIntent={onCardComposeIntent}
           onCardDecision={onCardDecision}
           onOpenArtifact={onOpenArtifact}
           onOpenMessageFile={previewMessageFile}
@@ -530,6 +534,7 @@ export function MessageTimeline({
           memberActorIds={memberActorIds}
           mentionableActorIds={mentionableActorIds}
           onClose={onCloseLinkedSource}
+          onCardComposeIntent={onCardComposeIntent}
           onCardDecision={onCardDecision}
           onOpenArtifact={onOpenArtifact}
           onOpenMessageFile={previewMessageFile}
@@ -1260,9 +1265,12 @@ function statusLineQueue(
       items = items.filter(isRunning);
       continue;
     }
-    const compose =
-      activity.kind === "tool" && activity.activityId.startsWith("phase-");
-    if (compose && activity.outcome === "succeeded" && mark !== lastActivity)
+    const compose = isEphemeralFrontierActivity(activity);
+    if (
+      compose &&
+      activity.outcome !== undefined &&
+      (activity.outcome !== "succeeded" || mark !== lastActivity)
+    )
       continue;
     const phaseLabel = activityPhaseLabel(t, activity);
     const named = phaseLabel
@@ -2185,6 +2193,7 @@ function LinkedSourceMessagePanel({
   memberActorIds,
   mentionableActorIds,
   onClose,
+  onCardComposeIntent,
   onCardDecision,
   onOpenArtifact,
   onOpenMessageFile,
@@ -2211,6 +2220,7 @@ function LinkedSourceMessagePanel({
   memberActorIds: ReadonlySet<string>;
   mentionableActorIds: ReadonlySet<string>;
   onClose: () => void;
+  onCardComposeIntent?: () => void;
   onCardDecision: (decision: RoomCardDecision) => Promise<void> | void;
   onOpenArtifact: (document: TeamHubDocumentPreviewTarget) => void;
   onOpenMessageFile: (
@@ -2296,6 +2306,7 @@ function LinkedSourceMessagePanel({
               linkedSource.message.author.id,
             )}
             isAuthorMember={memberActorIds.has(linkedSource.message.author.id)}
+            onCardComposeIntent={onCardComposeIntent}
             onCardDecision={onCardDecision}
             onOpenArtifact={onOpenArtifact}
             onOpenMessageFile={onOpenMessageFile}

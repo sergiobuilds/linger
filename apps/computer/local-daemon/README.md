@@ -85,6 +85,14 @@ empty output for an absent directory or a digest of the target package,
 excluding the root `.linger-source` receipt that stores that digest and the
 `runtime/` folder that the Computer installs. It does not grant permission to run a plugin.
 
+Local execution consent comes from the Computer-wide switch for unverified
+plugins, or from the package itself. A package whose `.linger-source` names the
+official marketplace and still matches the recorded digest needs no switch, and
+turning the switch off does not stop it. It reports `allow_unverified: true` in
+the inventory. A local ZIP, another marketplace, a missing receipt or an edited
+package needs the switch. Every plugin still starts disabled, and the owner
+enables each one for its reviewed fingerprint.
+
 When neither the package nor the Computer provides a command, the inventory
 reports `install` with its npm packages and the state `available`,
 `installing` or `failed`. An install replaces `runtime/`, so the packages include
@@ -102,15 +110,22 @@ package still matches the approved fingerprint, one rename adds `runtime/`. The
 new contents have a new fingerprint. The owner approved these programs, so an
 existing grant and its credentials move to it, and installing never enables a
 plugin. If anything fails, the previous `runtime/` and grant stay.
-`install: false`, uninstalling, changing the package, turning off local execution
+`install: false`, uninstalling, changing the package, withdrawing that consent
 or stopping the daemon cancels the install. A repeated request joins it. Flat
 manifests have no package folder and show their `install_hint` instead.
 
 The full package hash binds consent to the manifest, Skills, binaries,
-lockfiles, dependency contents and npm links. Startup, explicit discovery and
-owner actions verify the full package. The one-minute monitor checks package
-files and npm launchers, reusing the last full digest for at most 15 minutes
-when those inputs match. Deep dependency edits may take that long to surface.
+lockfiles, dependency contents and npm links. An install reads every byte. Later
+checks still read the package's own files and npm launchers, but compare only the
+name, size and modification time of each dependency with the last full read.
+Reading tens of thousands of dependencies can take minutes on Windows. Any
+difference reads the full package again. An edit that restores both the size and
+the modification time of a dependency stays unnoticed. Startup, explicit
+discovery, owner actions and new processes all check this way. The owner-only
+`<StateDirectory>/plugin-checks.json` keeps the last result across restarts.
+Losing it costs one full read. The one-minute monitor checks only package files
+and npm launchers, and dependencies every 15 minutes. Deep dependency edits may
+take that long to surface.
 Dependency caches are included in the reviewed bytes.
 Bundled commands cannot resolve into these caches. Keep mutable application
 data outside the package. Owner actions notify the monitor without scanning
@@ -213,7 +228,7 @@ store. Missing vault access never switches to a file key. The owner retains
 that file when credentials are cleared.
 
 Child processes receive required system variables, credential-free proxy
-settings, Linux desktop session variables and configured allowlisted values. The Computer-wide unverified plugin switch controls community
+settings, Linux desktop session variables and configured allowlisted values. Local execution consent covers
 ACP, stdio and channel processes and Skills containing scripts. Bundled helpers
 under `bin/` also require consent for Skills when no separate process is declared.
 HTTP connectors and independent static Skills remain available. Enabling a plugin shares its active
@@ -371,10 +386,10 @@ tick. The local execution switch still works.
 Only a missing folder means that nothing is installed.
 If a newer publication wins during discovery, retry once outside
 the writer lock, then use the latest publication. Never run filesystem or
-process cleanup under the cache lock. Disabling local execution immediately
-invalidates existing local grants, including prepared launches. A fresh
-process checks the reviewed package contents, including dependencies, even
-when the monitor reused its last digest. A warm turn checks its active grant.
+process cleanup under the cache lock. Withdrawing local execution consent immediately
+invalidates the local grants that relied on it, including prepared launches. A fresh
+process checks the reviewed package, including dependencies, even when the
+monitor reused its last result. A warm turn checks its active grant.
 Revoking a grant stops idle and prestarted runtime processes. A running turn
 finishes first, unless the owner stops it, and its process is not kept.
 A failed or interrupted frame write retires the child transport. A queued
@@ -1491,10 +1506,17 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
 `$(...)`, and the positional parameters of a shell function pass.
 
 - Claude checks it in its tool policy, on both the PreToolUse hook and
-  `can_use_tool`. On Windows, Claude's tool policy also refuses Git Bash `find`
-  invocations targeting `/` or `/proc` (`permission.WindowsGitBashRootFind`)
-  before execution or permission review so they cannot hang in MSYS2's
-  `/proc/registry`.
+  `can_use_tool`. On Windows, Claude's tool policy also refuses Git Bash GNU
+  `find` invocations (excluding explicit `System32`/`SysWOW64` `find.exe`
+  text-filter calls) targeting `/`, `/proc`, a Windows drive root (`/c`, `C:/`),
+  parent traversal above home (`~/..`), or an unbounded, deep (`-maxdepth > 2`),
+  or symlink-following (`-L`/`-follow`) user-home root (`~`, `~<user>`, `$HOME`,
+  `$USERPROFILE`, `${USERPROFILE//\\//}`, `$(cygpath -u "$USERPROFILE")`,
+  `/c/Users[/<user>]`, `"/c/Users/$USERNAME"`, `C:/Users[/<user>]`), including
+  relative or default-path `find` calls after chained `cd`/`pushd` into a root
+  or home directory (`permission.WindowsGitBashRootFind`) before execution or
+  permission review so they cannot hang in MSYS2's `/proc/registry` or NTFS
+  junctions and AppData.
 - Codex runs `linger-computer-daemon shell-text-hook` as a
   PreToolUse hook for every shell command. Codex on Windows runs PowerShell,
   so it gets no hook.
@@ -1509,22 +1531,37 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   `pipefail`, a producer killed by `SIGPIPE` when a downstream reader closes
   early (such as `| head`, exit `141`) or a non-zero upstream stage (such as
   `grep` with no matches piped to `wc -l`) fails the pipeline; a command that
-  wants to ignore upstream failures can run `set +o pipefail`. On Windows, when
-  a non-WSL Git Bash runtime (bundled PortableGit or installed Git for Windows)
-  is available and the connected Agent Service advertises `windows_git_bash` in
-  `runner.welcome.service_features`, Pi exposes both `bash` (with `pipefail`,
-  explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`, `MSYS_NO_PATHCONV=1`,
-  `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, a 120-second default timeout,
-  and `teamhub` → `teamhub.exe` dispatch) and `powershell` (overridden to set
-  UTF-8 `$OutputEncoding` and console encodings); on bash-less hosts or older
-  Agent Services, Windows Pi falls back to `powershell` only (skipping
-  `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
+  wants to ignore upstream failures can run `set +o pipefail`. On Windows, the
+  Daemon applies default-if-absent non-interactive and UTF-8 runtime variables
+  (`PYTHONUTF8=1`, `PYTHONIOENCODING=utf-8`, `GIT_TERMINAL_PROMPT=0`,
+  `GCM_INTERACTIVE=never`, `GIT_PAGER=cat`, `PAGER=cat`, `PIP_NO_INPUT=1`,
+  `GH_PROMPT_DISABLED=1`) to `baseProviderEnvironment` (preserving any explicit
+  case-insensitive caller override), forwards any non-empty values to Codex via
+  `shell_environment_policy.set.*`, and sets default-if-absent
+  `CLAUDE_CODE_GIT_BASH_PATH` when a non-WSL Git Bash runtime is resolved so
+  Claude Code inherits Linger's verified Git Bash unless explicitly overridden.
+  When a non-WSL Git Bash runtime (bundled PortableGit or installed Git for
+  Windows) is available and the connected Agent Service advertises
+  `windows_git_bash` in `runner.welcome.service_features`, Pi exposes both
+  `bash` (with `pipefail`, explicit `shellPath` via `LINGER_PI_GIT_BASH_PATH`,
+  `MSYS_NO_PATHCONV=1`, `MSYS2_ARG_CONV_EXCL=*`, UTF-8 locale defaults, the
+  default-if-absent Windows agent defaults, a 120-second default timeout, and
+  `teamhub` → `teamhub.exe` dispatch) and `powershell` (overridden via
+  `POWERSHELL_UTF8_PREFIX` to set UTF-8 `$OutputEncoding` and console
+  encodings, `$ProgressPreference = 'SilentlyContinue'`, and Windows PowerShell
+  5.1 UTF-8 `$PSDefaultParameterValues` for `Out-File`, `Set-Content`,
+  `Add-Content`, and `Export-Csv`, plus the default-if-absent Windows agent
+  defaults via `spawnHook` and a 120-second default timeout); on bash-less
+  hosts or older Agent Services, Windows Pi falls back to `powershell` only
+  (skipping `pipefail`). Windows Pi also passes `LINGER_PI_SHELL_TEXT_HOOK` so the
   extension invokes `linger-computer-daemon shell-text-hook` in
   `pi.on("tool_call")` before permission review and `pipefail` for both `bash`
-  (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/` or
-  `\`, refusing root/`/proc` `find` searches via
+  (fast-pathed on `teamhub` with `$`/backticks or `find`/`find.exe` with `/`,
+  `\`, `~`, `:`, `$`, or `cd`/`pushd`, refusing root, `/proc`, drive-root,
+  above-home traversal, and unbounded/`-maxdepth > 2`/symlink-following
+  user-home `find` searches — including after chained `cd`/`pushd` — via
   `permission.WindowsGitBashRootFind` so they never traverse MSYS2's
-  `/proc/registry`) and `powershell` calls (`powershell` passes
+  `/proc/registry` or NTFS junctions and AppData) and `powershell` calls (`powershell` passes
   `tool_name: "powershell"` and `powershell_51` for
   `teamhub` commands containing `"`, `<<`, or `$`), refusing
   POSIX heredocs (`<<'EOF'`), unescaped numeric dollar amounts (`$6` in
@@ -1557,9 +1594,27 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   gets from the Agent Service (`AUTO_COMPACTION_KEEP_INSTRUCTIONS`, the same
   text as `renderCompactInstructions()`; a node-services test holds the two
   equal), and the summary of a long Run keeps the latest requests, Task ids,
-  produced files and the next step however the compaction started. A UI loop
+  produced files and the next step however the compaction started. For small
+  context windows (`<= 65536` tokens), `registerCompactionGuard` also appends
+  `SMALL_WINDOW_COMPACTION_BUDGET_INSTRUCTIONS`, monotonically lowers compaction
+  thinking via `resolveCompactionThinkingLevel` (respecting `thinkingLevelMap`
+  and `compat.thinkingFormat` without ever upgrading a lower level), and caps
+  compaction output tokens proportionally via `resolveCompactionMaxTokens`
+  (leaving `> 65536` models untouched). A UI loop
   compacted without a model request (`buildZeroLlmUiCompaction`) asks for no
-  summary and is left as it is.
+  summary and is left as it is. On small context windows (`<= 65536` tokens),
+  `registerSmallWindowToolOutputGuard` (`tools/pi-tool-output-guard.mjs`) also
+  bounds single text tool results from `read`, `bash`, `powershell`, `grep`,
+  `find`, and `ls` to `smallWindowToolOutputMaxBytes(contextWindow)`
+  (`min(51200, max(8192, floor(contextWindow * 0.375)))`, e.g. `12288` bytes at
+  32K) at UTF-8-safe boundaries without altering image blocks,
+  `[Linger loop guard]` warning blocks, or MCP tools: `read` truncates on line
+  boundaries with a next-`offset` continuation hint (on mid-line truncation of
+  an overlong line, pointing directly at `event.input.path` when present or
+  spilling to a private `0600` temp file when `input.path` is absent), while
+  shell/search tools return a 60% head + 40% tail preview and reuse
+  `event.details.fullOutputPath` when present or spill the full output to a
+  private `0600` temp file when writable.
   `pi-mcp.mjs` also guards automatic `session_before_compact` runs (leaving
   `reason: "manual"` on Pi's native path) with a 3-tier token admission check
   (`estimateCompactionTokens`), bounded 2-attempt compaction retries using soft
@@ -1595,15 +1650,21 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   streaming) and converts `stopReason: "length"` output-cap truncations—and any
   `length`-truncated response containing tool calls—into `stopReason: "error"`
   in `message_end` before Pi's tool loop can run or emit synthetic failed tool
-  results, preserves `usage` and the raw transcript entry for diagnostics, and
-  appends a `context_edit` (`replacement: null`) on `turn_end` so the truncated
-  response is omitted from future model context and post-run overflow
-  compaction/retry. For non-overflow `max_output_tokens` truncations, the guard
-  schedules bounded internal self-healing retries on `agent_before_settle`
-  (default 2 consecutive retries, 6 per Run), coordinating the operation-wide
-  budget across stop-hook continuations through the synchronous
-  `ctx.ui.input("linger.incomplete_response_retry_budget", ...)` dialog (with
-  local-counter fallback on standalone hosts) and appending a
+  results, preserving `usage` and the raw transcript entry for diagnostics. Both
+  `pi-mcp.mjs` (`lengthIndicatesContextOverflow`) and Go
+  (`piLengthIndicatesContextOverflow`) distinguish Pi's client-side context
+  safety-margin clamps from true context overflow: when
+  `requestMaxTokens < modelMaxTokens` yet usage and `contextWindow` show
+  `promptTokens > 0`, `promptTokens + modelMaxTokens <= contextWindow`,
+  `total < contextWindow`, and `requestMaxTokens >= min(modelMaxTokens, 2048)`,
+  the stop stays a recoverable output-cap truncation instead of
+  `context_too_long`. Non-overflow
+  `max_output_tokens` truncations append `context_edit` (`replacement: null`) on
+  `turn_end` and schedule bounded internal self-healing retries on
+  `agent_before_settle` (default 2 consecutive retries, 6 per Run), coordinating
+  the operation-wide budget across stop-hook continuations through the
+  synchronous `ctx.ui.input("linger.incomplete_response_retry_budget", ...)`
+  dialog (with local-counter fallback on standalone hosts) and appending a
   hidden `linger.incomplete_response_retry` `custom_message` guiding the model
   to keep reasoning brief or split large writes/edits into smaller calls before
   continuing in-place; unrecovered retry reminders are omitted via
@@ -1611,8 +1672,14 @@ heredoc (`internal/permission/shell_text.go`). Named variables such as `"$id"`,
   surface `Incomplete response returned, reason: max_output_tokens`. True
   context overflows never enter this retry loop: non-tool-call overflows remain
   `stopReason: "length"` for Pi's overflow compaction recovery, while
-  tool-call overflows terminate immediately with structured
-  `context_length_exceeded` for `RunLoop` session recovery. Daemon preserves
+  tool-call overflows rewrite to `stopReason: "error"` with structured
+  `context_length_exceeded` and defer `context_edit` (`replacement: null`) from
+  `turn_end` to `agent_before_settle` (unless aborted) so Pi's `_checkCompaction`
+  retains explicit overflow recovery eligibility and runs `_omitRecoveryAttempt`
+  plus in-place overflow compaction when compaction is enabled, while omitting
+  the truncated entry and terminating with `context_length_exceeded` for
+  `RunLoop` session recovery when compaction is disabled or already exhausted.
+  Daemon preserves
   abort-grace handling on `stopReason: "aborted"`,
   clears buffered assistant output and trailing text on failed or aborted
   messages while keeping `usage`, failure codes, and diagnostics, and only maps
@@ -3057,11 +3124,14 @@ with `schtasks /IT`.
 During development, `LINGER_COMPUTER_CUA_PATH` makes the Daemon use an already
 authorized Cua executable.
 
-`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 11 CUA and
+`LINGER_COMPUTER_UI_FEATURES` (default `"all"`) controls the 16 CUA and
 Browser-Use runtime feature flags (`guide_v2`, `settle_v2`, `save_v2`,
 `ax_boost`, `browser_fast`, `mask`, `think_gears`, `micro_prefix`,
-`app_hints`, `pip`, `human_page_bg`). Disable individual flags with `-<flag>`
-(for example `"-pip,-think_gears"`) or set `"off"` for a complete runtime rollback.
+`app_hints`, `pip`, `human_page_bg`, `window_binding`, `ui_advisor`,
+`no_op_heal`, `site_hints`, `list_fold`). Disable individual flags with `-<flag>`
+(for example `"-pip,-think_gears,-ui_advisor"`) or set `"off"` for a complete
+runtime rollback. Optional `LINGER_COMPUTER_UI_ADVISOR_MODEL` overrides the
+model used by `ui_advisor` escalations.
 
 Before delivery, still run `make check BASE=<target-branch>` from the repository
 root; it includes the Computer's fast checks.
