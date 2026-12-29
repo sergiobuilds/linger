@@ -82,6 +82,20 @@ export interface HybridCuaCoordinatorOptions {
   readonly skydive?: HybridSkydiveControl;
 }
 
+export interface HybridBackgroundTaskSummary {
+  readonly handoffId?: string;
+  readonly appOrDomain?: string;
+  readonly status: "running" | "awaiting_approval" | "completed" | "failed";
+  readonly summary?: string;
+}
+
+export interface HybridBackgroundStateContribution {
+  readonly activeTaskCount?: number;
+  readonly awaitingApprovalCount?: number;
+  readonly summary?: string;
+  readonly tasks?: readonly HybridBackgroundTaskSummary[];
+}
+
 function isSkydiveDriveEligible(
   running: boolean,
   status: HostIpcStatusFromChild | undefined,
@@ -137,6 +151,13 @@ export class HybridCuaCoordinatorModule implements Module {
   #latestRawStatus: HostIpcStatusFromChild | undefined;
   #lastHelloKey: string | undefined;
 
+  readonly #externalBrakeHandlers = new Set<() => Promise<void> | void>();
+  readonly #delegationHandlers = new Set<
+    (data: unknown) => Promise<void> | void
+  >();
+  readonly #backgroundStateContributors = new Set<
+    () => HybridBackgroundStateContribution
+  >();
   readonly #unsubscribe: Array<() => void> = [];
 
   constructor(options: HybridCuaCoordinatorOptions = {}) {
@@ -205,22 +226,108 @@ export class HybridCuaCoordinatorModule implements Module {
     this.#unregisterFallbackBrake();
   }
 
+  registerExternalBrakeHandler(
+    handler: () => Promise<void> | void,
+  ): () => void {
+    this.#externalBrakeHandlers.add(handler);
+    return () => {
+      this.#externalBrakeHandlers.delete(handler);
+    };
+  }
+
+  registerDelegationHandler(
+    handler: (data: unknown) => Promise<void> | void,
+  ): () => void {
+    const prevSize = this.#delegationHandlers.size;
+    this.#delegationHandlers.add(handler);
+    if (prevSize === 0 && this.#delegationHandlers.size > 0) {
+      this.#syncClientHello();
+    }
+    return () => {
+      this.#delegationHandlers.delete(handler);
+      if (this.#delegationHandlers.size === 0) {
+        this.#syncClientHello();
+      }
+    };
+  }
+
+  registerBackgroundStateContributor(
+    contributor: () => HybridBackgroundStateContribution,
+  ): () => void {
+    this.#backgroundStateContributors.add(contributor);
+    return () => {
+      this.#backgroundStateContributors.delete(contributor);
+    };
+  }
+
+  requestBackgroundStateSync(immediate = false): void {
+    this.#scheduleBackgroundStateSync(immediate);
+    this.#syncFallbackBrakeShortcut();
+  }
+
   #hasFeature(feature: string): boolean {
     if (!this.#latestRunning) return false;
     const raw = this.#latestRawStatus?.hostIpcFeatures;
     return Array.isArray(raw) && raw.includes(feature);
   }
 
+  #collectBackgroundContributions(): {
+    readonly activeTaskCount: number;
+    readonly awaitingApprovalCount: number;
+    readonly summaries: readonly string[];
+    readonly tasks: readonly HybridBackgroundTaskSummary[];
+  } {
+    let activeTaskCount = 0;
+    let awaitingApprovalCount = 0;
+    const summaries: string[] = [];
+    const tasks: HybridBackgroundTaskSummary[] = [];
+    for (const contributor of this.#backgroundStateContributors) {
+      try {
+        const part = contributor();
+        if (
+          typeof part.activeTaskCount === "number" &&
+          Number.isFinite(part.activeTaskCount) &&
+          part.activeTaskCount > 0
+        ) {
+          activeTaskCount += Math.trunc(part.activeTaskCount);
+        }
+        if (
+          typeof part.awaitingApprovalCount === "number" &&
+          Number.isFinite(part.awaitingApprovalCount) &&
+          part.awaitingApprovalCount > 0
+        ) {
+          awaitingApprovalCount += Math.trunc(part.awaitingApprovalCount);
+        }
+        if (part.summary && part.summary.trim()) {
+          summaries.push(part.summary.trim());
+        }
+        if (part.tasks && part.tasks.length > 0) {
+          for (const t of part.tasks) {
+            if (tasks.length < 32) tasks.push(t);
+          }
+        }
+      } catch (error) {
+        this.#ctx?.log.warn("hybrid_cua.bg_state_contributor_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    return { activeTaskCount, awaitingApprovalCount, summaries, tasks };
+  }
+
   #activeBackgroundCount(): number {
     const daemon = this.#daemon;
-    if (!daemon) return 0;
-    return daemon.computerUseApps().length + daemon.activeBrowserOps();
+    const localCount = daemon
+      ? daemon.computerUseApps().length + daemon.activeBrowserOps()
+      : 0;
+    const contributed = this.#collectBackgroundContributions();
+    return Math.max(localCount, contributed.activeTaskCount);
   }
 
   // Triggered from Desktop UI (tray menu, fallback shortcut, window stop).
-  // Stops local ComputerDaemon CUA/Browser operations and sends an OOB
-  // `session.stop` with `origin: "desktop_brake"` so Skydive stops immediately
-  // without echoing `event.global_brake` back.
+  // Stops local ComputerDaemon CUA/Browser operations, cancels tracked external
+  // runs, and sends an OOB `session.stop` with `origin: "desktop_brake"` so
+  // Skydive stops immediately without echoing `event.global_brake` back.
   async triggerDesktopGlobalBrake(): Promise<void> {
     this.#ctx?.log.info("hybrid_cua.desktop_global_brake", {
       activeBackgroundCount: this.#activeBackgroundCount(),
@@ -228,6 +335,7 @@ export class HybridCuaCoordinatorModule implements Module {
     });
     this.#releaseActiveLease("desktop_global_brake");
     this.#daemon?.stopAllComputerUse();
+    this.#invokeExternalBrakeHandlers();
     if (this.#skydive?.isRunning()) {
       await this.#skydive
         .stopSession({
@@ -239,6 +347,22 @@ export class HybridCuaCoordinatorModule implements Module {
             error: error instanceof Error ? error.message : String(error),
           });
         });
+    }
+  }
+
+  #invokeExternalBrakeHandlers(): void {
+    for (const handler of this.#externalBrakeHandlers) {
+      try {
+        void Promise.resolve(handler()).catch((error) => {
+          this.#ctx?.log.warn("hybrid_cua.external_brake_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
+      } catch (error) {
+        this.#ctx?.log.warn("hybrid_cua.external_brake_failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   }
 
@@ -272,7 +396,10 @@ export class HybridCuaCoordinatorModule implements Module {
     }
     const serverVersion = this.#latestRawStatus?.hostIpcProtocolVersion ?? 1;
     if (serverVersion < HOST_IPC_CLIENT_PROTOCOL_VERSION) return;
-    const features = [...HOST_IPC_CLIENT_FEATURES];
+    const features: string[] = [...HOST_IPC_CLIENT_FEATURES];
+    if (this.#delegationHandlers.size > 0) {
+      features.push("delegate_background_v1");
+    }
     const key = `${String(this.#latestChildPid ?? 0)}:${features.join(",")}`;
     if (key === this.#lastHelloKey) return;
     this.#lastHelloKey = key;
@@ -301,11 +428,53 @@ export class HybridCuaCoordinatorModule implements Module {
       });
       this.#releaseActiveLease("skydive_global_brake");
       this.#daemon?.stopAllComputerUse();
+      this.#invokeExternalBrakeHandlers();
       return;
     }
 
     if (event === "event.request_foreground_lease") {
       void this.#handleForegroundLeaseRequest(data);
+      return;
+    }
+
+    if (event === "event.delegate_background_task") {
+      if (!this.#hasFeature("delegate_background_v1")) {
+        this.#ctx?.log.warn("hybrid_cua.delegation_rejected_unsupported");
+        return;
+      }
+      if (this.#delegationHandlers.size === 0) {
+        const reqId =
+          data &&
+          typeof data === "object" &&
+          typeof (data as { requestId?: unknown }).requestId === "string"
+            ? (data as { requestId: string }).requestId
+            : undefined;
+        if (reqId && this.#skydive?.isRunning()) {
+          void this.#skydive
+            .callHybridRpc("host.resolve_delegation", {
+              requestId: reqId,
+              ok: false,
+              accepted: false,
+              rejectionCode: "DELEGATION_NOT_CONFIGURED",
+              error: "Background delegation coordinator is not enabled",
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      for (const handler of this.#delegationHandlers) {
+        try {
+          void Promise.resolve(handler(data)).catch((error) => {
+            this.#ctx?.log.warn("hybrid_cua.delegation_handler_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
+        } catch (error) {
+          this.#ctx?.log.warn("hybrid_cua.delegation_handler_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
     }
   }
 
@@ -605,7 +774,9 @@ export class HybridCuaCoordinatorModule implements Module {
 
     const apps = this.#daemon.computerUseApps();
     const browserOps = this.#daemon.activeBrowserOps();
-    const activeCount = apps.length + browserOps;
+    const localCount = apps.length + browserOps;
+    const contributed = this.#collectBackgroundContributions();
+    const activeCount = Math.max(localCount, contributed.activeTaskCount);
     const summaryParts: string[] = [];
     if (apps.length > 0) {
       summaryParts.push(apps.map((a) => a.appName || a.bundleId).join(", "));
@@ -615,9 +786,18 @@ export class HybridCuaCoordinatorModule implements Module {
         browserOps === 1 ? "Browser" : `Browser (${String(browserOps)})`,
       );
     }
+    for (const s of contributed.summaries) {
+      summaryParts.push(s);
+    }
     const payload: Record<string, unknown> = {
       activeCount,
-      ...(summaryParts.length > 0 ? { summary: summaryParts.join(" · ") } : {}),
+      ...(contributed.awaitingApprovalCount > 0
+        ? { awaitingApprovalCount: contributed.awaitingApprovalCount }
+        : {}),
+      ...(summaryParts.length > 0
+        ? { summary: summaryParts.join(" · ").slice(0, 500) }
+        : {}),
+      ...(contributed.tasks.length > 0 ? { tasks: contributed.tasks } : {}),
     };
     const serialized = JSON.stringify(payload);
     if (serialized === this.#lastPushedBgJson) return;
