@@ -1652,3 +1652,76 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestWeightUpdateOwnerStartWithMissingReceipt(t *testing.T) {
+	for _, name := range []string{"installed", "kit busy", "force", "unload first", "unmanaged", "target changed", "cancel", "stop", "overlap"} {
+		t.Run(name, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = stagedWeights(t, "idle")
+			s.response = `{"schema":"localmodels.library-event/v1","event":"result","ok":true}`
+			l := s.managedLibrary(t)
+			tool := l.currentTool()
+			writeModelSourceJSON(t, tool.StateDirectory, map[string]any{"schema": modelSourceSchema, "mode": "local", "runtime": "pi", "runtime_model": "localmodels-library/model"})
+			tool.Python = filepath.Join(tool.ModuleDirectory, "localmodels", "model_management.py")
+			if err := os.WriteFile(filepath.Join(tool.ModuleDirectory, "localmodels", "model_lifecycle.py"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			l.toolHandle = NewToolHandle(tool)
+			g := weightGrant{Revision: weightRevision, CommitID: strings.Repeat("a", 32), Staged: true, missingReceipt: true}
+			if err := l.weights.saveLocked(weightModelID, g); err != nil {
+				t.Fatal(err)
+			}
+			action := Action{Name: ActionLoad, Model: weightModelID}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			deadline := time.Now().Add(3 * time.Second)
+			var stopped atomic.Bool
+			switch name {
+			case "force":
+				action.Force = true
+			case "unload first":
+				action.UnloadFirst = []string{weightOtherID}
+			case "unmanaged":
+				s.status = weightStatus(t, "idle", nil)
+			case "target changed":
+				s.status = []byte(strings.ReplaceAll(string(s.status), weightRevision, strings.Repeat("b", 64)))
+			case "kit busy":
+				s.response = `{"schema":"localmodels.library-event/v1","event":"error","code":"JOB_RUNNING","ok":false}`
+			case "cancel":
+				s.onStatus = cancel
+			case "overlap", "stop":
+				s.onStatus = func() {
+					s.mu.Lock()
+					s.onStatus = nil
+					s.mu.Unlock()
+					if name == "stop" {
+						defer stopped.Store(true)
+						if ref, ok := l.Act(t.Context(), Action{Name: ActionUnload, Model: weightModelID}, deadline); !ok || ref != nil {
+							t.Errorf("Stop: %v %+v", ok, ref)
+						}
+						return
+					}
+					if ref, ok := l.Act(ctx, action, deadline); !ok || ref == nil || ref.Code != "JOB_RUNNING" {
+						t.Errorf("duplicate Start: %v %+v", ok, ref)
+					}
+				}
+			}
+			ref, answered := l.Act(ctx, action, deadline)
+			accepted := name == "installed" || name == "overlap"
+			if answered != (name != "cancel") || answered && (accepted != (ref == nil) || ref != nil && ref.Code != "JOB_RUNNING") {
+				t.Fatalf("Start answered=%v refusal=%+v", answered, ref)
+			}
+			if name == "stop" {
+				waitFor(t, "owner Stop", stopped.Load)
+				s.expect(t, map[string]any{"action": "unload", "model": weightModelID})
+			} else if accepted || name == "kit busy" {
+				s.expect(t, map[string]any{"action": "load", "model": weightModelID})
+			} else {
+				s.expect(t)
+			}
+			if l.weights.commits()[weightModelID] != g || l.waitWeightCommit(ctx, weightModelID, deadline) {
+				t.Fatal("Start released the pending update")
+			}
+		})
+	}
+}

@@ -236,6 +236,9 @@ func withdrawWeightResume(dir, id string) {
 
 func (l *Library) cancelWeightRestore(ctx context.Context, id string, deadline time.Time) {
 	l.mu.Lock()
+	if cancel := l.weightStarts[id]; cancel != nil {
+		cancel()
+	}
 	intent := l.weightRestore
 	selected := intent != nil && intent.model == id
 	if selected {

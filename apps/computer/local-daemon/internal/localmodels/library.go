@@ -129,6 +129,7 @@ type Library struct {
 	weightCancel                context.CancelFunc
 	weightCommit                chan struct{}
 	weightReconciling           string
+	weightStarts                map[string]context.CancelFunc
 	weightRestore               *weightRestoreIntent
 	weightModel, weightRevision string
 
@@ -2070,10 +2071,7 @@ func (l *Library) act(ctx context.Context, action Action, deadline time.Time, ow
 		}
 		l.mu.Unlock()
 		if recovering || owner && !l.waitWeightCommit(ctx, action.Model, deadline) {
-			if ctx.Err() != nil || !time.Now().Before(deadline) {
-				return nil, false
-			}
-			return &wire.LocalModelActionRefusal{Code: "JOB_RUNNING", Detail: "the model update is awaiting confirmation"}, true
+			return l.startWithMissingReceipt(ctx, action, deadline)
 		}
 		return l.startLoad(ctx, action, deadline, false)
 	case ActionUpgradeEngine:

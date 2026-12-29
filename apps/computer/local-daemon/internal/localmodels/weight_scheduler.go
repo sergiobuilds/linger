@@ -74,9 +74,69 @@ func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time
 		}
 	}
 	// An older server can lose the receipt while its subprocess is still
-	// switching. A 404 cannot release either Start or startup restore.
+	// switching. A 404 cannot settle the commit or release automatic restore.
 	jobs := l.weights.commits()
 	return len(jobs) == 0 || id != "" && jobs[id].CommitID == ""
+}
+
+// A missing receipt leaves the update fenced. Only an ordinary owner Start
+// may ask the same managed Kit to admit the currently installed deployment.
+func (l *Library) startWithMissingReceipt(ctx context.Context, a Action, deadline time.Time) (*wire.LocalModelActionRefusal, bool) {
+	busy := &wire.LocalModelActionRefusal{Code: "JOB_RUNNING", Detail: "the model update is awaiting confirmation"}
+	check, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	if check.Err() != nil {
+		return nil, false
+	}
+	id := a.Model
+	g := l.weights.commits()[id]
+	tool, gen := l.toolHandle.Snapshot()
+	if !g.missingReceipt || g.awaitingRow || a.Force || len(a.UnloadFirst) != 0 || a.StageOnly || a.DeferUntilIdle || a.ForceTerminate ||
+		a.TargetRevision != "" || a.ApprovedDownloadBytes != nil || tool == nil || !tool.hasManagement() || !tool.ownsLifecycle() {
+		return busy, true
+	}
+
+	l.mu.Lock()
+	if l.weightReconciling == id || l.weightStarts[id] != nil || l.jobs[id] != nil ||
+		l.isUnloadingLocked(id) || l.isEngineRestartingLocked(id) || l.stoppingCount > 0 || l.closed {
+		l.mu.Unlock()
+		return busy, true
+	}
+	stopGen := l.stopGen
+	if l.weightStarts == nil {
+		l.weightStarts = make(map[string]context.CancelFunc)
+	}
+	l.weightStarts[id] = cancel
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		delete(l.weightStarts, id)
+		l.mu.Unlock()
+	}()
+
+	defer context.AfterFunc(l.ctx, cancel)()
+	defer l.holdKit()()
+	client, err := l.modelClient(check, tool, gen)
+	var data []byte
+	if err == nil && client != nil && client.management != "" {
+		data, _, err = client.librarySnapshot(check)
+	}
+	if ctx.Err() != nil || !time.Now().Before(deadline) {
+		return nil, false
+	}
+	if err != nil || data == nil || check.Err() != nil || l.toolHandle.Generation() != gen ||
+		l.weights.commits()[id] != g || l.checkLaunchAllowed(stopGen) != nil {
+		return busy, true
+	}
+	snapshot, err := mapStatus(data, l.now())
+	if err == nil && snapshot.Available {
+		for _, row := range snapshot.Models {
+			if u := row.WeightUpdate; row.ID == id && u != nil && u.TargetRevision == g.Revision && u.State == "staged" {
+				return l.startLoad(ctx, a, deadline, false)
+			}
+		}
+	}
+	return busy, true
 }
 
 // Only after Kit refused a foreground load, follow this model's original

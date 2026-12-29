@@ -357,8 +357,10 @@
     A missing receipt and an unchanged idle deployment still mean pending.
     Keep the original ID across restarts. Suspend receipt checks if the row
     is absent, missing or failed until it reappears. A confirmed removal
-    retires the matching job. Fence restore and owner Start
-    for that model only. Return `JOB_RUNNING` while confirmation is pending.
+    retires the matching job. Fence automatic restore for that model only.
+    After a missing receipt, an ordinary owner Start may ask Kit to load
+    the installed version if a fresh managed status still confirms the same
+    staged target. Neither admission nor refusal settles the update.
     A repeated Start must preserve the original warmup and its receipt
     check. A late completion may warm the original selection once, after
     rechecking its source, idle state and leases. Stop or a new selection
