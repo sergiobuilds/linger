@@ -830,12 +830,20 @@ computer` group. An absent model is downloadable unless the Computer refuses
   `CardReceipt` (`SettledCardReceipt`) with a 24px icon, 12px status badge,
   and `View ›` toggle that expands in place to restore the original card with
   `CardDone` and `Collapse`. File attachment cards (`MessageFileItem`
-  `variant="attachment"`) composite the 4 Figma PNG glow layers from
-  `public/card-artwork/` (`lilac`, `apricot`, `orchid`, `pearl`) behind tilted
-  2-page cover art (`FileCoverArt`, palette derived from `data-kind` and
-  extension via CSS custom properties) and top-right floating circular actions
-  (preserving desktop default-app open, download-to-reveal, executable-file
-  blocks, and expandable error banners), while native collaborative online
+  `variant="attachment"`) use pure-CSS semantic radial washes keyed by 12
+  `data-kind` tokens (`pdf`, `word`, `spreadsheet`, `presentation`, `markdown`,
+  `code`, `html`, `archive`, `video`, `image`, `audio`, `generic`) behind 12
+  crafted miniature carrier silhouettes (`FileCoverArt`, locked at `right: 42px`
+  with uppercase extension badges and no truncated repeated title) and top-right
+  floating circular actions (preserving desktop default-app open,
+  download-to-reveal, executable-file blocks, and expandable error banners).
+  Playable `audio/*` attachments (`MessageAudioCard`, routed via
+  `selectArtifactRenderer`) render inline in the chat stream with `<audio
+preload="metadata">`, 34-bar interactive waveform scrubbing (deterministic first-frame peaks with optional
+  post-play decode for `<= 8 MiB` / `<= 10 min`), global single-active mutual
+  exclusion, 4 states (idle / loading / playing / error), and horizontal
+  top-right actions, falling back to the static `audio` file card when offline,
+  disabled, or missing a published version. Native collaborative online
   documents (`format === "blocknote"`, `variant="online-document"`) use a
   pure-white full-width card with a soft-blue document tile and trailing
   chevron. Computer permissions share one request with
