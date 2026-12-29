@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -198,7 +199,11 @@ func (s *weightServer) library(t *testing.T, root string) *Library {
 func (s *weightServer) check(t *testing.T, l *Library, restore bool) {
 	t.Helper()
 	defer l.holdKit()()
-	l.tryWeightUpdate(t.Context(), s.client, l.toolHandle.Generation(), restore)
+	var target string
+	if restore {
+		target = weightModelID
+	}
+	l.tryWeightUpdate(t.Context(), s.client, l.toolHandle.Generation(), target)
 }
 
 func (s *weightServer) expect(t *testing.T, want ...map[string]any) {
@@ -322,8 +327,8 @@ func TestWeightUpdatePreemptsOnlyTheMatchingTransfer(t *testing.T) {
 	s.expect(t)
 }
 
-func TestWeightUpdateSameRevisionKeepsIDsSeparate(t *testing.T) {
-	s := newWeightServer(t)
+func (s *weightServer) addSibling(t *testing.T) map[string]any {
+	t.Helper()
 	var doc map[string]any
 	if err := json.Unmarshal(s.status, &doc); err != nil {
 		t.Fatal(err)
@@ -337,6 +342,12 @@ func TestWeightUpdateSameRevisionKeepsIDsSeparate(t *testing.T) {
 	sibling["weight_update"].(map[string]any)["target_model_id"] = weightOtherID
 	doc["models"] = append(doc["models"].([]any), sibling)
 	s.status, _ = json.Marshal(doc)
+	return doc
+}
+
+func TestWeightUpdateSameRevisionKeepsIDsSeparate(t *testing.T) {
+	s := newWeightServer(t)
+	doc := s.addSibling(t)
 	root := t.TempDir()
 	l := s.library(t, root)
 	approveWeight(t, l, ActionUpdateWeights, weightModelID)
@@ -355,6 +366,7 @@ func TestWeightUpdateSameRevisionKeepsIDsSeparate(t *testing.T) {
 	s.response = ""
 	s.check(t, l, false)
 	s.expect(t, weightRequest(weightModelID, "stage_only"))
+	var other map[string]any
 	if err := json.Unmarshal(stagedWeights(t, "idle"), &other); err != nil {
 		t.Fatal(err)
 	}
@@ -905,7 +917,7 @@ func TestWeightUpdateRestoreProbeBudgetEndsAtSubmission(t *testing.T) {
 	go func() {
 		defer close(done)
 		defer l.holdKit()()
-		l.tryWeightUpdate(probe, s.client, l.toolHandle.Generation(), true)
+		l.tryWeightUpdate(probe, s.client, l.toolHandle.Generation(), weightModelID)
 	}()
 	select {
 	case <-started:
@@ -928,7 +940,7 @@ func TestWeightUpdateRestoreProbeBudgetEndsAtSubmission(t *testing.T) {
 }
 
 func TestWeightUpdateRefusedSubmission(t *testing.T) {
-	for _, scenario := range []string{"refused", "untraced dial", "accepted before refused dial", "newer job"} {
+	for _, scenario := range []string{"refused", "invalid_action", "unsupported_media_type", "request_too_large", "unavailable", "unknown", "untraced dial", "accepted before refused dial", "newer job"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := newWeightServer(t)
 			s.status = stagedWeights(t, "idle")
@@ -954,6 +966,9 @@ func TestWeightUpdateRefusedSubmission(t *testing.T) {
 				// POST to make sure a later dial cannot erase that receipt.
 				ctx := r.Context()
 				switch scenario {
+				case "invalid_action", "unsupported_media_type", "request_too_large", "unavailable", "unknown":
+					code := map[string]int{"invalid_action": 400, "unsupported_media_type": 415, "request_too_large": 413, "unavailable": 503, "unknown": 400}[scenario]
+					return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"error":%q}`, scenario)))}, nil
 				case "untraced dial":
 					ctx = t.Context()
 				case "accepted before refused dial":
@@ -987,9 +1002,9 @@ func TestWeightUpdateRefusedSubmission(t *testing.T) {
 				t.Fatalf("unexpected submissions: %d", posts.Load())
 			}
 			switch scenario {
-			case "refused":
+			case "refused", "invalid_action", "unsupported_media_type", "request_too_large":
 				if reads.Load() != 0 || g.CommitID != "" || !restarted.waitWeightCommit(t.Context(), weightModelID, time.Now()) {
-					t.Fatalf("refused dial fenced Start: reads=%d grant=%+v", reads.Load(), g)
+					t.Fatalf("rejected submission fenced Start: reads=%d grant=%+v", reads.Load(), g)
 				}
 				if state := restarted.Snapshot().Models[0].WeightUpdate.State; state != "paused" {
 					t.Fatalf("expected fresh approval, got %s", state)
@@ -1059,7 +1074,7 @@ func TestWeightUpdateRecoverLostReceiptAcrossRestart(t *testing.T) {
 
 func (s *weightServer) beforeRestore(ctx context.Context, l *Library) error {
 	defer l.holdKit()()
-	return l.beforeWeightRestore(ctx, s.client, l.toolHandle.Generation())
+	return l.beforeWeightRestore(ctx, s.client, l.toolHandle.Generation(), weightModelID)
 }
 
 func TestWeightUpdateExpiredProbePreservesConsent(t *testing.T) {
@@ -1142,7 +1157,7 @@ func TestWeightUpdateReadOnlyRecovery(t *testing.T) {
 }
 
 func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
-	for _, test := range []string{"no longer offered", "same revision", "status unavailable"} {
+	for _, test := range []string{"no longer offered", "same revision", "status unavailable", "absent", "failed"} {
 		t.Run(test, func(t *testing.T) {
 			s := newWeightServer(t)
 			s.status = stagedWeights(t, "idle")
@@ -1157,6 +1172,8 @@ func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
 				after = stagedWeights(t, "idle")
 			case "status unavailable":
 				after = nil
+			case "absent", "failed":
+				after = weightStatus(t, test, nil)
 			}
 			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodPost {
@@ -1182,6 +1199,19 @@ func TestWeightUpdateLostServerJobRechecksDeployment(t *testing.T) {
 			s.check(t, l, false)
 			if reads.Load() != 2 {
 				t.Fatal("immediate retry after an uncertain transaction")
+			}
+			if test == "failed" || test == "absent" {
+				if l.weights.pending(l.now().Add(time.Hour), false) {
+					t.Fatal("kept polling without a usable model")
+				}
+				returned, err := mapStatus(stagedWeights(t, "idle"), l.now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				l.commit(returned, true)
+				if model, job := l.weights.commit(); model != weightModelID || job.CommitID != g.CommitID || !l.weights.pending(l.now(), false) {
+					t.Fatal("returning row did not resume the original receipt")
+				}
 			}
 			s.mu.Lock()
 			s.status = stagedWeights(t, "idle")
@@ -1357,7 +1387,7 @@ func TestWeightUpdateLateWarmupHonorsCurrentIntentOnce(t *testing.T) {
 				}
 			}
 			gen := l.toolHandle.Generation()
-			l.weightRestore = &weightRestoreIntent{jobID: "original", request: lifecycleRequest{Action: "restore", Fallback: weightModelID}, gen: gen}
+			l.weightRestore = &weightRestoreIntent{model: weightModelID, jobID: "original", request: lifecycleRequest{Action: "restore", Fallback: weightModelID}, gen: gen}
 			switch name {
 			case "stopped":
 				l.Act(t.Context(), Action{Name: ActionUnload, Model: weightModelID}, time.Now().Add(time.Second))
@@ -1416,16 +1446,36 @@ func TestWeightUpdateReceiptWriteFailurePreservesJobAndBacksOff(t *testing.T) {
 	}
 }
 
+func (s *weightServer) managedLibrary(t *testing.T) *Library {
+	t.Helper()
+	root := t.TempDir()
+	l := s.library(t, root)
+	if err := os.WriteFile(filepath.Join(root, "localmodels", "model_server.py"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	tool := l.currentTool()
+	tool.StateDirectory = filepath.Join(root, "state")
+	if err := os.MkdirAll(tool.StateDirectory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	l.toolHandle = NewToolHandle(tool)
+	l.kitGate <- struct{}{}
+	l.kitProcess = &kitProcess{generation: l.toolHandle.Generation(), client: s.client, done: make(chan struct{})}
+	<-l.kitGate
+	t.Cleanup(func() {
+		l.kitGate <- struct{}{}
+		l.kitProcess = nil
+		<-l.kitGate
+	})
+	return l
+}
+
 func TestWeightUpdateForegroundAdmissionFollowsOnlyTheOriginalJob(t *testing.T) {
-	for _, name := range []string{"completed", "cancelled", "lost stream", "missing", "other model", "replaced"} {
+	for _, name := range []string{"completed", "settled", "cancelled", "lost stream", "missing", "other model", "replaced"} {
 		t.Run(name, func(t *testing.T) {
 			s := newWeightServer(t)
 			s.status = stagedWeights(t, "idle")
-			root := t.TempDir()
-			l := s.library(t, root)
-			if err := os.WriteFile(filepath.Join(root, "localmodels", "model_server.py"), nil, 0600); err != nil {
-				t.Fatal(err)
-			}
+			l := s.managedLibrary(t)
 			g := weightGrant{Revision: weightRevision, CommitID: strings.Repeat("a", 32), missingReceipt: name == "missing"}
 			id := weightModelID
 			if name == "other model" {
@@ -1434,14 +1484,6 @@ func TestWeightUpdateForegroundAdmissionFollowsOnlyTheOriginalJob(t *testing.T) 
 			if err := l.weights.saveLocked(id, g); err != nil {
 				t.Fatal(err)
 			}
-			l.kitGate <- struct{}{}
-			l.kitProcess = &kitProcess{generation: l.toolHandle.Generation(), client: s.client, done: make(chan struct{})}
-			<-l.kitGate
-			defer func() {
-				l.kitGate <- struct{}{}
-				l.kitProcess = nil
-				<-l.kitGate
-			}()
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
 			var reads atomic.Int32
@@ -1458,6 +1500,8 @@ func TestWeightUpdateForegroundAdmissionFollowsOnlyTheOriginalJob(t *testing.T) 
 				case "lost stream":
 					_, _ = fmt.Fprintln(w, `{"data":{"type":"result","ok":true,"switched":true}}`)
 					return true
+				case "settled":
+					l.finishWeightJob(id, g, true, true, "success")
 				case "replaced":
 					next := g
 					next.CommitID = strings.Repeat("b", 32)
@@ -1469,7 +1513,7 @@ func TestWeightUpdateForegroundAdmissionFollowsOnlyTheOriginalJob(t *testing.T) 
 				}
 				return false
 			}
-			if admitted := l.awaitWeightAdmission(ctx, weightModelID); admitted != (name == "completed") {
+			if admitted := l.awaitWeightAdmission(ctx, weightModelID); admitted != (name == "completed" || name == "settled") {
 				t.Errorf("retry permitted=%v", admitted)
 			}
 			var want int32 = 1
@@ -1483,6 +1527,100 @@ func TestWeightUpdateForegroundAdmissionFollowsOnlyTheOriginalJob(t *testing.T) 
 				t.Errorf("reads=%d want %d", reads.Load(), want)
 			}
 			s.expect(t, weightRequest(id, "apply_staged"))
+		})
+	}
+}
+
+func TestWeightUpdateStagedConsentUsesProjectedCost(t *testing.T) {
+	for _, tt := range []struct{ state, cost, action string }{
+		{"available", "unmetered", ActionUpdateWeights},
+		{"paused", "metered", ActionUpdateWeightsAnyNetwork},
+		{"failed", "unknown", ActionUpdateWeightsAnyNetwork},
+	} {
+		s := newWeightServer(t)
+		s.status = stagedWeights(t, "idle")
+		l := s.library(t, t.TempDir())
+		l.weights.cost, l.weights.observedAt = tt.cost, l.now()
+		if tt.state != "available" {
+			g := weightGrant{Revision: weightRevision, Staged: true}
+			if tt.state == "failed" {
+				g.Failures = 3
+			}
+			if err := l.weights.saveLocked(weightModelID, g); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snapshot, err := mapStatus(s.status, l.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		u := l.commit(snapshot, true).Models[0].WeightUpdate
+		if u.State != tt.state || u.NetworkCost != tt.cost || u.RemainingDownloadBytes != 0 {
+			t.Fatalf("wrong consent offer: %+v", u)
+		}
+		approveWeight(t, l, tt.action, weightModelID)
+		s.check(t, l, false)
+		s.expect(t, weightRequest(weightModelID, "apply_staged"))
+	}
+}
+
+func TestWeightUpdateStartupSelection(t *testing.T) {
+	for _, scene := range []string{"only sibling staged", "sibling pending", "stop", "change selection"} {
+		t.Run(scene, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = stagedWeights(t, "idle")
+			s.addSibling(t)
+			l := s.managedLibrary(t)
+			tool := l.currentTool()
+			selectModel := func(id string) {
+				if err := os.WriteFile(PlanFile(tool.StateDirectory), fmt.Appendf(nil, `{"model_id":%q}`, id), 0600); err != nil {
+					t.Error(err)
+				}
+			}
+			selectModel(weightModelID)
+			if scene == "only sibling staged" {
+				approveWeight(t, l, ActionUpdateWeights, weightOtherID)
+			} else {
+				approveWeight(t, l, ActionUpdateWeights, weightModelID)
+			}
+			if scene == "sibling pending" {
+				if err := l.weights.saveLocked(weightOtherID, weightGrant{Revision: weightRevision, CommitID: strings.Repeat("b", 32)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet {
+					return false
+				}
+				s.mu.Lock()
+				action := s.actions[len(s.actions)-1]["action"]
+				s.mu.Unlock()
+				if action == "restore" {
+					_, _ = fmt.Fprintln(w, `{"data":{"schema":"localmodels.model-lifecycle/v1","result":{}}}`+"\n"+`{"exit_code":0}`)
+					return true
+				}
+				switch scene {
+				case "stop":
+					l.cancelWeightRestore(t.Context(), weightModelID, time.Now().Add(time.Second))
+				case "change selection":
+					selectModel(weightOtherID)
+				}
+				return false
+			}
+			if _, err := l.restoreManaged(t.Context(), tool, l.toolHandle.Generation(), RestoreOptions{}, nil, weightModelID); err != nil {
+				t.Fatal(err)
+			}
+			apply := weightRequest(weightModelID, "apply_staged")
+			restore := map[string]any{"action": "restore", "fallback": weightModelID}
+			switch scene {
+			case "only sibling staged":
+				s.expect(t, restore)
+			case "sibling pending":
+				restore["busy"] = []any{weightOtherID}
+				s.expect(t, apply, restore)
+			default:
+				s.expect(t, apply)
+			}
 		})
 	}
 }

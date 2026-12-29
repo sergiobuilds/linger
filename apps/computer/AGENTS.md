@@ -328,7 +328,8 @@
     Neither app nor Kit updates grant download permission. Only a confirmed
     unmetered connection or a separate, process-local owner exception permits
     preparation, even for zero remaining bytes without a verified receipt.
-    The UI cost hint is advisory. Check the current OS path again at start
+    Project the UI cost hint after deriving the final actionable state,
+    including when an already verified update needs fresh approval. Check the current OS path again at start
     and during transfer. NetworkManager guesses remain unknown. On macOS
     use the signed helper's headless network mode when present. A pause or
     Daemon restart drops the exception. Foreground work preempts preparation
@@ -339,13 +340,14 @@
     exception. Limit unmetered failures without progress to three attempts.
     Kit owns reuse, disk admission, verification, mutual exclusion and rollback
     through first healthy load. Only a verified, idle row may receive
-    `apply_staged`, including one offline attempt before normal startup
-    restore. Recheck immediately on idle transitions and after unload
+    `apply_staged`, including one offline attempt for the selected model before
+    normal startup restore. Recheck immediately on idle transitions and after unload
     fences clear. A startup probe can time out or yield to foreground work
     without consuming approval. Persist the Kit job ID before submission.
     When the original POST fails on the very same traced dial and never
-    acquired a connection, release only that pending ID and require a new
-    approval. Never infer non-delivery after a restart or from a lookup.
+    acquired a connection, or Kit explicitly rejects that submission
+    during input validation, release only that pending ID and require
+    a new approval. Never infer non-delivery after a restart or from a lookup.
     After submission the commit has its own bounded wait. Startup restore
     and explicit Start join it. Foreground inference asks Kit for admission
     first. Only if refused as busy can it follow the same model's known
@@ -353,7 +355,9 @@
     Never repeat an accepted load, apply or inference request.
     Reconnect to the same job after an interrupted response or restart.
     A missing receipt and an unchanged idle deployment still mean pending.
-    Keep the original ID across restarts. Fence restore and owner Start
+    Keep the original ID across restarts. Suspend receipt checks if the row
+    is absent, missing or failed until it reappears. A confirmed removal
+    retires the matching job. Fence restore and owner Start
     for that model only. Return `JOB_RUNNING` while confirmation is pending.
     A repeated Start must preserve the original warmup and its receipt
     check. A late completion may warm the original selection once, after

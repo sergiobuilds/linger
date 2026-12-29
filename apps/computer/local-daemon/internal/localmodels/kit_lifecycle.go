@@ -105,39 +105,49 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 		if err != nil {
 			return RestoreResult{}, err
 		}
-		// A missing receipt must not block a different selected model. Kit
-		// also considers pending resume entries, so explicitly exclude the
-		// unresolved ID from that pass.
-		var pending string
-		for id := range jobs {
-			if !selected || req.selectsOtherModel(tool.StateDirectory, id) {
-				req.Busy = append(req.Busy, id)
-			} else {
-				pending = id
+		// Only the selected model may consume the startup window. Other
+		// unresolved jobs remain fenced in Kit's shared resume list.
+		var model string
+		if selected && l.weights != nil && l.weights.pending(l.now(), true) {
+			model = req.Fallback
+			if req.Selector != "" {
+				_, record, found := findDiskModelByPiModel(tool.StateDirectory, req.Selector)
+				if found {
+					model = record.ID
+				} else {
+					model = ""
+				}
 			}
 		}
-		if len(jobs) == 0 || pending != "" {
-			intent := &weightRestoreIntent{request: req, gen: gen, model: pending}
+		for id := range jobs {
+			if id != model {
+				req.Busy = append(req.Busy, id)
+			}
+		}
+		if model != "" {
+			intent := &weightRestoreIntent{request: req, gen: gen, model: model}
 			l.mu.Lock()
 			l.weightRestore = intent
 			l.mu.Unlock()
-			err = l.beforeWeightRestore(ctx, client, gen)
-			model, grant := l.weights.commit()
-			if pending != "" {
-				model, grant = pending, l.weights.commits()[pending]
-				if grant.CommitID == "" && ctx.Err() == nil {
-					err = nil
-				}
-			}
+			err = l.beforeWeightRestore(ctx, client, gen, model)
+			grant := l.weights.commits()[model]
+			current := intent.matchesSelection(tool.StateDirectory)
 			l.mu.Lock()
+			superseded := !current || l.weightRestore != intent
 			if l.weightRestore == intent {
-				if err != nil && ctx.Err() == nil && selected && grant.CommitID != "" {
-					intent.model, intent.jobID = model, grant.CommitID
+				if !superseded && err != nil && ctx.Err() == nil && grant.CommitID != "" {
+					intent.jobID = grant.CommitID
 				} else {
 					l.weightRestore = nil
 				}
 			}
 			l.mu.Unlock()
+			if superseded {
+				// We already hold the offline lock. Withdraw before an owner
+				// Stop blocked on that lock can race the normal restore.
+				withdrawWeightResume(tool.StateDirectory, model)
+				return RestoreResult{}, ctx.Err()
+			}
 		}
 		// Failed rows do not trigger job polling. Re-read status while Kit
 		// takes over pending loads from a previous owner.
@@ -168,12 +178,12 @@ type weightRestoreIntent struct {
 	gen     uint64
 }
 
-func (r lifecycleRequest) selectsOtherModel(dir, pending string) bool {
-	if r.Selector == "" {
-		return r.Fallback != "" && r.Fallback != pending
+func (intent *weightRestoreIntent) matchesSelection(dir string) bool {
+	source := ReadOverlay(dir)
+	if selector := intent.request.Selector; selector != "" {
+		return source.UsesLocalKit() && sameLocalPiModel(source.RuntimeModel, selector)
 	}
-	_, selected, found := findDiskModelByPiModel(dir, r.Selector)
-	return found && selected.ID != pending
+	return source == nil && readSavedPlanModelID(dir) == intent.model
 }
 
 // Kit preserves a queued model while its switch owns admission. A newer
@@ -193,23 +203,21 @@ func withdrawWeightResume(dir, id string) {
 func (l *Library) cancelWeightRestore(ctx context.Context, id string, deadline time.Time) {
 	l.mu.Lock()
 	intent := l.weightRestore
-	if intent == nil || intent.model != "" && intent.model != id {
-		l.mu.Unlock()
-		return
-	}
-	request, unresolved := intent.request, intent.model == ""
-	l.mu.Unlock()
-	tool, gen := l.toolHandle.Snapshot()
-	if tool == nil || gen != intent.gen || unresolved && request.selectsOtherModel(tool.StateDirectory, id) {
-		return
-	}
-	l.mu.Lock()
-	if l.weightRestore != intent || intent.model != "" && intent.model != id {
+	if intent == nil || intent.model != id {
 		l.mu.Unlock()
 		return
 	}
 	l.weightRestore = nil
+	deferred := intent.jobID != ""
 	l.mu.Unlock()
+	// Until handoff the startup caller owns both the lock and withdrawal.
+	if !deferred {
+		return
+	}
+	tool, gen := l.toolHandle.Snapshot()
+	if tool == nil || gen != intent.gen {
+		return
+	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	unlock, err := AcquireOfflineLifecycleLock(ctx, tool.StateDirectory)
@@ -276,13 +284,7 @@ func (l *Library) resumeWeightRestore(ctx context.Context, client *KitClient, ge
 	if !eligible || l.weightBusy(ctx, gen) {
 		return
 	}
-	source := ReadOverlay(tool.StateDirectory)
-	if req.Selector != "" {
-		if !source.UsesLocalKit() || !sameLocalPiModel(source.RuntimeModel, req.Selector) {
-			withdrawWeightResume(tool.StateDirectory, id)
-			return
-		}
-	} else if source != nil || readSavedPlanModelID(tool.StateDirectory) != id {
+	if !intent.matchesSelection(tool.StateDirectory) {
 		withdrawWeightResume(tool.StateDirectory, id)
 		return
 	}

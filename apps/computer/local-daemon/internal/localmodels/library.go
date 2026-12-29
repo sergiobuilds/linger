@@ -2166,6 +2166,10 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		}
 		runCtx, cancel := context.WithTimeout(l.ctx, l.actionTimeout)
 		defer cancel()
+		var pending string
+		if action.Name == ActionRemove {
+			pending = l.weights.commits()[action.Model].CommitID
+		}
 		stdout, exitCode, err := l.runOnce(runCtx, action)
 		refusal := documentRefusal(stdout, exitCode, err)
 		// The download can finish its cancellation and release its claim
@@ -2178,6 +2182,18 @@ func (l *Library) runAction(ctx context.Context, action Action, deadline time.Ti
 		// Publish the refreshed snapshot before answering a successful action so
 		// the gateway receives the updated state ahead of the reply.
 		if refusal == nil {
+			if pending != "" {
+				// A successful Kit removal proves the deployment is gone.
+				// Missing rows and receipt lookups alone cannot do this.
+				w := l.weights
+				w.mu.Lock()
+				if w.grants[action.Model].CommitID == pending {
+					if err := w.saveLocked(action.Model, weightGrant{}); err != nil {
+						slog.Warn("local_models.weight_removal_save_failed", "model", action.Model, "error", err)
+					}
+				}
+				w.mu.Unlock()
+			}
 			snap := l.Refresh(l.ctx)
 			if action.Name == ActionUnload || action.Name == ActionRemove {
 				l.persistStandbyResumeIfIdle(snap)

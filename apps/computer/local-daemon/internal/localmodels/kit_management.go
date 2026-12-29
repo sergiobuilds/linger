@@ -74,6 +74,31 @@ func (c *KitClient) startJob(ctx context.Context, path string, action any) (*kit
 	return job, nil
 }
 
+var errKitSubmissionRejected = errors.New("Kit rejected the job before admission")
+
+// Only a complete, recognized refusal from the original management POST
+// is decisive. Missing routes, server errors and malformed replies may
+// still have an accepted job behind them.
+func refusedBeforeAdmission(resp *http.Response) bool {
+	if resp.Header.Get("Content-Type") != "application/json" {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1025))
+	var doc map[string]string
+	if err != nil || len(data) > 1024 || json.Unmarshal(data, &doc) != nil || len(doc) != 1 {
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusBadRequest:
+		return doc["error"] == "invalid_action" || doc["error"] == "invalid_request" || doc["error"] == "invalid_length"
+	case http.StatusRequestEntityTooLarge:
+		return doc["error"] == "request_too_large"
+	case http.StatusUnsupportedMediaType:
+		return doc["error"] == "unsupported_media_type"
+	}
+	return false
+}
+
 func (j *kitJob) submit(ctx context.Context, path string, action any) error {
 	data, err := json.Marshal(action)
 	if err != nil {
@@ -84,6 +109,9 @@ func (j *kitJob) submit(ctx context.Context, path string, action any) error {
 		return err
 	}
 	defer resp.Body.Close()
+	if path == libraryActions && resp.StatusCode != http.StatusAccepted && refusedBeforeAdmission(resp) {
+		return errKitSubmissionRejected
+	}
 	var reply struct {
 		ID string `json:"job_id"`
 	}

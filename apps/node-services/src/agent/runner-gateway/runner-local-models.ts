@@ -502,6 +502,7 @@ export class RunnerLocalModels {
     const initial = connection.localModelsSnapshot?.models.find(
       (model) => model.id === modelId,
     );
+    const offer = initial?.weight_update;
     let awaitingSwitch = false;
     let sawLoading = initiallyLoading;
     let leftInitialFailed = initialFailedSignature === undefined;
@@ -542,12 +543,8 @@ export class RunnerLocalModels {
             ack.refusal.code === "JOB_RUNNING" &&
             current?.state === "idle" &&
             current.pi_model === initial?.pi_model &&
-            current.weight_update?.remaining_download_bytes === 0 &&
-            current.weight_update.target_revision ===
-              initial?.weight_update?.target_revision &&
-            ["staged", "applying", "blocked"].includes(
-              current.weight_update.state,
-            )
+            offer?.remaining_download_bytes === 0 &&
+            ["staged", "applying", "blocked"].includes(offer.state)
           ) {
             // Startup may still own the switch and warmup. Keep the same
             // preflight until its snapshot changes, without another Start.
@@ -640,9 +637,17 @@ export class RunnerLocalModels {
             "Local model is not downloaded on this Computer",
           );
         } else if (current.state === "idle") {
-          if (awaitingSwitch && current.weight_update?.state === "blocked") {
-            // A lost receipt can fence owner Start indefinitely. Let the
-            // Daemon's foreground admission check the installed model.
+          const update = current.weight_update;
+          if (
+            awaitingSwitch &&
+            !sawLoading &&
+            (!update ||
+              update.target_revision !== offer?.target_revision ||
+              (update.state !== "staged" && update.state !== "applying"))
+          ) {
+            // The original switch no longer owns this wait. Standby may
+            // produce no warmup at all. Foreground admission stays with
+            // the Daemon, including when a receipt cannot be confirmed.
             return false;
           }
           leftInitialFailed = true;

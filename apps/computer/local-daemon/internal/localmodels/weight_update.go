@@ -77,6 +77,7 @@ type weightGrant struct {
 	RetryAt            time.Time `json:"retry_at,omitzero"`
 	VerificationFailed bool      `json:"verification_failed,omitempty"`
 	missingReceipt     bool
+	awaitingRow        bool
 	anyNetwork         bool
 	phase              string
 }
@@ -141,42 +142,38 @@ func (w *weightUpdates) saveLocked(id string, grant weightGrant) error {
 }
 
 func (l *Library) projectWeights(snapshot *wire.LocalModelsSnapshot) {
-	if !slices.ContainsFunc(snapshot.Models, func(m wire.LocalModel) bool { return m.WeightUpdate != nil }) {
-		return
-	}
+	hasOffers := slices.ContainsFunc(snapshot.Models, func(m wire.LocalModel) bool { return m.WeightUpdate != nil })
 	w := l.weights
-	if w == nil || !l.currentTool().hasManagement() {
+	if w == nil || hasOffers && !l.currentTool().hasManagement() {
 		for i := range snapshot.Models {
 			snapshot.Models[i].WeightUpdate = nil
 		}
 		return
 	}
-	w.load()
+	if hasOffers {
+		w.load()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for i := range snapshot.Models {
 		model := &snapshot.Models[i]
+		g, ok := w.grants[model.ID]
+		if g.awaitingRow && snapshot.Available && (model.State == "idle" || model.State == "loaded") {
+			// A transiently missing row cannot retire a submitted job.
+			// Resume reconciliation when the deployment is visible again.
+			g.awaitingRow, g.RetryAt = false, time.Time{}
+			w.grants[model.ID] = g
+			w.signal()
+		}
 		u := model.WeightUpdate
 		if u == nil {
 			continue
 		}
-		if u.State == "available" || u.State == "paused" {
-			// Cost is advisory in the UI. A transfer always samples again.
-			if age := l.now().Sub(w.observedAt); w.cost != "" && age >= 0 && age < 30*time.Second {
-				u.NetworkCost = w.cost
-			} else {
-				u.NetworkCost = "unknown"
-				select {
-				case w.observe <- struct{}{}:
-				default:
-				}
-			}
-		}
-		g, ok := w.grants[model.ID]
 		switch {
 		case !ok || g.Revision != u.TargetRevision:
 			if u.State == "downloading" {
 				model.WeightUpdate = nil
+				continue
 			} else if u.State == "staged" {
 				u.State = "available"
 			}
@@ -203,6 +200,18 @@ func (l *Library) projectWeights(snapshot *wire.LocalModelsSnapshot) {
 			u.State = "retrying"
 		default:
 			u.State = "queued"
+		}
+		if u.State == "available" || u.State == "paused" || u.State == "failed" || u.State == "waiting_for_network" {
+			// Cost is advisory in the UI. A transfer always samples again.
+			if age := l.now().Sub(w.observedAt); w.cost != "" && age >= 0 && age < 30*time.Second {
+				u.NetworkCost = w.cost
+			} else {
+				u.NetworkCost = "unknown"
+				select {
+				case w.observe <- struct{}{}:
+				default:
+				}
+			}
 		}
 	}
 }

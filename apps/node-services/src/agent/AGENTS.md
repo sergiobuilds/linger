@@ -555,8 +555,9 @@ request. The Live route must not retry it again, with or without tools.
   `LocalModelsActionTimeoutError`, and scopes `#pendingLoads` and waiters to the
   active `connectionEpoch`. A busy refusal during a matching staged weight
   switch keeps the same foreground Run waiting for its loaded snapshot
-  within that deadline. Cancellation detaches the caller. A blocked
-  receipt leaves first use to the Daemon's normal Kit admission check.
+  within that deadline. Cancellation detaches the caller. If the model stays
+  idle after the original switch ends, changes revision or loses its receipt,
+  first use returns to the Daemon's normal Kit admission check.
   Neither path resubmits the message or the switch. When `preflight` or `prepareNextRun` blocks on an
   unloaded model, `ContextExecutor` and `RunLoop` peek the next queued Run and
   open its Room status early with `status: "queued", stage: "loading_local_model"`

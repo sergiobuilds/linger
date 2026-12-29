@@ -2301,6 +2301,10 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     "staged",
     "applying",
     "blocked",
+    "cleared",
+    "changed",
+    "paused",
+    "failed",
     "unrelated",
     "cancel",
     "timeout",
@@ -2324,14 +2328,22 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
                 ...model,
                 state,
                 pi_model: piModel,
-                ...(state === "idle" && scenario !== "unrelated"
+                ...(state === "idle" &&
+                scenario !== "unrelated" &&
+                !(revision > 1 && scenario === "cleared")
                   ? {
                       weight_update: {
                         state:
-                          scenario === "staged" || scenario === "blocked"
+                          scenario === "staged" ||
+                          scenario === "blocked" ||
+                          (revision > 1 &&
+                            (scenario === "failed" || scenario === "paused"))
                             ? scenario
                             : "applying",
-                        target_revision: "c".repeat(64),
+                        target_revision: (revision > 1 && scenario === "changed"
+                          ? "d"
+                          : "c"
+                        ).repeat(64),
                         remaining_download_bytes: 0,
                       },
                     }
@@ -2379,10 +2391,13 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
           await expect(pending).rejects.toThrow();
         }
         await push(2, "idle");
-        await push(3, "loading");
-        await push(4, "loaded");
-        await expect(other).resolves.toBe(true);
-        if (scenario !== "cancel") await expect(pending).resolves.toBe(true);
+        const warmed = ["staged", "applying", "cancel"].includes(scenario);
+        if (warmed) {
+          await push(3, "loading");
+          await push(4, "loaded");
+        }
+        await expect(other).resolves.toBe(warmed);
+        if (scenario !== "cancel") await expect(pending).resolves.toBe(warmed);
       }
       expect(sent.filter(isLocalModelsCommand)).toHaveLength(0);
     },
