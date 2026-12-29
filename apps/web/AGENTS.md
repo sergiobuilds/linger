@@ -327,7 +327,11 @@ tool completions and the next call, until a narrative beat or Run stop.
   models only short of disk space), and a collapsed `Not available on this
 computer` group. An absent model is downloadable unless the Computer refuses
   it or its `fit` is `none` (judged on total capacity); memory merely in use
-  never blocks a download. `blockedReason` reports a stated hardware or
+  never blocks a download. When every variant is unavailable with `fit: none`,
+  the card prefers the Computer's top-ranked memory shortfall over an engine
+  rejection if that variant allows prefetch. This requires a shared `group_id`,
+  ranks for every variant and a unique first choice. Otherwise the usual
+  order applies. `blockedReason` reports a stated hardware or
   software reason first (`Not supported`), then a model too large for the
   computer, and short of disk only for a model that fits, so freeing disk never
   leads to a model that cannot run. Rows show one short status (`Running`,

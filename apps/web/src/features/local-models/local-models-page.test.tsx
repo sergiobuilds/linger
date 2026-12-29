@@ -6942,11 +6942,22 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       },
       download_bytes: gb(18.6),
       fit: "none",
+      group_id: "qwen3-coder-30b",
       id: "qwen3-coder-30b:Q4_K_M",
       memory_bytes: gb(21.4),
       name: "Qwen3 Coder 30B",
       pool: undefined,
       state: "absent",
+      suitability_rank: 1,
+    });
+    const driverBlockedSibling = localModel({
+      ...tooLargeModel,
+      availability: {
+        downloadable: false,
+        reason: { code: "DRIVER_UPDATE_REQUIRED", required_cuda: "13.0" },
+      },
+      id: "qwen3-coder-30b-poly:Q4_K_M",
+      suitability_rank: 2,
     });
     const standbyNoRoomModel = localModel({
       availability: {
@@ -7011,6 +7022,7 @@ describe("Featured Inkling 2 Mini spotlight", () => {
           modelView(standbyNoRoomModel),
           modelView(readyModel),
           modelView(memoryBusyModel),
+          modelView(driverBlockedSibling),
           modelView(tooLargeModel),
           modelView(diskBlockedModel),
           modelView(legacyMemoryBlocked),
@@ -7109,6 +7121,9 @@ describe("Featured Inkling 2 Mini spotlight", () => {
       }),
     ).toHaveAttribute("aria-expanded", "false");
     openBlocked();
+    expect(infoOf("Qwen3 Coder 30B").text).toBe(
+      "Needs 21.4 GB of GPU memory (VRAM); this computer has 8 GB available.",
+    );
     for (const blockedName of ["Qwen3 Coder 30B", "Mistral Large 123B"]) {
       const blockedCard = card(blockedName);
       expect(blockedCard).toHaveAttribute("data-availability", "blocked");
