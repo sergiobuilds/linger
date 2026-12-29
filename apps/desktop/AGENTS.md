@@ -92,6 +92,28 @@ Gateway and runs Agents. The daemon exits with the app.
   `linger-url-preview:<id>`. When that frame's final response refuses
   framing, the window sends `preview.frame-refused`, and the panel offers
   the system browser instead.
+- Isolated HTML artifact preview proxy (`src/main/artifact-preview-proxy.ts`,
+  `src/main/artifact-preview-upgrade.ts`, `src/main/artifact-preview-upstream.ts`):
+  binds four scheme-pinned loopback listeners (`http`, `https`, `ws`, `wss`)
+  paired with an inline `data:` PAC script (`electronProxyConfig`) so concurrent
+  same-host `https`/`wss` traffic preserves its originating scheme for upstream
+  PAC/Clash routing. Linger's main `serverUrl` origin/port, `localhost` /
+  `*.localhost`, and all literal or alternate numeric non-public IPv4/IPv6
+  addresses (including literal `198.18.0.0/15`) are always rejected locally with
+  zero upstream proxy traffic. On direct routes (`DIRECT` / `NO_PROXY`), the
+  proxy resolves every hostname once fail-closed, rejects all non-public ranges
+  including `198.18.0.0/15`, pins the outbound TCP socket to the validated
+  public IP, and re-verifies `socket.remoteAddress`. On explicit upstream proxy
+  routes (`HTTP`, `HTTPS`, `SOCKS5`, `SOCKS4/4a`), real non-public DNS answers
+  (loopback, RFC 1918, link-local/metadata, CGNAT, ULA) are still blocked
+  locally before contacting the proxy; however, when an explicit upstream proxy
+  is active and host DNS returns only synthetic RFC 2544 Fake-IP addresses
+  (`198.18.0.0/15`, e.g., Clash/Surge default Fake-IP mode) for a non-literal
+  hostname, final domain resolution and loopback/private-target enforcement are
+  explicitly delegated to the user's configured upstream proxy (under that
+  combination, non-literal aliases such as `127.0.0.1.nip.io` or attacker
+  `A 127.0.0.1` records may be forwarded by hostname and are not claimed to have
+  local zero-SSRF enforcement).
 
 - `src/main/modules.ts`: `Module` interface, typed bus and the host that starts
   modules in dependency layers and stops them in reverse.
@@ -186,7 +208,9 @@ Gateway and runs Agents. The daemon exits with the app.
   ZIP to a catalog, not to a verified author.
   Store the reviewed capabilities, local code flag and dependencies with the
   repository, ID, version, ZIP hash and installed content digest in
-  `.linger-source`. The digest leaves out `runtime/`, which the Computer installs later. Require an unmodified installation and a newer release
+  `.linger-source`. The digest leaves out `runtime/`, which the Computer installs later.
+  The Computer runs unmodified packages from the official repository without its
+  switch for unverified plugins. Require an unmodified installation and a newer release
   from the same source for updates. Removing a source keeps installed packages.
   Isolate an invalid cached catalog to its subscription. Preserve unreadable
   cache files with an `.invalid` suffix before restoring the default source.
@@ -870,6 +894,17 @@ Gateway and runs Agents. The daemon exits with the app.
   warm local services running. When `win32-x64-archive` or `installDir` is
   absent, it falls back cleanly to downloading and running `setup.exe`
   (`/update /relaunch`).
+  Windows versioned layout helpers (`src/main/windows-install-layout.ts`) and
+  idle startup GC (`src/main/windows-versioned-gc.ts`) detect both legacy flat
+  (`<installDir>\Linger.exe`) and versioned
+  (`<installDir>\app-<version>\Linger.exe`) NSIS installs via
+  `parseWindowsInstallLayout`, keep Start Menu shortcuts (`start-menu-shortcut.ts`),
+  relaunch targets, and Windows "Open at login" (`createDesktopLoginItemAdapter`)
+  pinned to the stable outer `<installDir>\Linger.exe` thin launcher, and during
+  idle `#cleanup()` directly compare outer `<installDir>\Linger.exe` SHA-256
+  against `<activeVersionDir>\resources\launcher\Linger.exe` (swapping atomically
+  when outdated and sweeping legacy flat runtime files strictly after positive
+  SHA-256 confirmation) while removing superseded `app-*` folders.
   Staged shell update persistence and startup recovery live in
   `src/main/staged-update-store.ts`: once a shell package is verified,
   extracted, and prepared, `UpdaterModule` atomically persists schema-1
@@ -1569,10 +1604,21 @@ Gateway and runs Agents. The daemon exits with the app.
   `src/main/legacy-bridge.ts` keeps only the old bridge paths and the socket
   handshake that this needs; the bridge itself was deleted.
 - `scripts/build-daemon.mjs`: cross-compiles the daemon, stamped with the
-  `apps/computer` release the Gateway checks, and the Windows Desktop TeamHub
-  CLI launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`.
-  `make check-computer-go` runs `--all` and `--verify-teamhub-launcher` so
-  `make check-desktop` requires no Go toolchain.
+  `apps/computer` release the Gateway checks, the Windows Desktop TeamHub CLI
+  launcher (`cmd/linger-teamhub-launcher`) to `dist/teamhub-cli/teamhub.exe`,
+  and the zero-lock Windows outer thin launcher (`cmd/linger-win-launcher`) to
+  `dist/computer/win32-x64/linger-win-launcher.exe`. `make check-computer-go`
+  runs `--all` and `--verify-teamhub-launcher` so `make check-desktop` requires
+  no Go toolchain. `packaging/win/package.py` stamps `linger.ico` + `VersionInfo`
+  onto the thin launcher via `packaging/win/resources.mjs`, bundles it at
+  `resources/launcher/Linger.exe` in portable zips (verified by
+  `verify_win_launcher_archive`), and `packaging/win/installer.nsi` +
+  `packaging/win/versioned-layout.nsh` install payloads into
+  `$INSTDIR\app-${VERSION}`, write `$INSTDIR\current.json` + outer thin
+  launcher `$INSTDIR\Linger.exe` + legacy uninstaller compat markers, resolve
+  `$INSTDIR\current.json` (with simple `app-*` / flat fallback for
+  `distribution.json`), and probe all existing `app-*` and flat locks before
+  stop/close.
 - `scripts/stage-computer-tools.mjs`: stages the browser and computer-control
   tools (with `@earendil-works/pi-coding-agent`'s `createMcpExtension` bundled
   beside `jiti`, `@playwright/mcp`, `quickjs-wasi`, and Cua drivers) and their

@@ -4749,6 +4749,11 @@ type InternalIMChannelStatusReport struct {
 	TouchOutbound *bool                   `json:"touch_outbound,omitempty"`
 }
 
+// InternalIMChannelTranscriptionResponse defines model for InternalIMChannelTranscriptionResponse.
+type InternalIMChannelTranscriptionResponse struct {
+	Text string `json:"text"`
+}
+
 // ListRecentlyUsedAgentRuntimeContextsResult defines model for ListRecentlyUsedAgentRuntimeContextsResult.
 type ListRecentlyUsedAgentRuntimeContextsResult struct {
 	Contexts []RecentlyUsedAgentRuntimeContext `json:"contexts"`
@@ -4756,6 +4761,7 @@ type ListRecentlyUsedAgentRuntimeContextsResult struct {
 
 // LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
 type LocalComputerPlugin struct {
+	// AllowUnverified True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides.
 	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
@@ -5946,10 +5952,12 @@ type ProactiveGuideline struct {
 
 // ProactiveOpenItem defines model for ProactiveOpenItem.
 type ProactiveOpenItem struct {
-	Content string     `json:"content"`
-	DueAt   *time.Time `json:"due_at,omitempty"`
-	Id      string     `json:"id"`
-	Kind    string     `json:"kind"`
+	Content    string     `json:"content"`
+	DueAt      *time.Time `json:"due_at,omitempty"`
+	DueText    *string    `json:"due_text,omitempty"`
+	Id         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	SourceDate *string    `json:"source_date,omitempty"`
 }
 
 // ProactiveWakeRequest defines model for ProactiveWakeRequest.

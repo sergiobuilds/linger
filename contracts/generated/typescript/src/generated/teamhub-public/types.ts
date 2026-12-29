@@ -5700,6 +5700,7 @@ export interface components {
       plugin_version?: string;
       icon_svg?: string;
       uninstalled?: boolean;
+      /** @description True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides. */
       allow_unverified?: boolean;
       install_hint?: string;
       /** @description Exact HTTPS origins declared for the plugin's CLI sign-in links. */
@@ -7233,6 +7234,7 @@ export interface components {
       computer_id: components["schemas"]["Id"];
       viewer_is_owner: boolean;
       online: boolean;
+      /** @description The Computer-wide switch, only in reply to a change of it. */
       allow_unverified?: boolean;
       plugin: components["schemas"]["LocalComputerPlugin"];
     };
@@ -11130,6 +11132,9 @@ export interface components {
       provider: components["schemas"]["IMChannelProvider"];
       enabled: boolean;
       display_label?: string;
+      /** @description The account on the external service that Another Me uses. Absent when the channel did not report it. */
+      linked_account_id?: string;
+      /** @description The only account on the external service whose messages Another Me accepts. */
       remote_user_id?: string;
       runtime_status: components["schemas"]["IMChannelRuntimeStatus"];
       runtime_error_code?: string;
@@ -19745,6 +19750,8 @@ export interface operations {
       query?: {
         computer_id?: string;
         fingerprint?: string;
+        /** @description Language tag of the interface, for a plugin that writes to the owner. */
+        language?: string;
       };
       header?: never;
       path: {

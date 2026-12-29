@@ -4,7 +4,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import type { components } from "@linger/wire-contracts/teamhub-public/types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,10 @@ import { Icon } from "@/components/ui/icon";
 import { ModalDialog } from "@/components/ui/modal-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { localComputersQueryOptions } from "@/features/local-computer/local-computer-queries";
-import { canPairChannel } from "@/features/local-computer/local-plugin";
+import {
+  canPairChannel,
+  localExecutionBlocked,
+} from "@/features/local-computer/local-plugin";
 import { PluginLogo } from "@/features/local-computer/local-plugin-brand";
 import { Hint } from "@/features/local-computer/computer-hint";
 import { useDesktopIMessage } from "@/features/local-computer/desktop-imessage";
@@ -26,6 +29,7 @@ import { teamHubData, teamHubDone } from "@/features/teamhub/teamhub-api";
 import { TeamHubError } from "@/features/teamhub/teamhub-error";
 import { useTeamHubRuntime } from "@/features/teamhub/teamhub-runtime";
 import { channelName } from "@/i18n/channel-name";
+import { getLanguage } from "@/i18n/language";
 import { useT } from "@/i18n/use-translation";
 import { writeClipboardText } from "@/lib/clipboard";
 
@@ -48,7 +52,6 @@ interface PairingTarget {
   computerName?: string;
   fingerprint?: string;
   icon?: string;
-  capabilities?: readonly string[] | undefined;
 }
 interface ChannelStatusMeta {
   label?: string;
@@ -164,6 +167,7 @@ function ChannelPairingSessionBody({
                 query: {
                   computer_id: target.computerId,
                   fingerprint: target.fingerprint,
+                  language: getLanguage(),
                 },
               }
             : {}),
@@ -465,33 +469,6 @@ function PairedChannelCard({
     setHadError(hasError);
     if (hasError) setOpen(true);
   }
-  const [copiedId, setCopiedId] = useState(false);
-  const copyTimer = useRef<number | undefined>(undefined);
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      if (copyTimer.current !== undefined) {
-        window.clearTimeout(copyTimer.current);
-      }
-    };
-  }, []);
-
-  function handleCopyId(id: string) {
-    void writeClipboardText(id)
-      .then(() => {
-        if (!mountedRef.current) return;
-        setCopiedId(true);
-        window.clearTimeout(copyTimer.current);
-        copyTimer.current = window.setTimeout(() => {
-          if (mountedRef.current) setCopiedId(false);
-        }, 1_500);
-      })
-      .catch(() => undefined);
-  }
-
   const enabled = Boolean(binding?.enabled);
 
   const notice =
@@ -525,10 +502,8 @@ function PairedChannelCard({
         if (
           !binding ||
           (!binding.enabled &&
-            ((binding.computer_id &&
-              binding.computer_id !== target.computerId) ||
-              (binding.fingerprint &&
-                binding.fingerprint !== target.fingerprint)))
+            binding.computer_id &&
+            binding.computer_id !== target.computerId)
         ) {
           onConnect();
           return;
@@ -541,7 +516,7 @@ function PairedChannelCard({
       statusLabel={status.label}
       statusPending={status.pending}
       statusTone={status.tone}
-      subtitle={binding?.remote_user_id ?? target.computerName}
+      subtitle={binding?.linked_account_id ?? target.computerName}
       switchDisabled={
         binding
           ? busy || (!binding.enabled && !available)
@@ -550,45 +525,17 @@ function PairedChannelCard({
       switchLabel={t(channelsMessages.useChannel, { name: target.name })}
       title={target.name}
     >
-      {target.capabilities?.length ? (
-        <p className="text-xs text-muted-foreground">
-          {target.capabilities
-            .map((c) =>
-              t(
-                c === "file"
-                  ? channelsMessages.file
-                  : c === "image"
-                    ? channelsMessages.image
-                    : c === "typing"
-                      ? channelsMessages.typing
-                      : channelsMessages.text,
-              ),
-            )
-            .join(" · ")}
-        </p>
+      {binding?.linked_account_id ? (
+        <AccountRow
+          label={t(channelsMessages.linkedAccount)}
+          id={binding.linked_account_id}
+        />
       ) : null}
       {binding?.remote_user_id ? (
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-sm font-medium text-foreground">
-              {t(channelsMessages.accountId)}
-            </p>
-            <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-              {binding.remote_user_id}
-            </p>
-          </div>
-          <Button
-            className="shrink-0 px-3"
-            onClick={() => handleCopyId(binding.remote_user_id!)}
-            size="compact"
-            tone="subtle"
-            type="button"
-          >
-            {copiedId
-              ? t(channelsMessages.pairingLinkCopied)
-              : t(channelsMessages.copyId)}
-          </Button>
-        </div>
+        <AccountRow
+          label={t(channelsMessages.allowedSender)}
+          id={binding.remote_user_id}
+        />
       ) : null}
 
       <div className="flex items-center justify-between gap-3">
@@ -647,6 +594,48 @@ function PairedChannelCard({
         </Button>
       </div>
     </ChannelCard>
+  );
+}
+
+/** One account on the external service, which the owner can copy. */
+function AccountRow({ label, id }: { label: string; id: string }) {
+  const t = useT();
+  const labelId = useId();
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1_500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-foreground" id={labelId}>
+          {label}
+        </p>
+        <p className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+          {id}
+        </p>
+      </div>
+      <Button
+        aria-describedby={labelId}
+        className="shrink-0 px-3"
+        onClick={() => {
+          void writeClipboardText(id)
+            .then(() => setCopied(true))
+            .catch(() => undefined);
+        }}
+        size="compact"
+        tone="subtle"
+        type="button"
+      >
+        {copied
+          ? t(channelsMessages.pairingLinkCopied)
+          : t(channelsMessages.copyId)}
+      </Button>
+    </div>
   );
 }
 
@@ -728,18 +717,13 @@ export function ChannelsSettingsPage() {
       provider,
       name: channelName(t, provider, plugin?.name ?? provider),
       pairingHint: plugin?.pairing_hint,
-      capabilities: plugin?.capabilities,
       ...(plugin?.icon_svg ? { icon: plugin.icon_svg } : {}),
     });
   }
   for (const computer of computers?.items ?? []) {
     if (computer.status !== "online") continue;
     for (const plugin of computer.local_plugins ?? []) {
-      if (
-        !plugin.fingerprint ||
-        (plugin.source === "local" &&
-          computer.allow_unverified_plugins === false)
-      )
+      if (!plugin.fingerprint || localExecutionBlocked(computer, plugin))
         continue;
       for (const channel of plugin.channels ?? []) {
         if (!canPairChannel(plugin, channel)) continue;
@@ -759,7 +743,6 @@ export function ChannelsSettingsPage() {
         targets.set(provider, {
           provider,
           name: channel.name,
-          capabilities: channel.capabilities ?? ["text"],
           computerId: computer.computer_id,
           computerName: computer.display_name || computer.computer_id,
           fingerprint: plugin.fingerprint,

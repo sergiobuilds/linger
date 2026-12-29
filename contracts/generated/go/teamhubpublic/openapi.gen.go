@@ -9311,10 +9311,15 @@ type IMChannelBinding struct {
 	// LastOutboundAt UTC timestamp in RFC 3339 format with an explicit offset.
 	LastOutboundAt *Timestamp `json:"last_outbound_at,omitempty"`
 
+	// LinkedAccountId The account on the external service that Another Me uses. Absent when the channel did not report it.
+	LinkedAccountId *string `json:"linked_account_id,omitempty"`
+
 	// Provider Network IM channel provider identifier.
-	Provider         IMChannelProvider `json:"provider"`
-	RemoteUserId     *string           `json:"remote_user_id,omitempty"`
-	RuntimeErrorCode *string           `json:"runtime_error_code,omitempty"`
+	Provider IMChannelProvider `json:"provider"`
+
+	// RemoteUserId The only account on the external service whose messages Another Me accepts.
+	RemoteUserId     *string `json:"remote_user_id,omitempty"`
+	RuntimeErrorCode *string `json:"runtime_error_code,omitempty"`
 
 	// RuntimeStatus Live operational state of one IM channel binding.
 	RuntimeStatus IMChannelRuntimeStatus `json:"runtime_status"`
@@ -9587,6 +9592,7 @@ type LocalComputerPage struct {
 
 // LocalComputerPlugin Redacted status of a local plugin and its runtime, connectors and Skills. Secret values and executable arguments are never included.
 type LocalComputerPlugin struct {
+	// AllowUnverified True when this plugin may run local programs whatever the Computer-wide switch says, as an unmodified plugin from the official marketplace may. Otherwise the switch decides.
 	AllowUnverified *bool              `json:"allow_unverified,omitempty"`
 	AllowedEnv      []PluginEnvKeySpec `json:"allowed_env"`
 
@@ -11974,6 +11980,7 @@ type PluginConfigureRequest struct {
 
 // PluginConfigureView Updated local plugin state on one Local Computer after an owner configuration request.
 type PluginConfigureView struct {
+	// AllowUnverified The Computer-wide switch, only in reply to a change of it.
 	AllowUnverified *bool `json:"allow_unverified,omitempty"`
 
 	// ComputerId Opaque, case-sensitive identifier. Clients must not infer type or time from it.
@@ -14600,6 +14607,9 @@ type sessionCookieContextKey string
 type StartIMChannelPairingParams struct {
 	ComputerId  *string `form:"computer_id,omitempty" json:"computer_id,omitempty"`
 	Fingerprint *string `form:"fingerprint,omitempty" json:"fingerprint,omitempty"`
+
+	// Language Language tag of the interface, for a plugin that writes to the owner.
+	Language *string `form:"language,omitempty" json:"language,omitempty"`
 }
 
 // DownloadDocumentPublicationGroupArchiveParams defines parameters for DownloadDocumentPublicationGroupArchive.
