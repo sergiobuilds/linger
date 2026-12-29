@@ -701,6 +701,10 @@ func (c *cuaSession) call(ctx context.Context, name string, args json.RawMessage
 			}
 		}
 	}
+	if c.op != nil {
+		c.op.beginCuaOverlayCall()
+		defer c.op.endCuaOverlayCall()
+	}
 	ctx, release, err := c.op.manager.holdLane(ctx, desktopLane)
 	if err != nil {
 		return nil, err
@@ -3895,8 +3899,9 @@ func (c *cuaSession) trackActiveWindow(ctx context.Context, arguments map[string
 		return
 	}
 	bundleID, appName, _ := pidAppIdentity(ctx, pid)
-	if c.op != nil && c.op.manager != nil {
-		c.op.manager.recordComputerUseWindow(c.op, pid, bundleID, appName, windowID)
+	if c.op != nil {
+		c.op.trackCuaOverlayWindow(c.windowShare, c.windowShareTaskID(), pid, bundleID, appName, windowID)
+		return
 	}
 	if c.windowShare != nil {
 		c.windowShare.watchWindowForTask(c.windowShareTaskID(), windowID, pid, appName, bundleID)
