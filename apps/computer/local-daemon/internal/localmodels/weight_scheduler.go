@@ -305,11 +305,15 @@ func (l *Library) tryWeightUpdate(ctx context.Context, client *KitClient, gen ui
 			g.Staged = false
 			g.stageFailed(l.now())
 			_ = w.saveLocked(model.ID, g)
-		} else if u != nil && (g.Staging || g.Approved && u.RemainingDownloadBytes > g.Limit) {
-			// A lost partial file must not increase the approved transfer.
+		} else if u != nil && !restore && (g.Staging || g.Approved && u.RemainingDownloadBytes != g.Limit) {
+			// Retained bytes reduce the remaining authorization. Losing a
+			// checkpoint cannot restore that allowance, even after restart.
+			interrupted := g.Staging && g.phase == "" && u.RemainingDownloadBytes > 0 && u.RemainingDownloadBytes == g.Limit
 			g.Staging = false
-			if u.RemainingDownloadBytes > g.Limit {
-				g.Approved = false
+			if interrupted || u.RemainingDownloadBytes > g.Limit {
+				g.Approved, g.anyNetwork = false, false
+			} else {
+				g.Limit = u.RemainingDownloadBytes
 			}
 			_ = w.saveLocked(model.ID, g)
 		}
@@ -408,27 +412,32 @@ func (l *Library) finishWeightJob(id string, g weightGrant, apply, restore bool,
 	w.mu.Lock()
 	if w.grants[id] == g {
 		g.phase = ""
-		g.Staging = !apply && (result == "failed" || result == "preempted")
+		g.Staging = !apply && (result == "unconfirmed" || result == "preempted")
 		if result != "unknown" {
 			g.CommitID = ""
 		}
 		switch {
 		case result == "unknown":
 			g.RetryAt = l.now().Add(30 * time.Second)
-		case result == "unconfirmed":
-			// The job is over but the target is still offered. Let the
-			// owner resume explicitly without replaying an uncertain swap.
-			g.Approved = false
+		case result == "unconfirmed" || result == "requote" || !apply && result == "failed" && g.anyNetwork:
+			// Never replay an uncertain operation, spend a metered exception
+			// again or charge for discarded bytes on a failed transfer.
+			g.Approved, g.anyNetwork = false, false
 		case result == "success" && apply || result == "settled":
 			g = weightGrant{}
 		case result == "success":
 			g.Staged = true
+			g.Limit = 0
+			g.anyNetwork = false
 			g.RetryAt = time.Time{}
 			w.signal()
 		case result == "busy" || result == "preempted":
 			g.Approved = true
-			if !apply && !g.anyNetwork && result == "preempted" && (w.cost == "metered" || w.cost == "unknown") {
-				g.phase = "waiting_for_network"
+			if !apply && result == "preempted" {
+				g.phase = "queued"
+				if !g.anyNetwork && (w.cost == "metered" || w.cost == "unknown") {
+					g.phase = "waiting_for_network"
+				}
 			}
 			if apply {
 				g.Failures = 0
@@ -527,7 +536,7 @@ func (l *Library) stageWeightJob(ctx context.Context, client *KitClient, gen uin
 			client.pauseWeights(id, g.Revision)
 			return "preempted"
 		}
-		return "failed"
+		return "unconfirmed"
 	}
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -555,16 +564,19 @@ func (l *Library) stageWeightJob(ctx context.Context, client *KitClient, gen uin
 		return "preempted"
 	}
 	if err != nil || result == "unknown" {
-		return "failed"
+		return "unconfirmed"
 	}
 	return result
 }
 
 func followWeightJob(ctx context.Context, job *kitJob, apply bool) (string, error) {
 	result := "unknown"
+	transferred := false
 	code, err := job.follow(ctx, func(raw []byte) {
 		var event struct {
 			Type       string
+			Phase      string
+			Done       uint64 `json:"done_bytes"`
 			OK         bool
 			Code       string
 			Switched   bool
@@ -575,12 +587,18 @@ func followWeightJob(ctx context.Context, job *kitJob, apply bool) (string, erro
 			return
 		}
 		switch event.Type {
+		case "progress":
+			if event.Phase == "download" && event.Done > 0 {
+				transferred = true
+			}
 		case "result":
 			if event.OK && (apply && event.Switched || !apply && event.Staged) {
 				result = "success"
 			}
 		case "error":
 			switch {
+			case !apply && (transferred || event.Code == "CHECKSUM_MISMATCH"):
+				result = "requote"
 			case event.RolledBack:
 				result = "rolled_back"
 			case event.Code == "JOB_RUNNING" || event.Code == "INVALID_STATE":

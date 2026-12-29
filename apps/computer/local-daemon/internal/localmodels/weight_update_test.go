@@ -493,13 +493,18 @@ func TestWeightUpdateChecksumRequoteRequiresFreshApproval(t *testing.T) {
 			approveWeight(t, l, tt.action, weightModelID)
 			s.response = `{"type":"error","code":"CHECKSUM_MISMATCH"}`
 			s.check(t, l, false)
+			s.expect(t, weightRequest(weightModelID, "stage_only"))
 			if tt.budget != 0 {
-				// The first bad mirror leaves the checkpoint reusable.
-				// A second mismatch at the same prefix invalidates it.
+				// The first bad mirror leaves the same prefix. Repeating the
+				// transfer would spend the same budget twice.
 				l.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
 				s.check(t, l, false)
-				s.expect(t, weightRequest(weightModelID, "stage_only"), weightRequest(weightModelID, "stage_only"))
-			} else {
+				s.expect(t)
+				l = s.library(t, root)
+				s.check(t, l, false)
+				s.expect(t)
+				approveWeight(t, l, tt.action, weightModelID)
+				s.check(t, l, false)
 				s.expect(t, weightRequest(weightModelID, "stage_only"))
 			}
 			s.status = quote(full)
@@ -527,6 +532,90 @@ func TestWeightUpdateChecksumRequoteRequiresFreshApproval(t *testing.T) {
 			approveWeight(t, l, tt.action, weightModelID)
 			s.check(t, l, false)
 			s.expect(t, weightRequest(weightModelID, "stage_only"))
+		})
+	}
+}
+
+func TestWeightUpdateFailedTransferDoesNotSpendTwice(t *testing.T) {
+	for _, tt := range []struct {
+		name, action, progress string
+	}{
+		{"metered without progress", ActionUpdateWeightsAnyNetwork, ""},
+		{"lost acknowledgement", ActionUpdateWeights, "lost"},
+		{"partial transfer", ActionUpdateWeights, "partial"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newWeightServer(t)
+			root := t.TempDir()
+			l := s.library(t, root)
+			approveWeight(t, l, tt.action, weightModelID)
+			s.response = `{"type":"error","code":"DOWNLOAD_FAILED"}`
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method == http.MethodPost {
+					return false
+				}
+				if tt.progress == "partial" {
+					_, _ = fmt.Fprintln(w, `{"data":{"type":"progress","phase":"download","done_bytes":4194304,"total_bytes":12582912}}`)
+				}
+				return tt.progress == "lost"
+			}
+			s.check(t, l, false)
+			s.expect(t, weightRequest(weightModelID, "stage_only"))
+			for _, lib := range []*Library{l, s.library(t, root)} {
+				lib.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+				s.check(t, lib, false)
+				s.check(t, lib, true)
+				s.expect(t)
+			}
+		})
+	}
+}
+
+func TestWeightUpdateShrinkingAllowanceSurvivesRestart(t *testing.T) {
+	s := newWeightServer(t)
+	root := t.TempDir()
+	l := s.library(t, root)
+	approveWeight(t, l, ActionUpdateWeights, weightModelID)
+	l.weights.networkCost = func(context.Context) string { return "metered" }
+	s.status = weightStatus(t, "loaded", map[string]any{"remaining_download_bytes": 5096552544, "resumable_bytes": 20000000000})
+	s.check(t, l, false)
+	s.status = weightStatus(t, "loaded", map[string]any{})
+	reopened := s.library(t, root)
+	s.check(t, reopened, false)
+	s.expect(t)
+	approveWeight(t, reopened, ActionUpdateWeights, weightModelID)
+	s.check(t, reopened, false)
+	s.expect(t, weightRequest(weightModelID, "stage_only"))
+}
+
+func TestWeightUpdateDoesNotRepeatSuccessfulOrInterruptedStage(t *testing.T) {
+	for _, completed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("completed=%t", completed), func(t *testing.T) {
+			s := newWeightServer(t)
+			root := t.TempDir()
+			l := s.library(t, root)
+			approveWeight(t, l, ActionUpdateWeights, weightModelID)
+			if completed {
+				s.check(t, l, false)
+				s.expect(t, weightRequest(weightModelID, "stage_only"))
+			} else {
+				// A crash left a reservation with no terminal receipt.
+				w := l.weights
+				w.mu.Lock()
+				g := w.grants[weightModelID]
+				g.Staging = true
+				err := w.saveLocked(weightModelID, g)
+				w.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened := s.library(t, root)
+			s.check(t, reopened, true)
+			s.check(t, reopened, false)
+			reopened.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+			s.check(t, reopened, false)
+			s.expect(t)
 		})
 	}
 }

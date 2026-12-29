@@ -234,6 +234,11 @@ func (l *Library) changeWeightGrant(action Action) *wire.LocalModelActionRefusal
 	g := weightGrant{Revision: action.TargetRevision, Limit: limit, Approved: action.Name != ActionPauseWeights, anyNetwork: action.Name == ActionUpdateWeightsAnyNetwork}
 	if old.Revision == g.Revision {
 		g.Staging = old.Staging
+		if g.Approved && g.Staging {
+			// Keep ownership of any orphan until a fresh status arrives,
+			// but distinguish a new approval from an interrupted attempt.
+			g.phase = "queued"
+		}
 		if g.Approved && old.Approved && !g.anyNetwork && state != "failed" && limit <= old.Limit {
 			g = old
 		}

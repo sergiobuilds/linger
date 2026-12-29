@@ -331,8 +331,12 @@
     The UI cost hint is advisory. Check the current OS path again at start
     and during transfer. NetworkManager guesses remain unknown. On macOS
     use the signed helper's headless network mode when present. A pause or
-    Daemon restart drops the exception. Foreground work preempts preparation with a revision-bound
-    pause that keeps partial files. Recheck Kit status before every action.
+    Daemon restart drops the exception. Foreground work preempts preparation
+    with a revision-bound pause that keeps partial files. Recheck Kit status
+    before every action. Reduce the remaining allowance as progress is
+    retained. Require fresh approval after a checksum mismatch, a failed
+    transfer with progress, an uncertain transfer or a failed network
+    exception. Limit unmetered failures without progress to three attempts.
     Kit owns reuse, disk admission, verification, mutual exclusion and rollback
     through first healthy load. Only a verified, idle row may receive
     `apply_staged`, including one offline attempt before normal startup
