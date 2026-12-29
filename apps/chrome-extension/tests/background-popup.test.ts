@@ -9,6 +9,7 @@ import type {
   ChromePort,
   ChromeTab,
 } from "../src/chrome-types.js";
+import { NativeBridge } from "../src/native-bridge.js";
 import { renderPopup } from "../src/ui/popup.js";
 
 class TestEvent<TArgs extends unknown[]> implements ChromeEvent<TArgs> {
@@ -685,5 +686,555 @@ describe("LingerExtensionController & popup", () => {
       expect("detail" in (req ?? {})).toBe(false);
     });
     port.disconnect();
+  });
+});
+
+interface SenderAuthFixture {
+  readonly api: ChromeApi;
+  readonly agentTabId: number;
+  readonly userTabId: number;
+  readonly localStore: Map<string, unknown>;
+  readonly openedChannels: string[];
+  readonly sendNativeMessage: ReturnType<typeof vi.fn>;
+  readonly sendRequestSpy: ReturnType<typeof vi.spyOn>;
+  sendRuntimeMessage(
+    message: Record<string, unknown>,
+    sender: ChromeMessageSender,
+  ): Promise<Record<string, unknown>>;
+  cleanup(): Promise<void>;
+}
+
+async function createSenderAuthFixture(): Promise<SenderAuthFixture> {
+  const onMessage = new TestEvent<
+    [unknown, ChromeMessageSender, (response?: unknown) => void]
+  >();
+  const portOnMessage = new TestEvent<[unknown]>();
+  const portOnDisconnect = new TestEvent<[ChromePort]>();
+  const port: ChromePort = {
+    name: "com.heylinger.computer",
+    postMessage: vi.fn(),
+    disconnect: () => portOnDisconnect.emit(port),
+    onMessage: portOnMessage,
+    onDisconnect: portOnDisconnect,
+  };
+
+  let nextTabId = 300;
+  const userTabId = 900;
+  const extensionId = "dlcekmdooeiimphejbclfcgfcgdamaee";
+  const getURL = (path: string): string =>
+    `chrome-extension://${extensionId}/${path}`;
+  const tabs = new Map<number, ChromeTab>([
+    [
+      userTabId,
+      {
+        id: userTabId,
+        windowId: 1,
+        url: getURL("connect.html?ticket=tkt-auth-ok"),
+        active: true,
+      },
+    ],
+  ]);
+  const localStore = new Map<string, unknown>([
+    ["lingerInstallationId", "inst-sender-auth"],
+    [
+      "lingerGrants",
+      [
+        {
+          grantId: "grant-auth-1",
+          computerId: "comp-1",
+          computerName: "Auth Mac",
+          approvedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    ],
+  ]);
+  const sessionStore = new Map<string, unknown>();
+  const openedChannels: string[] = [];
+
+  const sendNativeMessage = vi.fn(
+    (
+      _host: string,
+      message: unknown,
+      callback: (response: unknown) => void,
+    ) => {
+      const req = message as Record<string, unknown>;
+      switch (req["type"]) {
+        case "hello":
+          callback({ ok: true });
+          return;
+        case "approve_pairing":
+          callback({
+            ok: true,
+            grant_id: "grant-approved-1",
+            computer_id: "comp-1",
+            computer_name: "Auth Mac",
+          });
+          return;
+        case "verify_ticket":
+          callback({
+            ok: true,
+            grant_id: "grant-auth-1",
+            computer_id: "comp-1",
+            client_name: "Linger Agent",
+            background: true,
+          });
+          return;
+        case "revoke_grant":
+          callback({ ok: true });
+          return;
+        default:
+          callback({ ok: true });
+      }
+    },
+  );
+
+  const api: ChromeApi = {
+    runtime: {
+      id: extensionId,
+      getURL,
+      getManifest: () => ({ version: "0.1.0", name: "Linger" }),
+      getPlatformInfo: async () => ({ os: "mac" }),
+      sendMessage: async () => ({}),
+      sendNativeMessage,
+      connectNative: () => port,
+      onInstalled: new TestEvent<[{ reason: string }]>(),
+      onStartup: new TestEvent<[]>(),
+      onMessage,
+    },
+    extension: {
+      isAllowedFileSchemeAccess: async () => true,
+    },
+    action: {
+      setIcon: async () => {},
+      setBadgeText: async () => {},
+      setBadgeBackgroundColor: async () => {},
+      setTitle: async () => {},
+      onClicked: new TestEvent<[ChromeTab]>(),
+    },
+    tabs: {
+      create: async (props) => {
+        const id = ++nextTabId;
+        const tab: ChromeTab = {
+          id,
+          windowId: props.windowId ?? 1,
+          url: props.url ?? "about:blank",
+          active: props.active ?? false,
+        };
+        tabs.set(id, tab);
+        return tab;
+      },
+      get: async (tabId) => {
+        const tab = tabs.get(tabId);
+        if (!tab) throw new Error(`Missing tab ${String(tabId)}`);
+        return tab;
+      },
+      query: async () => [...tabs.values()],
+      update: async (tabId, props) => {
+        const updated: ChromeTab = {
+          ...(tabs.get(tabId) ?? { id: tabId, windowId: 1 }),
+          ...props,
+        };
+        tabs.set(tabId, updated);
+        return updated;
+      },
+      remove: async (tabIds) => {
+        for (const id of Array.isArray(tabIds) ? tabIds : [tabIds]) {
+          tabs.delete(id);
+        }
+      },
+      group: async () => 5,
+      ungroup: async () => {},
+      onCreated: new TestEvent<[ChromeTab]>(),
+      onRemoved: new TestEvent(),
+      onUpdated: new TestEvent(),
+      onActivated: new TestEvent(),
+    },
+    tabGroups: {
+      query: async () => [],
+      update: async (id, props) => ({
+        id,
+        windowId: 1,
+        color: props.color ?? "purple",
+        title: props.title,
+      }),
+      onRemoved: new TestEvent(),
+    },
+    windows: {
+      get: async (id) => ({ id, type: "normal", state: "normal" }),
+      getCurrent: async () => ({ id: 1, type: "normal", state: "normal" }),
+      getLastFocused: async () => ({ id: 1, type: "normal", state: "normal" }),
+      getAll: async () => [{ id: 1, type: "normal", state: "normal" }],
+      update: async (id) => ({ id, type: "normal", state: "normal" }),
+      onFocusChanged: new TestEvent<[number]>(),
+    },
+    debugger: {
+      attach: async () => {},
+      detach: async () => {},
+      sendCommand: async () => ({}),
+      getTargets: async () => [],
+      onEvent: new TestEvent(),
+      onDetach: new TestEvent(),
+    },
+    storage: {
+      local: {
+        get: async (key) =>
+          typeof key === "string" ? { [key]: localStore.get(key) } : {},
+        set: async (items) => {
+          for (const [k, v] of Object.entries(items)) localStore.set(k, v);
+        },
+        remove: async (key) => {
+          for (const k of Array.isArray(key) ? key : [key]) {
+            localStore.delete(k);
+          }
+        },
+      },
+      session: {
+        get: async (key) =>
+          typeof key === "string" ? { [key]: sessionStore.get(key) } : {},
+        set: async (items) => {
+          for (const [k, v] of Object.entries(items)) sessionStore.set(k, v);
+        },
+        remove: async (key) => {
+          for (const k of Array.isArray(key) ? key : [key]) {
+            sessionStore.delete(k);
+          }
+        },
+      },
+    },
+    alarms: {
+      create: async () => {},
+      clear: async () => true,
+      onAlarm: new TestEvent<[{ name: string }]>(),
+    },
+  };
+
+  const sendRequestSpy = vi.spyOn(NativeBridge.prototype, "sendRequest");
+  new LingerExtensionController(api, async (relayUrl) => {
+    openedChannels.push(relayUrl);
+    return new StubChannel();
+  });
+
+  const sendRuntimeMessage = async (
+    message: Record<string, unknown>,
+    sender: ChromeMessageSender,
+  ): Promise<Record<string, unknown>> =>
+    await new Promise((resolve) => {
+      onMessage.emit(message, sender, (reply) =>
+        resolve(reply as Record<string, unknown>),
+      );
+    });
+
+  // Wait for bootstrap hello to complete before attaching an Agent-controlled tab.
+  await vi.waitFor(() => {
+    expect(sendNativeMessage).toHaveBeenCalledTimes(1);
+  });
+
+  portOnMessage.emit({
+    event: "attach_relay",
+    computer_id: "comp-1",
+    grant_id: "grant-auth-1",
+    ticket: "tkt-agent-tab",
+    relay_url: "ws://127.0.0.1:45556/extension/agent",
+    client_name: "Agent Controlled",
+    background: true,
+  });
+
+  let agentTabId = -1;
+  await vi.waitFor(async () => {
+    const state = await sendRuntimeMessage(
+      { type: "getManageState" },
+      { id: api.runtime.id, url: api.runtime.getURL("manage.html") },
+    );
+    expect(state["ok"]).toBe(true);
+    const sessions = state["sessions"] as Array<{ tabIds: number[] }>;
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]!.tabIds).toHaveLength(1);
+    agentTabId = sessions[0]!.tabIds[0]!;
+  });
+
+  sendRequestSpy.mockClear();
+  sendNativeMessage.mockClear();
+  openedChannels.length = 0;
+
+  return {
+    api,
+    agentTabId,
+    userTabId,
+    localStore,
+    openedChannels,
+    sendNativeMessage,
+    sendRequestSpy,
+    sendRuntimeMessage,
+    cleanup: async () => {
+      await sendRuntimeMessage(
+        { type: "disconnectAllSessions" },
+        { id: api.runtime.id, url: api.runtime.getURL("manage.html") },
+      );
+      port.disconnect();
+      sendRequestSpy.mockRestore();
+    },
+  };
+}
+
+describe("LingerExtensionController sender authorization", () => {
+  it("rejects privileged actions from a foreign sender.id without calling NativeBridge.sendRequest", async () => {
+    const fixture = await createSenderAuthFixture();
+    try {
+      const cases: Array<{
+        readonly message: Record<string, unknown>;
+        readonly sender: ChromeMessageSender;
+      }> = [
+        {
+          message: { type: "approvePairing", requestId: "req-foreign" },
+          sender: {
+            id: "other-extension-id",
+            url: fixture.api.runtime.getURL("pair.html?request=req-foreign"),
+          },
+        },
+        {
+          message: {
+            type: "connectWithTicket",
+            relayUrl: "ws://127.0.0.1:45557/extension/foreign",
+            ticket: "tkt-foreign",
+          },
+          sender: {
+            id: "other-extension-id",
+            url: fixture.api.runtime.getURL("connect.html?ticket=tkt-foreign"),
+            tab: { id: fixture.userTabId, windowId: 1 },
+          },
+        },
+        {
+          message: { type: "revokeGrant", grantId: "grant-auth-1" },
+          sender: {
+            id: "other-extension-id",
+            url: fixture.api.runtime.getURL("manage.html"),
+          },
+        },
+      ];
+
+      for (const { message, sender } of cases) {
+        const reply = await fixture.sendRuntimeMessage(message, sender);
+        expect(reply).toEqual({
+          ok: false,
+          error: "Untrusted message sender",
+        });
+      }
+
+      expect(fixture.sendRequestSpy).toHaveBeenCalledTimes(0);
+      expect(fixture.sendNativeMessage).toHaveBeenCalledTimes(0);
+      expect(fixture.openedChannels).toEqual([]);
+      expect(fixture.localStore.get("lingerGrants")).toHaveLength(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("rejects privileged actions from an Agent-controlled tab registered in TabRegistry", async () => {
+    const fixture = await createSenderAuthFixture();
+    try {
+      const cases: Array<{
+        readonly message: Record<string, unknown>;
+        readonly sender: ChromeMessageSender;
+      }> = [
+        {
+          message: { type: "approvePairing", requestId: "req-agent-tab" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("pair.html?request=req-agent-tab"),
+            tab: { id: fixture.agentTabId, windowId: 1 },
+          },
+        },
+        {
+          message: {
+            type: "connectWithTicket",
+            relayUrl: "ws://127.0.0.1:45557/extension/agent-tab",
+            ticket: "tkt-agent-tab-reuse",
+          },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("connect.html?ticket=tkt-agent"),
+            tab: { id: fixture.agentTabId, windowId: 1 },
+          },
+        },
+        {
+          message: { type: "revokeGrant", grantId: "grant-auth-1" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("manage.html"),
+            tab: { id: fixture.agentTabId, windowId: 1 },
+          },
+        },
+      ];
+
+      for (const { message, sender } of cases) {
+        const reply = await fixture.sendRuntimeMessage(message, sender);
+        expect(reply).toEqual({
+          ok: false,
+          error: "Messages from Agent-controlled tabs are not allowed",
+        });
+      }
+
+      expect(fixture.sendRequestSpy).toHaveBeenCalledTimes(0);
+      expect(fixture.sendNativeMessage).toHaveBeenCalledTimes(0);
+      expect(fixture.openedChannels).toEqual([]);
+      expect(fixture.localStore.get("lingerGrants")).toHaveLength(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("rejects privileged actions from unauthorized extension pages or external URLs", async () => {
+    const fixture = await createSenderAuthFixture();
+    try {
+      const cases: Array<{
+        readonly message: Record<string, unknown>;
+        readonly sender: ChromeMessageSender;
+      }> = [
+        {
+          message: { type: "approvePairing", requestId: "req-popup" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("popup.html"),
+          },
+        },
+        {
+          message: { type: "approvePairing", requestId: "req-manage" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("manage.html"),
+          },
+        },
+        {
+          message: { type: "approvePairing", requestId: "req-external" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: "https://evil.example.com/pair.html",
+          },
+        },
+        {
+          message: {
+            type: "connectWithTicket",
+            relayUrl: "ws://127.0.0.1:45557/extension/popup",
+            ticket: "tkt-popup",
+          },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("popup.html"),
+            tab: { id: fixture.userTabId, windowId: 1 },
+          },
+        },
+        {
+          message: {
+            type: "connectWithTicket",
+            relayUrl: "ws://127.0.0.1:45557/extension/pair",
+            ticket: "tkt-pair",
+          },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("pair.html"),
+            tab: { id: fixture.userTabId, windowId: 1 },
+          },
+        },
+        {
+          message: { type: "revokeGrant", grantId: "grant-auth-1" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("popup.html"),
+          },
+        },
+        {
+          message: { type: "revokeGrant", grantId: "grant-auth-1" },
+          sender: {
+            id: fixture.api.runtime.id,
+            url: fixture.api.runtime.getURL("pair.html"),
+          },
+        },
+      ];
+
+      for (const { message, sender } of cases) {
+        const reply = await fixture.sendRuntimeMessage(message, sender);
+        expect(reply).toEqual({
+          ok: false,
+          error: "Unauthorized extension page for this action",
+        });
+      }
+
+      expect(fixture.sendRequestSpy).toHaveBeenCalledTimes(0);
+      expect(fixture.sendNativeMessage).toHaveBeenCalledTimes(0);
+      expect(fixture.openedChannels).toEqual([]);
+      expect(fixture.localStore.get("lingerGrants")).toHaveLength(1);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("allows privileged actions from legitimate allowlisted extension senders", async () => {
+    const fixture = await createSenderAuthFixture();
+    try {
+      const approveReply = await fixture.sendRuntimeMessage(
+        { type: "approvePairing", requestId: "req-ok" },
+        {
+          id: fixture.api.runtime.id,
+          url: fixture.api.runtime.getURL("pair.html?request=req-ok"),
+        },
+      );
+      expect(approveReply).toEqual({
+        ok: true,
+        approved: true,
+        verifying: true,
+        grantId: "grant-approved-1",
+        computerName: "Auth Mac",
+      });
+      expect(fixture.sendRequestSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "approve_pairing",
+          request_id: "req-ok",
+        }),
+      );
+
+      const connectReply = await fixture.sendRuntimeMessage(
+        {
+          type: "connectWithTicket",
+          relayUrl: "ws://127.0.0.1:45558/extension/ok",
+          ticket: "tkt-auth-ok",
+        },
+        {
+          id: fixture.api.runtime.id,
+          url: fixture.api.runtime.getURL("connect.html?ticket=tkt-auth-ok"),
+          tab: { id: fixture.userTabId, windowId: 1 },
+        },
+      );
+      expect(connectReply).toEqual({ ok: true, connected: true });
+      expect(fixture.sendRequestSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "verify_ticket",
+          ticket: "tkt-auth-ok",
+        }),
+      );
+      expect(fixture.openedChannels).toEqual([
+        "ws://127.0.0.1:45558/extension/ok",
+      ]);
+
+      const revokeReply = await fixture.sendRuntimeMessage(
+        { type: "revokeGrant", grantId: "grant-auth-1" },
+        {
+          id: fixture.api.runtime.id,
+          url: fixture.api.runtime.getURL("manage.html"),
+        },
+      );
+      expect(revokeReply).toEqual({
+        ok: true,
+        revoked: true,
+        synced: true,
+      });
+      expect(fixture.sendRequestSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "revoke_grant",
+          grant_id: "grant-auth-1",
+        }),
+      );
+    } finally {
+      await fixture.cleanup();
+    }
   });
 });

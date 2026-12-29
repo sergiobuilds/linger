@@ -2179,4 +2179,96 @@ describe("ConnectionBroker", () => {
     });
     broker.disconnectAll("cleanup");
   });
+
+  it.each([
+    {
+      label: "pendingUrl navigates to chrome://settings",
+      mutation: (tab: ChromeTab): ChromeTab => ({
+        ...tab,
+        pendingUrl: "chrome://settings",
+      }),
+      expectedUrl: "chrome://settings",
+    },
+    {
+      label: "url commits to chrome-extension://",
+      mutation: (tab: ChromeTab): ChromeTab => ({
+        ...tab,
+        url: "chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/manage.html",
+      }),
+      expectedUrl:
+        "chrome-extension://dlcekmdooeiimphejbclfcgfcgdamaee/manage.html",
+    },
+    {
+      label: "pendingUrl navigates to file:///etc/passwd",
+      mutation: (tab: ChromeTab): ChromeTab => ({
+        ...tab,
+        pendingUrl: "file:///etc/passwd",
+      }),
+      expectedUrl: "file:///etc/passwd",
+    },
+  ])(
+    "detaches debugger and skips overlay on post-attach TOCTOU when $label",
+    async ({ mutation, expectedUrl }) => {
+      const fake = createFakeChrome();
+      const listeners = new ChromeListeners();
+      const registry = new TabRegistry(fake.api, listeners);
+      const groups = new TabGroupManager(fake.api, registry, listeners);
+      await Promise.all([registry.ready, groups.ready]);
+
+      const channels: FakeChannel[] = [];
+      const broker = new ConnectionBroker(
+        fake.api,
+        registry,
+        groups,
+        listeners,
+        async () => {
+          const ch = new FakeChannel();
+          channels.push(ch);
+          return ch;
+        },
+      );
+
+      try {
+        await broker.connectDirect("ws://127.0.0.1:41080/extension/toctou", {
+          grantId: "grant-toctou",
+          clientName: "Agent TOCTOU",
+          background: true,
+        });
+        const tabId = broker.status()[0]!.tabIds[0]!;
+
+        // Tab starts on a debuggable URL so pre-attach tabs.get passes.
+        fake.tabs.set(tabId, {
+          ...fake.tabs.get(tabId)!,
+          url: "https://example.com/start",
+          pendingUrl: undefined,
+        });
+
+        const origAttach = fake.api.debugger.attach;
+        const origDetach = fake.api.debugger.detach;
+        const detachSpy = vi.fn(origDetach);
+        fake.api.debugger.detach = detachSpy;
+        fake.api.debugger.attach = async (target, version) => {
+          await origAttach(target, version);
+          if (target.tabId === tabId) {
+            fake.tabs.set(tabId, mutation(fake.tabs.get(tabId)!));
+          }
+        };
+
+        const beforeCommands = fake.sentCommands.length;
+        await expect(
+          channels[0]!.onCommand!("chrome.debugger.attach", [{ tabId }, "1.3"]),
+        ).rejects.toThrow(
+          `Refusing to keep debugger attached to restricted URL: ${expectedUrl}`,
+        );
+
+        expect(detachSpy).toHaveBeenCalledTimes(1);
+        expect(detachSpy).toHaveBeenCalledWith({ tabId });
+        expect(fake.attachedTabs.has(tabId)).toBe(false);
+        expect(fake.sentCommands.slice(beforeCommands)).toEqual([]);
+        expect(fake.tabIcons.get(tabId)).toBeUndefined();
+      } finally {
+        broker.disconnectAll("test cleanup");
+      }
+    },
+  );
 });
