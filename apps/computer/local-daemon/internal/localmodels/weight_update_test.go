@@ -961,7 +961,7 @@ func TestWeightUpdateRefusedSubmission(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					resp.Body.Close()
+					_ = resp.Body.Close()
 				case "newer job":
 					w := l.weights
 					w.mu.Lock()
@@ -1282,6 +1282,9 @@ func TestWeightUpdateOwnerStartWhileUnconfirmed(t *testing.T) {
 					t.Fatal("Start replaced the original startup intent")
 				}
 			}
+			if err := WriteResumeLocalModels(tool.StateDirectory, []string{weightModelID, weightOtherID}); err != nil {
+				t.Fatal(err)
+			}
 			start()
 			start()
 			if !l.waitWeightCommit(t.Context(), weightOtherID, time.Now().Add(time.Second)) {
@@ -1324,6 +1327,11 @@ func TestWeightUpdateOwnerStartWhileUnconfirmed(t *testing.T) {
 			s.expect(t, want...)
 			if !l.waitWeightCommit(t.Context(), weightModelID, time.Now().Add(time.Second)) {
 				t.Fatal("settled job blocked Start")
+			}
+			if name == "stopped" || name == "different selection" {
+				if ids, ok := ReadResumeLocalModels(tool.StateDirectory); !ok || !reflect.DeepEqual(ids, []string{weightOtherID}) {
+					t.Errorf("stale queued warmup or lost sibling: %v", ids)
+				}
 			}
 		})
 	}
@@ -1405,5 +1413,76 @@ func TestWeightUpdateReceiptWriteFailurePreservesJobAndBacksOff(t *testing.T) {
 	l.finishWeightJob(weightModelID, g, true, true, "success")
 	if _, pending := w.commit(); pending.CommitID != g.CommitID || w.pending(l.now(), false) {
 		t.Fatalf("did not retain and defer original receipt: %+v", pending)
+	}
+}
+
+func TestWeightUpdateForegroundAdmissionFollowsOnlyTheOriginalJob(t *testing.T) {
+	for _, name := range []string{"completed", "cancelled", "lost stream", "missing", "other model", "replaced"} {
+		t.Run(name, func(t *testing.T) {
+			s := newWeightServer(t)
+			s.status = stagedWeights(t, "idle")
+			root := t.TempDir()
+			l := s.library(t, root)
+			if err := os.WriteFile(filepath.Join(root, "localmodels", "model_server.py"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			g := weightGrant{Revision: weightRevision, CommitID: strings.Repeat("a", 32), missingReceipt: name == "missing"}
+			id := weightModelID
+			if name == "other model" {
+				id = weightOtherID
+			}
+			if err := l.weights.saveLocked(id, g); err != nil {
+				t.Fatal(err)
+			}
+			l.kitGate <- struct{}{}
+			l.kitProcess = &kitProcess{generation: l.toolHandle.Generation(), client: s.client, done: make(chan struct{})}
+			<-l.kitGate
+			defer func() {
+				l.kitGate <- struct{}{}
+				l.kitProcess = nil
+				<-l.kitGate
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			var reads atomic.Int32
+			s.actions = []map[string]any{weightRequest(id, "apply_staged")}
+			s.onJob = func(w http.ResponseWriter, r *http.Request) bool {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/jobs/"+g.CommitID+"/events" {
+					t.Errorf("unexpected foreground request: %s %s", r.Method, r.URL.Path)
+				}
+				reads.Add(1)
+				switch name {
+				case "cancelled":
+					cancel()
+					return true
+				case "lost stream":
+					_, _ = fmt.Fprintln(w, `{"data":{"type":"result","ok":true,"switched":true}}`)
+					return true
+				case "replaced":
+					next := g
+					next.CommitID = strings.Repeat("b", 32)
+					l.weights.mu.Lock()
+					defer l.weights.mu.Unlock()
+					if err := l.weights.saveLocked(id, next); err != nil {
+						t.Error(err)
+					}
+				}
+				return false
+			}
+			if admitted := l.awaitWeightAdmission(ctx, weightModelID); admitted != (name == "completed") {
+				t.Errorf("retry permitted=%v", admitted)
+			}
+			var want int32 = 1
+			switch name {
+			case "missing", "other model":
+				want = 0
+			case "lost stream":
+				want = 2 // The same receipt is read again after an incomplete stream.
+			}
+			if reads.Load() != want {
+				t.Errorf("reads=%d want %d", reads.Load(), want)
+			}
+			s.expect(t, weightRequest(id, "apply_staged"))
+		})
 	}
 }

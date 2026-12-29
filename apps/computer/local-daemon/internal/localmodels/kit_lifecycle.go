@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 )
 
@@ -175,6 +176,50 @@ func (r lifecycleRequest) selectsOtherModel(dir, pending string) bool {
 	return found && selected.ID != pending
 }
 
+// Kit preserves a queued model while its switch owns admission. A newer
+// owner choice withdraws just that warmup from Linger's shared resume list.
+// The caller holds the offline lifecycle lock. Keep an explicit empty list
+// so that startup cannot fall back to the model that was just stopped.
+func withdrawWeightResume(dir, id string) {
+	ids, ok := ReadResumeLocalModels(dir)
+	if !ok || !slices.Contains(ids, id) {
+		return
+	}
+	if err := WriteResumeLocalModels(dir, slices.DeleteFunc(ids, func(model string) bool { return model == id })); err != nil {
+		slog.Warn("local_models.resume_withdraw_failed", "model", id, "error", err)
+	}
+}
+
+func (l *Library) cancelWeightRestore(ctx context.Context, id string, deadline time.Time) {
+	l.mu.Lock()
+	intent := l.weightRestore
+	if intent == nil || intent.model != "" && intent.model != id {
+		l.mu.Unlock()
+		return
+	}
+	request, unresolved := intent.request, intent.model == ""
+	l.mu.Unlock()
+	tool, gen := l.toolHandle.Snapshot()
+	if tool == nil || gen != intent.gen || unresolved && request.selectsOtherModel(tool.StateDirectory, id) {
+		return
+	}
+	l.mu.Lock()
+	if l.weightRestore != intent || intent.model != "" && intent.model != id {
+		l.mu.Unlock()
+		return
+	}
+	l.weightRestore = nil
+	l.mu.Unlock()
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	unlock, err := AcquireOfflineLifecycleLock(ctx, tool.StateDirectory)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	withdrawWeightResume(tool.StateDirectory, id)
+}
+
 // A late receipt can complete the original warmup once. Never re-enter the
 // startup scheduler or replay other resume entries from this callback.
 func (l *Library) resumeWeightRestore(ctx context.Context, client *KitClient, gen uint64, id, jobID string) {
@@ -234,9 +279,11 @@ func (l *Library) resumeWeightRestore(ctx context.Context, client *KitClient, ge
 	source := ReadOverlay(tool.StateDirectory)
 	if req.Selector != "" {
 		if !source.UsesLocalKit() || !sameLocalPiModel(source.RuntimeModel, req.Selector) {
+			withdrawWeightResume(tool.StateDirectory, id)
 			return
 		}
 	} else if source != nil || readSavedPlanModelID(tool.StateDirectory) != id {
+		withdrawWeightResume(tool.StateDirectory, id)
 		return
 	}
 	l.mu.Lock()

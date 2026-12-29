@@ -51,8 +51,8 @@ func (l *Library) beforeWeightRestore(ctx context.Context, client *KitClient, ge
 	return ctx.Err()
 }
 
-// Only owner Start and lifecycle restore join an already submitted commit.
-// Inference and voice never wait. A closed channel ends the local wait, but
+// Owner Start and lifecycle restore join an already submitted commit.
+// Foreground inference gets first admission. A closed channel ends the local wait, but
 // a durable job key still fences loads until Kit confirms the outcome.
 func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time.Time) bool {
 	if l.weights == nil {
@@ -77,6 +77,29 @@ func (l *Library) waitWeightCommit(ctx context.Context, id string, deadline time
 	// switching. A 404 cannot release either Start or startup restore.
 	jobs := l.weights.commits()
 	return len(jobs) == 0 || id != "" && jobs[id].CommitID == ""
+}
+
+// Only after Kit refused a foreground load, follow this model's original
+// switch within the caller's remaining load budget. The background scheduler
+// still owns the receipt. In particular a missing receipt proves nothing.
+func (l *Library) awaitWeightAdmission(ctx context.Context, id string) bool {
+	g := l.weights.commits()[id]
+	if g.CommitID == "" || g.missingReceipt || ctx.Err() != nil {
+		return false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stop := context.AfterFunc(l.ctx, cancel)
+	defer stop()
+	defer l.holdKit()()
+	tool, gen := l.toolHandle.Snapshot()
+	client, err := l.modelClient(ctx, tool, gen)
+	if err != nil || client == nil || client.management == "" {
+		return false
+	}
+	result, err := followWeightJob(ctx, &kitJob{client: client, id: g.CommitID}, true)
+	return err == nil && result != "unknown" && ctx.Err() == nil &&
+		l.toolHandle.Generation() == gen && l.weights.commits()[id].CommitID == g.CommitID
 }
 
 // A missing receipt fences its own model only. Process the oldest due
@@ -542,7 +565,8 @@ func (l *Library) applyWeightJob(job *kitJob, id string, g weightGrant) string {
 	submit := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
 		ConnectDone: func(_, _ string, err error) {
-			if op, ok := err.(*net.OpError); ok && op.Op == "dial" && !op.Timeout() {
+			var op *net.OpError
+			if errors.As(err, &op) && op.Op == "dial" && !op.Timeout() {
 				failedDial.Store(op)
 			}
 		},

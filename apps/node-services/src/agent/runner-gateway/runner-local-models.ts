@@ -499,6 +499,10 @@ export class RunnerLocalModels {
   ): Promise<boolean> {
     const deadlineMs = Date.now() + Math.max(1, waitTimeoutMs);
     const startRevision = connection.localModelsRevision;
+    const initial = connection.localModelsSnapshot?.models.find(
+      (model) => model.id === modelId,
+    );
+    let awaitingSwitch = false;
     let sawLoading = initiallyLoading;
     let leftInitialFailed = initialFailedSignature === undefined;
     let ackTimedOut = false;
@@ -534,6 +538,20 @@ export class RunnerLocalModels {
           if (current?.state === "loading") {
             sawLoading = true;
             leftInitialFailed = true;
+          } else if (
+            ack.refusal.code === "JOB_RUNNING" &&
+            current?.state === "idle" &&
+            current.pi_model === initial?.pi_model &&
+            current.weight_update?.remaining_download_bytes === 0 &&
+            current.weight_update.target_revision ===
+              initial?.weight_update?.target_revision &&
+            ["staged", "applying", "blocked"].includes(
+              current.weight_update.state,
+            )
+          ) {
+            // Startup may still own the switch and warmup. Keep the same
+            // preflight until its snapshot changes, without another Start.
+            awaitingSwitch = true;
           } else {
             throw new LocalModelUnavailableError(
               "pi",
@@ -583,7 +601,10 @@ export class RunnerLocalModels {
       const revision = connection.localModelsRevision;
       if (snapshot?.available) {
         const current = snapshot.models.find((model) => model.id === modelId);
-        if (!current) {
+        if (
+          !current ||
+          (awaitingSwitch && current.pi_model !== initial?.pi_model)
+        ) {
           throw new LocalModelUnavailableError(
             "pi",
             "Local model is no longer available on this Computer",
@@ -619,6 +640,11 @@ export class RunnerLocalModels {
             "Local model is not downloaded on this Computer",
           );
         } else if (current.state === "idle") {
+          if (awaitingSwitch && current.weight_update?.state === "blocked") {
+            // A lost receipt can fence owner Start indefinitely. Let the
+            // Daemon's foreground admission check the installed model.
+            return false;
+          }
           leftInitialFailed = true;
           if (sawLoading) {
             throw new LocalModelUnavailableError(

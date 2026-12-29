@@ -346,8 +346,11 @@
     When the original POST fails on the very same traced dial and never
     acquired a connection, release only that pending ID and require a new
     approval. Never infer non-delivery after a restart or from a lookup.
-    After submission the commit has its own bounded wait. Only startup
-    restore and an explicit Start join it, never inference or voice.
+    After submission the commit has its own bounded wait. Startup restore
+    and explicit Start join it. Foreground inference asks Kit for admission
+    first. Only if refused as busy can it follow the same model's known
+    switch and retry the refused load once within its original deadline.
+    Never repeat an accepted load, apply or inference request.
     Reconnect to the same job after an interrupted response or restart.
     A missing receipt and an unchanged idle deployment still mean pending.
     Keep the original ID across restarts. Fence restore and owner Start
@@ -355,7 +358,9 @@
     A repeated Start must preserve the original warmup and its receipt
     check. A late completion may warm the original selection once, after
     rechecking its source, idle state and leases. Stop or a new selection
-    supersedes the request. Require both a switched result and a successful
+    supersedes the request. Withdraw only its ID from the shared resume
+    list under the lifecycle lock, retaining explicit standby when empty.
+    Require both a switched result and a successful
     exit to report success. An interrupted job that explicitly left the old
     deployment intact needs a new approval. Surface checksum failures with
     the current transfer quote. Never replay an uncertain commit. A confirmed

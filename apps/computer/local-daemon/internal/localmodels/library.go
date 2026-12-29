@@ -2023,12 +2023,10 @@ func (l *Library) act(ctx context.Context, action Action, deadline time.Time, ow
 		}
 	}
 	if owner && (action.Name == ActionUnload || action.Name == ActionRemove) {
-		// A matching Stop supersedes a deferred warmup. Start never revokes it.
-		l.mu.Lock()
-		if intent := l.weightRestore; intent != nil && (intent.model == "" || intent.model == action.Model) {
-			l.weightRestore = nil
+		if ctx.Err() != nil || !time.Now().Before(deadline) {
+			return nil, false
 		}
-		l.mu.Unlock()
+		l.cancelWeightRestore(ctx, action.Model, deadline)
 	}
 	if err := l.toolHandle.activate(ctx, false); err != nil {
 		return &wire.LocalModelActionRefusal{Code: CodeToolFailed, Detail: "Could not prepare Linger Model Runtime."}, true
@@ -3440,8 +3438,13 @@ func (l *Library) loadWithMode(ctx context.Context, id, state string, skipPreloa
 			refusal, answered = l.startLoad(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), true)
 		} else {
 			refusal, answered = l.act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), false)
+			// Only a refused load can be tried again. An accepted load is
+			// already supervised and must never be duplicated.
+			if answered && refusal != nil && refusal.Code == "JOB_RUNNING" && l.awaitWeightAdmission(budget, id) {
+				refusal, answered = l.act(budget, Action{Name: ActionLoad, Model: id}, l.now().Add(l.actionTimeout), false)
+			}
 		}
-		if !answered {
+		if !answered || budget.Err() != nil {
 			if err := ctx.Err(); err != nil {
 				return err
 			}

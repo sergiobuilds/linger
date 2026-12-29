@@ -2297,6 +2297,97 @@ describe("runner.local_models concurrency probing and ModelQueue wiring", () => 
     expect(sent.filter(isLocalModelsCommand)).toHaveLength(1);
   });
 
+  it.each([
+    "staged",
+    "applying",
+    "blocked",
+    "unrelated",
+    "cancel",
+    "timeout",
+  ] as const)(
+    "keeps a pending foreground turn scoped to its weight switch (%s)",
+    async (scenario) => {
+      const { gateway, connection, command, sent } = await connect();
+      const piModel = "localmodels-library/qwen3-4b";
+      const model = snapshot("0.2.0").models[0]!;
+      const push = (revision: number, state: "idle" | "loading" | "loaded") =>
+        connection.receive({
+          type: "runner.local_models",
+          protocol_version: "2",
+          runner_id: target.computerId,
+          sent_at: new Date().toISOString(),
+          revision,
+          local_models: {
+            ...snapshot("0.2.0"),
+            models: [
+              {
+                ...model,
+                state,
+                pi_model: piModel,
+                ...(state === "idle" && scenario !== "unrelated"
+                  ? {
+                      weight_update: {
+                        state:
+                          scenario === "staged" || scenario === "blocked"
+                            ? scenario
+                            : "applying",
+                        target_revision: "c".repeat(64),
+                        remaining_download_bytes: 0,
+                      },
+                    }
+                  : {}),
+              },
+            ],
+          },
+        });
+      await push(1, "idle");
+      const controller = new AbortController();
+      const options = {
+        computerId: target.computerId,
+        piModel,
+        signal: controller.signal,
+      };
+      const pending = gateway.ensureLocalModelLoaded({
+        ...options,
+        waitTimeoutMs: scenario === "timeout" ? 100 : 2000,
+      });
+      const cmd = await command();
+      await connection.receive(
+        parseDaemonToAgentEnvelope({
+          ...identityOf(cmd),
+          type: "executed",
+          kind: "local_models",
+          action: "load",
+          model_id: model.id,
+          outcome: "refused",
+          refusal: { code: "JOB_RUNNING" },
+        }),
+      );
+      if (scenario === "unrelated" || scenario === "timeout") {
+        await expect(pending).rejects.toThrow(
+          scenario === "timeout" ? /Timed out/ : /JOB_RUNNING/,
+        );
+      } else if (scenario === "blocked") {
+        await expect(pending).resolves.toBe(false);
+      } else {
+        const other = gateway.ensureLocalModelLoaded({
+          ...options,
+          signal: new AbortController().signal,
+        });
+        if (scenario === "cancel") {
+          controller.abort();
+          await expect(pending).rejects.toThrow();
+        }
+        await push(2, "idle");
+        await push(3, "loading");
+        await push(4, "loaded");
+        await expect(other).resolves.toBe(true);
+        if (scenario !== "cancel") await expect(pending).resolves.toBe(true);
+      }
+      expect(sent.filter(isLocalModelsCommand)).toHaveLength(0);
+    },
+  );
+
   it("ensureLocalModelLoaded rejects absent, stopped-download, timed-out, and offline loads cleanly", async () => {
     expect(DEFAULT_LOCAL_MODEL_LOAD_WAIT_MS).toBe(10 * 60_000);
     const { gateway, connection, command, sent } = await connect();

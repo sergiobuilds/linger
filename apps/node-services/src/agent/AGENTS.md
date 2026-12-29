@@ -553,7 +553,11 @@ request. The Live route must not retry it again, with or without tools.
   `HEALTH_CHECK_FAILED` (and the full 10-minute budget once `"loading"` starts)
   while keeping `UNCONFIRMED_LOAD_GRACE_MS` for normal loads, continues awaiting snapshot transitions after
   `LocalModelsActionTimeoutError`, and scopes `#pendingLoads` and waiters to the
-  active `connectionEpoch`. When `preflight` or `prepareNextRun` blocks on an
+  active `connectionEpoch`. A busy refusal during a matching staged weight
+  switch keeps the same foreground Run waiting for its loaded snapshot
+  within that deadline. Cancellation detaches the caller. A blocked
+  receipt leaves first use to the Daemon's normal Kit admission check.
+  Neither path resubmits the message or the switch. When `preflight` or `prepareNextRun` blocks on an
   unloaded model, `ContextExecutor` and `RunLoop` peek the next queued Run and
   open its Room status early with `status: "queued", stage: "loading_local_model"`
   off the activation handoff and `claimLocalRun` critical path (reverting to
