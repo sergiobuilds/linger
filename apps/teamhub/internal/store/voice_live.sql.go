@@ -224,8 +224,9 @@ LEFT JOIN actors direct_peer ON direct_peer.id=direct.direct_agent_actor_id AND 
 WHERE room.deleted_at IS NULL AND room.deletion_started_at IS NULL
   AND participation.left_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM rooms thread WHERE thread.id=room.id AND thread.parent_room_id IS NOT NULL)
-  -- Task Work Rooms are never listed, as in the Room list.
+  -- Task Work Rooms and internal Skydive rooms are never listed, as in the Room list.
   AND NOT EXISTS (SELECT 1 FROM work_item_room_links work WHERE work.room_id=room.id AND work.link_type='work')
+  AND coalesce(room.channel_kind,'')<>'skydive'
   AND strpos(lower(coalesce(direct_peer.display_name,'') || ' ' || room.name),
     lower($2::text))>0
 ORDER BY room.updated_at DESC,room.id
@@ -679,6 +680,22 @@ func (q *Queries) GetVoiceLiveUserMemory(ctx context.Context, arg GetVoiceLiveUs
 	var i GetVoiceLiveUserMemoryRow
 	err := row.Scan(&i.DisplayName, &i.Markdown)
 	return i, err
+}
+
+const isHiddenInternalChannelRoom = `-- name: IsHiddenInternalChannelRoom :one
+SELECT EXISTS(
+  SELECT 1 FROM rooms
+  WHERE id=$1::text AND coalesce(channel_kind,'')='skydive'
+)
+`
+
+// Internal channel rooms (such as skydive) are never offered or opened by
+// live voice, even when addressed directly by room ID.
+func (q *Queries) IsHiddenInternalChannelRoom(ctx context.Context, roomID string) (bool, error) {
+	row := q.db.QueryRow(ctx, isHiddenInternalChannelRoom, roomID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const isVoiceLiveTaskWorkRoom = `-- name: IsVoiceLiveTaskWorkRoom :one
@@ -1177,6 +1194,7 @@ WHERE message.tenant_id=$2::text
   AND message.message_kind='conversation'
   AND btrim(message.body)<>''
   AND NOT EXISTS (SELECT 1 FROM work_item_room_links work WHERE work.room_id=access_room.id AND work.link_type='work')
+  AND coalesce(access_room.channel_kind,'')<>'skydive'
 ORDER BY message.created_at DESC,message.id DESC
 LIMIT 15
 `
@@ -1468,6 +1486,7 @@ WITH page AS (
       SELECT 1 FROM work_item_room_links work_room
       WHERE work_room.tenant_id=r.tenant_id AND work_room.room_id=r.id AND work_room.link_type='work'
     )
+    AND coalesce(r.channel_kind,'')<>'skydive'
     AND strpos(lower(m.body),lower($4::text))>0
     AND ($5::text='' OR (m.created_at,m.id) < (
       SELECT created_at,id FROM messages WHERE id=$5::text

@@ -1090,6 +1090,7 @@ WHERE r.tenant_id=$2::text
       AND work_room.room_id=r.id
       AND work_room.link_type='work'
   )
+  AND coalesce(r.channel_kind,'')<>'skydive'
   AND ($3::text = '' OR (r.created_at, r.id) > (
       SELECT created_at, id FROM rooms WHERE id=$3::text AND tenant_id=$2::text
   ))

@@ -60,6 +60,7 @@ WITH page AS (
       SELECT 1 FROM work_item_room_links work_room
       WHERE work_room.tenant_id=r.tenant_id AND work_room.room_id=r.id AND work_room.link_type='work'
     )
+    AND coalesce(r.channel_kind,'')<>'skydive'
     AND strpos(lower(m.body),lower($3::text))>0
     AND ($4::text='' OR (m.created_at,m.id) < (
       SELECT created_at,id FROM messages WHERE id=$4::text

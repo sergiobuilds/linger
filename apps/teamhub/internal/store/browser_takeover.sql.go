@@ -18,6 +18,11 @@ JOIN agent_registrations registration ON registration.actor_id=ctx.agent_actor_i
 LEFT JOIN work_item_room_links origin
   ON origin.work_item_id=ctx.task_id AND origin.tenant_id=ctx.tenant_id AND origin.link_type='origin'
 LEFT JOIN voice_live_tasks live ON live.work_item_id=ctx.task_id
+JOIN rooms target_room
+  ON target_room.id=COALESCE(origin.room_id,live.home_room_id,run.status_room_id)
+ AND target_room.tenant_id=ctx.tenant_id
+ AND target_room.deleted_at IS NULL AND target_room.deletion_started_at IS NULL
+ AND coalesce(target_room.channel_kind,'')<>'skydive'
 WHERE run.run_id=$1 AND run.status='running' AND NOT run.cancellation_requested
   AND run.status_room_id IS NOT NULL AND ctx.terminal_reason IS NULL
 `
@@ -57,6 +62,7 @@ JOIN agent_local_runs run
   ON run.context_key=ctx.context_key AND run.status='running' AND NOT run.cancellation_requested
 JOIN rooms room ON room.id=$1::text AND room.tenant_id=owner.tenant_id
  AND room.deleted_at IS NULL AND room.deletion_started_at IS NULL
+ AND coalesce(room.channel_kind,'')<>'skydive'
 JOIN active_room_members membership
   ON membership.room_id=collaboration_membership_room_id(room.id) AND membership.actor_id=owner.id
 WHERE phone.id=$2::text AND phone.session_id=$3::text

@@ -5,6 +5,11 @@ import type {
   HybridSkydiveControl,
 } from "./hybrid-cua-coordinator.js";
 import {
+  HybridDecisionPromptQueue,
+  type DecisionPromptChoice,
+  type PendingDecisionPrompt,
+} from "./hybrid-decision-approval.js";
+import {
   MAX_HANDOFF_DEPTH,
   formatDelegatedPrompt,
   parseDelegationRequest,
@@ -32,13 +37,17 @@ export interface HybridTeamHubBridgeOptions {
     | "requestBackgroundStateSync"
   >;
   readonly skydive?: HybridSkydiveControl;
+  readonly promptDecision?: (
+    prompt: PendingDecisionPrompt,
+  ) => Promise<DecisionPromptChoice>;
+  readonly decisionRetryDelayMs?: number;
   readonly nowMs?: () => number;
   readonly sseReconnectBaseMs?: number;
 }
 
 // Thin lifecycle coordinator bridging Skydive foreground IPC v2 and TeamHub's
-// dedicated `"skydive"` Channel Room for forward delegation, live SSE feedback,
-// and 3-way Global Brake cancellation.
+// hidden internal `"skydive"` Channel Room for forward delegation, live SSE
+// feedback, native decision prompts, and 3-way Global Brake cancellation.
 export class HybridTeamHubBridgeModule implements Module {
   readonly name = "HybridTeamHubBridge";
   readonly dependsOn = [
@@ -70,6 +79,7 @@ export class HybridTeamHubBridgeModule implements Module {
   readonly #pendingDecisionMessageIds = new Set<string>();
   readonly #unsubscribe: Array<() => void> = [];
   readonly #session: HybridRoomSession;
+  readonly #decisions: HybridDecisionPromptQueue;
   readonly #sse: HybridTeamHubSseWatcher;
 
   constructor(options: HybridTeamHubBridgeOptions) {
@@ -90,6 +100,7 @@ export class HybridTeamHubBridgeModule implements Module {
       onRoomBoundCleared: () => {
         this.#sse.stop();
         this.#sse.resetCursorTracking();
+        this.#decisions.clear();
       },
       onSessionResetExtra: () => {
         this.#inFlightHandoffs.clear();
@@ -97,6 +108,28 @@ export class HybridTeamHubBridgeModule implements Module {
       onStateChanged: (immediate) => {
         this.#coordinator?.requestBackgroundStateSync(immediate);
       },
+    });
+    this.#decisions = new HybridDecisionPromptQueue({
+      teamhub: options.teamhub,
+      log: () => this.#ctx?.log,
+      isStopped: () => this.#stopped,
+      sessionEpoch: () => this.#session.sessionEpoch,
+      roomBindingEpoch: () => this.#session.roomBindingEpoch,
+      brakeEpoch: () => this.#session.brakeEpoch,
+      roomId: () => this.#session.roomId,
+      boundActorId: () => this.#session.boundActorId,
+      pendingDecisionMessageIds: this.#pendingDecisionMessageIds,
+      ...(options.promptDecision
+        ? { promptDecision: options.promptDecision }
+        : {}),
+      ...(options.decisionRetryDelayMs !== undefined
+        ? { transientRetryDelayMs: options.decisionRetryDelayMs }
+        : {}),
+      onUnauthorized: () => this.#session.resetSession(),
+      onDecisionAlreadyResolved: (messageId, card) =>
+        this.#sse.resolveDecisionCard(messageId, card),
+      onDecisionUnrecoverable: (messageId, summary) =>
+        this.#sse.failDecisionCard(messageId, summary),
     });
     this.#sse = new HybridTeamHubSseWatcher({
       teamhub: options.teamhub,
@@ -106,6 +139,7 @@ export class HybridTeamHubBridgeModule implements Module {
       roomBindingEpoch: () => this.#session.roomBindingEpoch,
       brakeEpoch: () => this.#session.brakeEpoch,
       roomId: () => this.#session.roomId,
+      boundActorId: () => this.#session.boundActorId,
       roomSeq: () => this.#session.roomSeq,
       setRoomSeq: (seq) => {
         this.#session.setRoomSeq(seq);
@@ -118,6 +152,9 @@ export class HybridTeamHubBridgeModule implements Module {
       onSessionReset: () => this.#session.resetSession(),
       onStateChanged: (immediate) => {
         this.#coordinator?.requestBackgroundStateSync(immediate);
+      },
+      onPendingDecisionCard: (message) => {
+        this.#decisions.enqueue(message);
       },
       injectNote: (payload) => this.#injectNote(payload),
       ...(options.sseReconnectBaseMs !== undefined
@@ -163,6 +200,7 @@ export class HybridTeamHubBridgeModule implements Module {
     for (const off of this.#unsubscribe.splice(0)) off();
     this.#sse.stop();
     this.#sse.resetCursorTracking();
+    this.#decisions.clear();
     this.#inFlightHandoffs.clear();
     this.#trackedHandoffs.clear();
     this.#activeRunIds.clear();

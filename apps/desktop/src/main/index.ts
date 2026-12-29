@@ -60,6 +60,7 @@ import { EmbeddedComputerUse } from "./embedded-computer-use.js";
 import { EnrollmentModule } from "./enrollment.js";
 import { HealthWatchdogModule } from "./health-watchdog.js";
 import { HybridCuaCoordinatorModule } from "./hybrid-cua-coordinator.js";
+import { presentNativeDecisionDialog } from "./hybrid-decision-approval.js";
 import { HybridTeamHubBridgeModule } from "./hybrid-teamhub-bridge.js";
 import { IMessageModule } from "./imessage.js";
 import { IMessageChannel } from "./imessage-channel.js";
@@ -724,6 +725,11 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
     !app.isPackaged && process.env.LINGER_HEALTH_GATE_INTERVAL_MS
       ? Number(process.env.LINGER_HEALTH_GATE_INTERVAL_MS)
       : undefined;
+  const focusMacApp = (): void => {
+    if (process.platform === "darwin" && process.env.LINGER_NO_FOCUS !== "1") {
+      app.focus({ steal: true });
+    }
+  };
   let skydiveModelDialogOpen = false;
   const skydiveSupervisor = new SkydiveHostSupervisorModule({
     userData,
@@ -740,14 +746,6 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       lifecycle.requestRestart();
     },
     onModelNotConfigured: async (info) => {
-      const focusMacApp = (): void => {
-        if (
-          process.platform === "darwin" &&
-          process.env.LINGER_NO_FOCUS !== "1"
-        ) {
-          app.focus({ steal: true });
-        }
-      };
       if (desktopIpcRef.current?.hasSkydiveModelRequiredListener()) {
         windows.show();
         focusMacApp();
@@ -799,6 +797,11 @@ async function main(lifecycle: AppLifecycle): Promise<void> {
       cookie: webSessionCookie,
       fetch: outboundFetch,
     }),
+    promptDecision: (prompt) =>
+      presentNativeDecisionDialog(prompt, language.t, (options) => {
+        focusMacApp();
+        return dialog.showMessageBox(options);
+      }),
   });
 
   const releaseOrchestrator = new ReleaseOrchestratorModule({

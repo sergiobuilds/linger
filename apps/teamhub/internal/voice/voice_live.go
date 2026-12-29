@@ -737,7 +737,7 @@ func (s *Service) recallVoiceLiveMemory(ctx context.Context, session voicelive.S
 	}
 	output := voicelive.CompactRecall(evidence, func(roomID string) (string, bool) {
 		room, err := s.queries.GetRoomForAccount(ctx, store.GetRoomForAccountParams{ID: roomID, AccountID: textValue(session.AccountID)})
-		if err != nil || room.TenantID != session.TenantID {
+		if err != nil || room.TenantID != session.TenantID || room.ChannelKind.String == "skydive" {
 			return "", false
 		}
 		// A Task's working Room is not offered: its results are in the
@@ -1306,11 +1306,24 @@ func (s *Service) refuseTaskRoomVisit(ctx context.Context, arguments string) (st
 	}
 	// Arguments that do not decode are refused by the page tool itself.
 	decoded := voicelive.DecodeArguments(arguments, &args) == nil
-	if !decoded || args.Action != "open_room" || args.Confirmed == true || args.Confirmed == "true" {
+	if !decoded || args.Action != "open_room" {
 		return "", nil
 	}
 	match := taskRoomTarget.FindStringSubmatch(strings.TrimSpace(args.Target))
 	if match == nil {
+		return "", nil
+	}
+	// Hidden internal channel rooms (e.g. skydive) cannot be opened even with confirmed=true.
+	if hidden, err := s.queries.IsHiddenInternalChannelRoom(ctx, match[1]); err != nil || hidden {
+		if err != nil {
+			return "", err
+		}
+		return voicelive.Output(map[string]string{
+			"status": "hidden_room",
+			"detail": "That is an internal background room and cannot be opened.",
+		}), nil
+	}
+	if args.Confirmed == true || args.Confirmed == "true" {
 		return "", nil
 	}
 	taskRoom, err := s.queries.IsVoiceLiveTaskWorkRoom(ctx, match[1])

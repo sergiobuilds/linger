@@ -1223,25 +1223,38 @@ Gateway and runs Agents. The daemon exits with the app.
   `Control+Alt+Shift+Escape` on Windows/Linux) whenever background tasks run
   while Skydive is idle or legacy v1.
 - `src/main/hybrid-teamhub-bridge.ts`, `src/main/hybrid-room-session.ts`,
-  `src/main/hybrid-teamhub-sse.ts`, `src/main/hybrid-delegation-protocol.ts`:
-  `HybridTeamHubBridgeModule` (depends on `ComputerDaemon`, `Skydive`, and
-  `HybridCuaCoordinator`). Bridges Skydive forward background delegation
-  (`event.delegate_background_task` -> `host.resolve_delegation`) to TeamHub's
-  built-in `"skydive"` Channel Room using the shared authenticated
-  `IMessageTeamHubClient` (`src/main/imessage-teamhub.ts`, extended with
-  `getMessage`, `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`, and
-  `cancelRoomRun`).
+  `src/main/hybrid-teamhub-sse.ts`, `src/main/hybrid-delegation-protocol.ts`,
+  `src/main/hybrid-decision-approval.ts`: `HybridTeamHubBridgeModule` (depends
+  on `ComputerDaemon`, `Skydive`, and `HybridCuaCoordinator`). Bridges Skydive
+  forward background delegation (`event.delegate_background_task` ->
+  `host.resolve_delegation`) to TeamHub's hidden internal `"skydive"` Channel
+  Room using the shared authenticated `IMessageTeamHubClient`
+  (`src/main/imessage-teamhub.ts`, extended with `getMessage`,
+  `listRoomRunStatuses`, `listRoomRuntimePresentationRuns`, `cancelRoomRun`,
+  and `decide`).
   `HybridRoomSession` (`src/main/hybrid-room-session.ts`) owns `(tenantId,
 actorId)` room binding via live `me()` verification, single-flight idle
   cursor refresh with 404 recovery, and serialized 3-way Global Brake run
   cancellation; `HybridTeamHubSseWatcher` (`src/main/hybrid-teamhub-sse.ts`)
   watches full-replay room SSE events (`events(roomId, roomSeq)`, exact
   terminal run↔handoff ownership via `listRoomRuntimePresentationRuns`,
-  stopping SSE on Global Brake + dropping late/canceled/terminal `message.created`
-  replies and cards, keeping `authorizing` OAuth cards open, ignoring
-  non-blocking `search_key` tip / `profile_setup_*` cards, settling non-waking
-  terminal card outcomes per owning handoff run, and emitting completion notes
-  even for card-only runs) to push `session.inject_background_note`.
+  stopping SSE on Global Brake + dropping late/canceled/terminal
+  `message.created` replies and cards, keeping `authorizing` OAuth cards open,
+  ignoring non-blocking `search_key` tip / `profile_setup_*` cards, forwarding
+  still-pending `card.changed` version bumps, settling non-waking terminal card
+  outcomes per owning handoff run, and emitting completion notes even for
+  card-only runs) to push `session.inject_background_note`; and
+  `HybridDecisionPromptQueue` + `presentNativeDecisionDialog`
+  (`src/main/hybrid-decision-approval.ts`, brought to front on macOS via
+  `focusMacApp()` before `dialog.showMessageBox`) surface structured action
+  payload summaries (`connector_write` recipients/subject/body/fields/input,
+  `runtime_permission` tool/command/URL/script path + body/app, `agent_change`
+  diffs, `web_site_auth` URL, `room_creation` description, `question` radio
+  options or skip-submit, and non-dead-end setup declines), re-prompt on
+  pending `card.changed` version bumps and `409 CARD_CONFLICT` refreshes, retry
+  transient `5xx`/network errors once, settle unrecoverable failures (`403`,
+  stale `409`, prompt throws) without stranding `awaiting_approval`, and submit
+  `POST /v0/decisions/:decisionId` (resetting the session only on `401`).
 - `src/main/bundled-pi-prewarm.ts`: `BundledPiPrewarmer` silently runs the
   bundled Pi CLI (`resources/cli/computer-tools/bin/pi.exe` on Windows,
   `bin/pi` on POSIX) with hardcoded `["--version"]` and sanitized child

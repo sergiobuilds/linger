@@ -100,6 +100,7 @@ export interface HybridSseWatcherHost {
   readonly roomBindingEpoch: () => number;
   readonly brakeEpoch: () => number;
   readonly roomId: () => string | undefined;
+  readonly boundActorId?: () => string | undefined;
   readonly roomSeq: () => number;
   readonly setRoomSeq: (seq: number) => void;
   readonly trackedHandoffs: Map<string, TrackedHandoff>;
@@ -109,6 +110,7 @@ export interface HybridSseWatcherHost {
   readonly hasActiveWork: () => boolean;
   readonly onSessionReset: () => void;
   readonly onStateChanged: (immediate: boolean) => void;
+  readonly onPendingDecisionCard?: (message: TeamHubMessage) => void;
   readonly injectNote: (payload: BackgroundNotePayload) => Promise<void>;
   readonly sseReconnectBaseMs?: number;
 }
@@ -685,6 +687,14 @@ export class HybridTeamHubSseWatcher {
   }
 
   async #handlePendingDecisionCard(message: TeamHubMessage): Promise<void> {
+    const boundActorId = this.#host.boundActorId?.();
+    const decisionOwnerId =
+      message.card?.intent === "decision_requested"
+        ? message.card.decision_owner?.id
+        : undefined;
+    if (boundActorId && decisionOwnerId && decisionOwnerId !== boundActorId) {
+      return;
+    }
     const active = this.#oldestActiveHandoff();
     if (!active) return;
     this.#host.pendingDecisionMessageIds.add(message.id);
@@ -701,6 +711,7 @@ export class HybridTeamHubSseWatcher {
       summary: `Background task needs your approval: ${title}`,
       speak: true,
     });
+    this.#host.onPendingDecisionCard?.(message);
   }
 
   async #handleAgentFinalMessage(
@@ -753,63 +764,170 @@ export class HybridTeamHubSseWatcher {
     const notFound = !fetched.ok && fetched.status === 404;
     const resolved = (resolvedCard !== undefined && !isStillOpen) || notFound;
     if (resolved) {
-      this.#host.pendingDecisionMessageIds.delete(messageId);
-      const nonWakingSummary = nonWakingTerminalCardSummary(
+      await this.#applyResolvedDecisionCard(
+        roomId,
+        messageId,
         resolvedCard,
         notFound,
+        sessionEpoch,
+        bindingEpoch,
+        brakeEpoch,
+        signal,
       );
-      const ownerHandoffId = this.#decisionCardHandoffs.get(messageId);
-      if (ownerHandoffId) {
-        let ownerHasOtherPendingCard = false;
-        for (const pendingId of this.#host.pendingDecisionMessageIds) {
-          if (this.#decisionCardHandoffs.get(pendingId) === ownerHandoffId) {
-            ownerHasOtherPendingCard = true;
-            break;
-          }
-        }
-        if (!ownerHasOtherPendingCard) {
-          const owner = this.#host.trackedHandoffs.get(ownerHandoffId);
-          if (owner?.status === "awaiting_approval") {
-            if (nonWakingSummary) {
-              const ownerRunState = await this.#inspectOwnerRunActivity(
-                roomId,
-                owner,
-                messageId,
-                sessionEpoch,
-                bindingEpoch,
-                brakeEpoch,
-                signal,
-              );
-              if (ownerRunState === "stale") return;
-              if (owner.status !== "awaiting_approval") return;
-              if (ownerRunState === "inactive") {
-                // TeamHub never wakes an Agent on non-waking terminal outcomes
-                // (room_creation denied/expired, question expired, withdrawn/
-                // stopped expiry, or 404); settle cleanly instead of stranding
-                // the handoff in "running".
-                owner.status = "failed";
-                this.#host.onStateChanged(true);
-                await this.#host.injectNote({
-                  handoffId: owner.handoffId,
-                  kind: "failed",
-                  summary: nonWakingSummary,
-                  speak: false,
-                });
-                return;
-              }
-            }
-            owner.status = "running";
-          }
-        }
-      } else if (this.#host.pendingDecisionMessageIds.size === 0) {
-        for (const h of this.#host.trackedHandoffs.values()) {
-          if (h.status === "awaiting_approval") {
-            h.status = "running";
-          }
+      return;
+    }
+    if (fetched.ok && resolvedCard?.status === "pending") {
+      // TeamHub may rewrite a still-pending card (e.g., blocking search_key)
+      // and bump card.version; forward the refreshed snapshot so the native
+      // prompt queue uses the latest expected_version.
+      this.#host.onPendingDecisionCard?.(fetched.value);
+    }
+  }
+
+  // Called when a native decision submit learns via 409 re-fetch that the card
+  // was already resolved (or deleted) before the card.changed SSE arrived.
+  async resolveDecisionCard(
+    messageId: string,
+    resolvedCard: TeamHubDecisionCard | undefined,
+  ): Promise<void> {
+    const roomId = this.#host.roomId();
+    if (!roomId || !this.#host.pendingDecisionMessageIds.has(messageId)) {
+      return;
+    }
+    await this.#applyResolvedDecisionCard(
+      roomId,
+      messageId,
+      resolvedCard,
+      resolvedCard === undefined,
+      this.#host.sessionEpoch(),
+      this.#host.roomBindingEpoch(),
+      this.#host.brakeEpoch(),
+      undefined,
+    );
+  }
+
+  // Called when a hidden-room native decision prompt or submission fails
+  // unrecoverably so the handoff settles cleanly instead of wedging in
+  // awaiting_approval forever.
+  async failDecisionCard(messageId: string, summary: string): Promise<void> {
+    if (!this.#host.pendingDecisionMessageIds.delete(messageId)) {
+      return;
+    }
+    const ownerHandoffId = this.#decisionCardHandoffs.get(messageId);
+    if (ownerHandoffId) {
+      let ownerHasOtherPendingCard = false;
+      for (const pendingId of this.#host.pendingDecisionMessageIds) {
+        if (this.#decisionCardHandoffs.get(pendingId) === ownerHandoffId) {
+          ownerHasOtherPendingCard = true;
+          break;
         }
       }
-      this.#host.onStateChanged(true);
+      if (!ownerHasOtherPendingCard) {
+        const owner = this.#host.trackedHandoffs.get(ownerHandoffId);
+        if (owner?.status === "awaiting_approval") {
+          owner.status = "failed";
+          this.#host.onStateChanged(true);
+          await this.#host.injectNote({
+            handoffId: owner.handoffId,
+            kind: "failed",
+            summary,
+            speak: false,
+          });
+          return;
+        }
+      }
+    } else if (this.#host.pendingDecisionMessageIds.size === 0) {
+      const stranded: TrackedHandoff[] = [];
+      for (const h of this.#host.trackedHandoffs.values()) {
+        if (h.status === "awaiting_approval") {
+          h.status = "failed";
+          stranded.push(h);
+        }
+      }
+      if (stranded.length > 0) {
+        this.#host.onStateChanged(true);
+        for (const h of stranded) {
+          await this.#host.injectNote({
+            handoffId: h.handoffId,
+            kind: "failed",
+            summary,
+            speak: false,
+          });
+        }
+        return;
+      }
     }
+    this.#host.onStateChanged(true);
+  }
+
+  async #applyResolvedDecisionCard(
+    roomId: string,
+    messageId: string,
+    resolvedCard: TeamHubDecisionCard | undefined,
+    notFound: boolean,
+    sessionEpoch: number,
+    bindingEpoch: number,
+    brakeEpoch: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    if (!this.#host.pendingDecisionMessageIds.delete(messageId)) {
+      return;
+    }
+    const nonWakingSummary = nonWakingTerminalCardSummary(
+      resolvedCard,
+      notFound,
+    );
+    const ownerHandoffId = this.#decisionCardHandoffs.get(messageId);
+    if (ownerHandoffId) {
+      let ownerHasOtherPendingCard = false;
+      for (const pendingId of this.#host.pendingDecisionMessageIds) {
+        if (this.#decisionCardHandoffs.get(pendingId) === ownerHandoffId) {
+          ownerHasOtherPendingCard = true;
+          break;
+        }
+      }
+      if (!ownerHasOtherPendingCard) {
+        const owner = this.#host.trackedHandoffs.get(ownerHandoffId);
+        if (owner?.status === "awaiting_approval") {
+          if (nonWakingSummary) {
+            const ownerRunState = await this.#inspectOwnerRunActivity(
+              roomId,
+              owner,
+              messageId,
+              sessionEpoch,
+              bindingEpoch,
+              brakeEpoch,
+              signal,
+            );
+            if (ownerRunState === "stale") return;
+            if (owner.status !== "awaiting_approval") return;
+            if (ownerRunState === "inactive") {
+              // TeamHub never wakes an Agent on non-waking terminal outcomes
+              // (room_creation denied/expired, question expired, withdrawn/
+              // stopped expiry, or 404); settle cleanly instead of stranding
+              // the handoff in "running".
+              owner.status = "failed";
+              this.#host.onStateChanged(true);
+              await this.#host.injectNote({
+                handoffId: owner.handoffId,
+                kind: "failed",
+                summary: nonWakingSummary,
+                speak: false,
+              });
+              return;
+            }
+          }
+          owner.status = "running";
+        }
+      }
+    } else if (this.#host.pendingDecisionMessageIds.size === 0) {
+      for (const h of this.#host.trackedHandoffs.values()) {
+        if (h.status === "awaiting_approval") {
+          h.status = "running";
+        }
+      }
+    }
+    this.#host.onStateChanged(true);
   }
 
   // Checks whether `owner`'s own originating/continuation run has already
@@ -823,7 +941,7 @@ export class HybridTeamHubSseWatcher {
     sessionEpoch: number,
     bindingEpoch: number,
     brakeEpoch: number,
-    signal: AbortSignal,
+    signal: AbortSignal | undefined,
   ): Promise<"active" | "inactive" | "stale"> {
     const sourceIds = handoffSourceMessageIds(owner);
     const latestSourceId = sourceIds[sourceIds.length - 1];
