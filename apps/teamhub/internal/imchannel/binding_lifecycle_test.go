@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/simplexai-labs/linger/apps/teamhub/internal/store"
 )
@@ -35,11 +36,54 @@ func TestInboundScopeSurvivesResumeAndChangesOnNewPairing(t *testing.T) {
 
 func TestResumeWithoutLivePluginCatalog(t *testing.T) {
 	fs := newFakeStore()
-	svc := New(fs, &fakeCollab{}, &fakeDecisions{}, testSecretBox(t), &unavailableCatalogNode{&fakeNode{}}, nil)
-	fs.bindings["binding3"] = store.ImChannelBinding{ID: "binding3", TenantID: "ten_1", AccountID: "acc_1", HumanActorID: "act_1", Provider: "wechat", Enabled: false}
-	_, err := svc.SetEnabled(t.Context(), "ten_1", "acc_1", "act_1", "wechat", true)
+	fc := &fakeCollab{latest: 7}
+	fn := &fakeNode{}
+	svc := New(fs, fc, &fakeDecisions{}, testSecretBox(t), &unavailableCatalogNode{fn}, nil)
+	fs.bindings["binding3"] = store.ImChannelBinding{
+		ID:            "binding3",
+		TenantID:      "ten_1",
+		AccountID:     "acc_1",
+		HumanActorID:  "act_1",
+		Provider:      "wechat",
+		Enabled:       false,
+		RuntimeStatus: "disconnected",
+	}
+
+	binding, err := svc.SetEnabled(t.Context(), "ten_1", "acc_1", "act_1", "wechat", true)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !binding.Enabled || binding.ID == "" || binding.ID == "binding3" || binding.RuntimeStatus != "starting" {
+		t.Fatalf("returned binding = %+v, want enabled rotated binding in starting state", binding)
+	}
+	if _, oldExists := fs.bindings["binding3"]; oldExists {
+		t.Fatalf("old paused binding ID was not rotated in store: %+v", fs.bindings)
+	}
+	persisted, ok := fs.bindings[binding.ID]
+	if !ok {
+		t.Fatalf("resumed binding %q missing from store: %+v", binding.ID, fs.bindings)
+	}
+	if !persisted.Enabled || persisted.RuntimeStatus != "starting" {
+		t.Fatalf("persisted binding = %+v, want enabled starting binding", persisted)
+	}
+	if !persisted.OutboundRoomID.Valid || persisted.OutboundRoomID.String != "room_channel_wechat" || persisted.OutboundRoomSeq != 7 {
+		t.Fatalf("persisted outbound watermark = (%q, %d), want (room_channel_wechat, 7)", persisted.OutboundRoomID.String, persisted.OutboundRoomSeq)
+	}
+	if fc.openCalls != 1 {
+		t.Fatalf("room opens = %d, want 1", fc.openCalls)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		fn.mu.Lock()
+		reconciles := fn.reconciles
+		fn.mu.Unlock()
+		if reconciles == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reconciles = %d, want 1", reconciles)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
