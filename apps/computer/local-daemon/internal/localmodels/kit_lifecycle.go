@@ -131,6 +131,7 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 			grant := l.weights.commits()[model]
 			current := intent.matchesSelection(tool.StateDirectory)
 			l.mu.Lock()
+			withdrawn := intent.withdrawn
 			superseded := !current || l.weightRestore != intent
 			if l.weightRestore == intent {
 				if !superseded && err != nil && ctx.Err() == nil && grant.CommitID != "" {
@@ -140,6 +141,10 @@ func (l *Library) restoreManaged(ctx context.Context, tool *Tool, gen uint64, op
 				}
 			}
 			l.mu.Unlock()
+			for _, id := range withdrawn {
+				withdrawWeightResume(tool.StateDirectory, id)
+				req.Busy = append(req.Busy, id)
+			}
 			if superseded {
 				// We already hold the offline lock. Withdraw before an owner
 				// Stop blocked on that lock can race the normal restore.
@@ -200,10 +205,11 @@ func (l *Library) restoreQueued(ctx context.Context, tool *Tool, client *KitClie
 // Keep only the startup request that was blocked by this exact receipt.
 // A new startup reads the persisted job ID and the current selection afresh.
 type weightRestoreIntent struct {
-	request lifecycleRequest
-	model   string
-	jobID   string
-	gen     uint64
+	withdrawn []string
+	request   lifecycleRequest
+	model     string
+	jobID     string
+	gen       uint64
 }
 
 func (intent *weightRestoreIntent) matchesSelection(dir string) bool {
@@ -234,14 +240,22 @@ func (l *Library) cancelWeightRestore(ctx context.Context, id string, deadline t
 	selected := intent != nil && intent.model == id
 	if selected {
 		l.weightRestore = nil
+	} else if intent != nil && intent.jobID == "" {
+		// Kit considers every queued model even when only one is switching.
+		intent.withdrawn = append(intent.withdrawn, id)
 	}
 	l.mu.Unlock()
-	if !selected && l.weights.commits()[id].CommitID == "" {
+	if intent == nil && l.weights.commits()[id].CommitID == "" {
 		return
 	}
 	tool, gen := l.toolHandle.Snapshot()
-	if tool == nil || selected && gen != intent.gen {
+	if tool == nil || intent != nil && gen != intent.gen {
 		return
+	}
+	if !selected {
+		if queued, _ := ReadResumeLocalModels(tool.StateDirectory); !slices.Contains(queued, id) {
+			return
+		}
 	}
 	// The startup holder observes cancellation before submitting restore.
 	// Await its handoff so Stop itself does not race the offline commit.

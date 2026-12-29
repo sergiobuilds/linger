@@ -1565,7 +1565,7 @@ func TestWeightUpdateStagedConsentUsesProjectedCost(t *testing.T) {
 }
 
 func TestWeightUpdateStartupSelection(t *testing.T) {
-	for _, scene := range []string{"only sibling staged", "sibling pending", "stop", "change selection"} {
+	for _, scene := range []string{"only sibling staged", "sibling pending", "stop sibling", "stop", "change selection"} {
 		t.Run(scene, func(t *testing.T) {
 			s := newWeightServer(t)
 			s.status = stagedWeights(t, "idle")
@@ -1583,10 +1583,12 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 			} else {
 				approveWeight(t, l, ActionUpdateWeights, weightModelID)
 			}
-			if scene == "sibling pending" {
+			if scene == "sibling pending" || scene == "stop sibling" {
 				if err := WriteResumeLocalModels(tool.StateDirectory, []string{weightModelID, weightOtherID}); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if scene == "sibling pending" {
 				if err := l.weights.saveLocked(weightOtherID, weightGrant{Revision: weightRevision, CommitID: strings.Repeat("b", 32)}); err != nil {
 					t.Fatal(err)
 				}
@@ -1611,6 +1613,8 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 					return true
 				}
 				switch scene {
+				case "stop sibling":
+					l.cancelWeightRestore(t.Context(), weightOtherID, time.Now().Add(time.Second))
 				case "stop":
 					l.cancelWeightRestore(t.Context(), weightModelID, time.Now().Add(time.Second))
 				case "change selection":
@@ -1626,6 +1630,12 @@ func TestWeightUpdateStartupSelection(t *testing.T) {
 			switch scene {
 			case "only sibling staged":
 				s.expect(t, restore)
+			case "stop sibling":
+				restore["busy"] = []any{weightOtherID}
+				s.expect(t, apply, restore)
+				if ids, _ := ReadResumeLocalModels(tool.StateDirectory); !reflect.DeepEqual(ids, []string{weightModelID}) {
+					t.Fatalf("wrong queue after Stop: %v", ids)
+				}
 			case "sibling pending":
 				restore["busy"] = []any{weightOtherID}
 				s.expect(t, apply, restore)
