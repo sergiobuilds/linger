@@ -247,7 +247,7 @@ function MessageVideo({
 
   if (failed) return fallback;
   return (
-    <div className="relative w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-xl bg-black">
+    <div className="card-video-frame relative w-fit max-w-[min(28rem,100%)] overflow-hidden rounded-2xl bg-black">
       {/* eslint-disable-next-line jsx-a11y/media-has-caption -- user-provided media has no caption track to reference */}
       <video
         aria-label={filename}

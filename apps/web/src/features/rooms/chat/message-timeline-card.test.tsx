@@ -611,14 +611,14 @@ describe("Room Message timeline cards", () => {
       "schedule.xlsx",
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "spreadsheet",
-      true,
+      "XLSX",
     ],
-    ["Legacy", "report", "application/vnd.ms-excel", "spreadsheet", true],
-    ["Budget.xlsx", "budget.csv", "text/csv", "spreadsheet", false],
-    ["board.xlsx", "board.pdf", "application/pdf", "pdf", false],
+    ["Legacy", "report", "application/vnd.ms-excel", "spreadsheet", "XLS"],
+    ["Budget.xlsx", "budget.csv", "text/csv", "spreadsheet", "CSV"],
+    ["board.xlsx", "board.pdf", "application/pdf", "pdf", "PDF"],
   ])(
     "keeps the source icon after a rename to %s",
-    (title, filename, mediaType, kind, excel) => {
+    (title, filename, mediaType, kind, extBadge) => {
       const message = ordinaryAgentMessage();
       message.segments = [
         {
@@ -642,9 +642,7 @@ describe("Room Message timeline cards", () => {
         "[data-message-file-item] [data-kind]",
       );
       expect(icon).toHaveAttribute("data-kind", kind);
-      expect(
-        Boolean(icon?.querySelector('img[src="/card-logos/excel.svg"]')),
-      ).toBe(excel);
+      expect(icon).toHaveAttribute("data-ext", extBadge);
     },
   );
 

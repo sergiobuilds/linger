@@ -316,6 +316,7 @@
     "fileTypeVideo": "视频",
     "fileTypeWorkflow": "工作流",
     "fileTypeText": "文本",
+    "fileTypeScript": "脚本",
     "fileTypeOnlineDocument": "在线文档",
     "untitledDocument": "文档",
     "emptyTimelineTitle": "开始对话",

@@ -19,7 +19,10 @@ import { formatBytes } from "@/lib/format-bytes";
 
 import { CardIconButton } from "../cards/card-shell";
 import { chatMessages } from "../chat/chat.messages";
-import type { ArtifactFileKind } from "./artifact-file-kind";
+import {
+  resolveFileCardKind,
+  type ArtifactFileKind,
+} from "./artifact-file-kind";
 import type { DesktopArtifactFileActions } from "./desktop-artifact-files";
 import { FileCoverArt } from "./file-cover-art";
 import {
@@ -126,6 +129,10 @@ export function MessageFileItem({
   }, [contextMenu]);
 
   const isOnlineDoc = variant === "online-document";
+  const resolvedSource = sourceFilename ?? name;
+  const cardKind = isOnlineDoc
+    ? undefined
+    : resolveFileCardKind(resolvedSource, mediaType, iconKind);
   const effectiveDesktop = !disabled ? desktopActions : undefined;
   const effectiveDownloadState = effectiveDesktop
     ? effectiveDesktop.downloadState
@@ -184,10 +191,6 @@ export function MessageFileItem({
   const hasFloatingActions = Boolean(
     extraAction || (showOpenDefault && effectiveDesktop) || hasPrimaryFloat,
   );
-  const floatCount =
-    Number(Boolean(extraAction)) +
-    Number(Boolean(showOpenDefault && effectiveDesktop)) +
-    Number(hasPrimaryFloat);
 
   const actionControls = (
     <>
@@ -250,33 +253,35 @@ export function MessageFileItem({
     </>
   );
 
+  const showDoneBadge =
+    (effectiveDownloadState.status === "done" || showRevealInPlace) &&
+    effectiveDownloadState.status !== "error" &&
+    !effectiveDesktop?.openingDefault &&
+    !isDownloading;
+
   const watercolorContent = (
     <>
-      <span
-        className={cn(
-          "relative z-1 flex h-[102px] min-w-0 flex-1 flex-col justify-start py-3 pl-4",
-          floatCount >= 2 ? "pr-[126px]" : "pr-[116px]",
-        )}
-      >
-        <span className="card-file-watercolor-title block truncate text-[16px] font-semibold leading-[22px] tracking-[-0.015em]">
+      <span className="card-file-watercolor-text">
+        <span className="card-file-watercolor-title block truncate">
           {name}
         </span>
-        <span className="card-file-watercolor-detail mt-0.5 block truncate text-[13px] leading-[18px]">
+        <span className="card-file-watercolor-detail block truncate">
           {detailLine}
         </span>
-        {effectiveDownloadState.status === "done" || showRevealInPlace ? (
-          <span className="card-file-watercolor-done mt-2 inline-flex items-center gap-1.5 text-[12px] font-medium">
-            <Icon icon={CheckmarkCircle02Icon} size={15} />
+        {showDoneBadge ? (
+          <span className="card-file-watercolor-done">
+            <Icon icon={CheckmarkCircle02Icon} size={14} />
             <span>{t(filePreviewMessages.downloaded)}</span>
           </span>
         ) : null}
       </span>
       {sourceFilename || iconKind || mediaType || !visual ? (
         <FileCoverArt
+          cardKind={cardKind}
           explicitKind={iconKind}
           mediaType={mediaType}
           name={name}
-          sourceFilename={sourceFilename ?? name}
+          sourceFilename={resolvedSource}
         />
       ) : (
         <span className="card-file-cover-stage flex items-center justify-center">
@@ -288,49 +293,27 @@ export function MessageFileItem({
 
   const rowClass = isOnlineDoc
     ? "flex min-w-0 flex-1 items-center gap-3 rounded-[inherit] px-4 py-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
-    : "relative z-1 flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus";
+    : "card-file-row relative z-1 flex min-w-0 flex-1 items-center rounded-[inherit] text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus";
 
   const triggerBody = isOnlineDoc ? onlineDocContent : watercolorContent;
 
   return (
     <div
       className={cn(
-        "card-surface card-file relative transition-shadow duration-150 motion-reduce:transition-none",
-        isOnlineDoc ? "card-online-doc" : "card-file-watercolor",
-        !isOnlineDoc && floatCount >= 2 && "has-dual-actions",
+        "card-surface card-file relative",
+        isOnlineDoc
+          ? "card-online-doc transition-shadow duration-150 motion-reduce:transition-none"
+          : "card-file-watercolor",
         isFailed && "card-file-error",
         disabled && "opacity-55",
       )}
       data-desktop-file-downloaded={showRevealInPlace ? "true" : undefined}
       data-download-status={effectiveDownloadState.status}
       data-file-variant={variant}
+      data-kind={cardKind}
       data-message-file-item
       onContextMenu={effectiveDesktop ? handleContextMenu : undefined}
     >
-      {!isOnlineDoc ? (
-        <span aria-hidden="true" className="card-file-glow-layers">
-          <img
-            alt=""
-            className="card-file-glow-lilac"
-            src="/card-artwork/lilac.png"
-          />
-          <img
-            alt=""
-            className="card-file-glow-apricot"
-            src="/card-artwork/apricot.png"
-          />
-          <img
-            alt=""
-            className="card-file-glow-orchid"
-            src="/card-artwork/orchid.png"
-          />
-          <img
-            alt=""
-            className="card-file-glow-pearl"
-            src="/card-artwork/pearl.png"
-          />
-        </span>
-      ) : null}
       <div className="flex items-center rounded-[inherit]">
         {disabled ? (
           <button
@@ -381,8 +364,8 @@ export function MessageFileItem({
             aria-hidden="true"
             className="card-file-float-actions pointer-events-none"
           >
-            <span className="inline-flex size-7 items-center justify-center rounded-full bg-white/95 text-app-ink shadow-sm">
-              <Icon icon={ArrowRight01Icon} size={14} />
+            <span className="card-file-chevron-pill">
+              <Icon icon={ArrowRight01Icon} size={13} />
             </span>
           </span>
         ) : null}
