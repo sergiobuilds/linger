@@ -44,6 +44,11 @@ clean tool completions and the next call, until a narrative beat or Run stop.
   page asks TeamHub to verify the return and refreshes its connector queries.
 
 - `src/app`: routes, providers, route error boundaries, and global CSS.
+- Settings › General › Token activity (`token-activity-section.tsx`) shows the
+  tokens of the Human's own Agents by day, by week, and as a running total,
+  from `GET /v0/tenants/{tenantId}/token-usage` in the browser's time zone. The
+  section stays away on a TeamHub without that route. Screen readers get the
+  same numbers as a list by week.
 - Settings › General › Preferences offers Light (default) and Black. The Web
   client restores `localStorage["linger.theme"]` in the HTML head before
   first paint. Sandboxed chat fragments receive palette changes through

@@ -21,6 +21,39 @@ export const accountSettingsMessages = defineMessages("accountSettings", {
   imageUnreadable: "Your browser could not read this image.",
   imageTooDetailed: "This image is too detailed. Choose a smaller image.",
 
+  // Token activity chart
+  tokenActivity: "Token activity",
+  tokenActivityHint:
+    "Tokens your Agents used in chats and tasks, including cached input.",
+  tokenActivityView: "Token activity view",
+  tokenActivityDaily: "Daily",
+  tokenActivityWeekly: "Weekly",
+  tokenActivityCumulative: "Cumulative",
+  loadingTokenActivity: "Loading token activity",
+  tokenActivityUnavailable: "Token activity is unavailable right now.",
+  tokensInPastYear: {
+    one: "{tokens} token in the past year",
+    other: "{tokens} tokens in the past year",
+  },
+  tokensInTotal: {
+    one: "{tokens} token in total",
+    other: "{tokens} tokens in total",
+  },
+  tokensOnDay: {
+    one: "{date}: {tokens} token",
+    other: "{date}: {tokens} tokens",
+  },
+  tokensInWeek: {
+    one: "Week of {date}: {tokens} token",
+    other: "Week of {date}: {tokens} tokens",
+  },
+  tokensByWeek: {
+    one: "Through the week of {date}: {tokens} token",
+    other: "Through the week of {date}: {tokens} tokens",
+  },
+  activityLess: "Less",
+  activityMore: "More",
+
   // Add profile sources dialog
   addToProfile: "Add to your profile",
   profileSources: "Profile sources",
