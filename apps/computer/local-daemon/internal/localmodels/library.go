@@ -1264,22 +1264,20 @@ func (l *Library) refreshForKitSwap(
 	}
 	readAfterSettle := l.settled()
 	snapshot, parsedSpecs, runErr := verifyKitCandidate(verifyCtx, newTool, l.environment, policy, l.now())
+	if runErr == nil {
+		runErr = l.verifyLiveBindings(verifyCtx, previous, snapshot, parsedSpecs)
+	}
 	if stoppingAfter, stopGenAfter := l.stopState(); stoppingAfter || stopGenAfter != stopGenBefore {
 		return &liveVerifyAbortError{code: "library_stopping", err: errors.New("local models library is stopping")}
 	}
 	if err := callerCtx.Err(); err != nil {
 		return &liveVerifyAbortError{code: "canceled", err: err}
 	}
-	if verifyCtx.Err() != nil {
-		return fmt.Errorf("post-swap library refresh timed out: %w", verifyCtx.Err())
-	}
 	if runErr != nil {
 		return fmt.Errorf("post-swap live status failed: %w", runErr)
 	}
-	if previous != nil && previous.Available {
-		if err := verifyKitBindings(previous.Models, snapshot, parsedSpecs); err != nil {
-			return err
-		}
+	if verifyCtx.Err() != nil {
+		return fmt.Errorf("post-swap library refresh timed out: %w", verifyCtx.Err())
 	}
 	if onVerified != nil {
 		onVerified()
@@ -1305,6 +1303,44 @@ func (l *Library) refreshForKitSwap(
 		return errors.New("could not activate the verified Kit and Pi profile")
 	}
 	return nil
+}
+
+// verifyLiveBindings runs under refreshMu. Both baselines are private copies.
+func (l *Library) verifyLiveBindings(verifyCtx context.Context, previous *wire.LocalModelsSnapshot, snapshot wire.LocalModelsSnapshot, parsedSpecs []DirectPiModelSpec) error {
+	// Refresh can commit a stop, removal or new load while migration runs.
+	// Keep the pre-migration snapshot only if a refresh failed in the meantime.
+	if current := l.Snapshot(); current != nil && current.Available {
+		previous = current
+	}
+	if previous == nil || !previous.Available {
+		return nil
+	}
+	if err := verifyKitBindings(previous.Models, snapshot, parsedSpecs); err == nil {
+		return nil
+	}
+	// A teardown can finish while its Refresh waits for refreshMu.
+	// Confirm the transition with the active Kit before rejecting the
+	// candidate. Never let a missing or broken row erase a binding.
+	tool, gen := l.toolHandle.Snapshot()
+	live, _ := l.read(verifyCtx, tool, gen)
+	if !live.Available {
+		return &liveVerifyAbortError{code: "live_verify_failed", err: errors.New("could not confirm the active Kit bindings")}
+	}
+	for i, old := range previous.Models {
+		if old.State != "idle" && old.State != "loaded" {
+			continue
+		}
+		for _, row := range live.Models {
+			if row.ID != old.ID {
+				continue
+			}
+			if row.State == "absent" || old.State == "loaded" && row.State == "idle" {
+				previous.Models[i].State = row.State
+			}
+			break
+		}
+	}
+	return verifyKitBindings(previous.Models, snapshot, parsedSpecs)
 }
 
 func (l *Library) finishRefreshLocked(

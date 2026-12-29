@@ -1371,24 +1371,57 @@ test("a malformed recommendation cannot be approved implicitly or by id", async 
   });
 });
 
-test("a retired legacy plan cannot silently adopt a different installed quantization", async () => {
-  const f = await fixture([
-    { id: "example:Q6_K", state: "idle", catalog_status: "retired" },
-    { id: "example:Q4_K_M", state: "idle" },
-  ]);
-  const root = path.join(f.home, "runtime", "localmodels");
-  await privateDirectory(root);
-  const plan = JSON.stringify({
-    schema: "localmodels.stack-plan/v1",
-    plan_id: "c".repeat(64),
-    llm: { model: { id: "example", quant: "Q6_K" } },
-  });
-  await atomicPrivate(path.join(root, "plan.json"), plan);
-  expect(
-    await prepareLocalModels(f.instance, f.options, {
-      runLocalModelsDaemon: f.call,
-    }),
-  ).toMatchObject({ details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" } });
-  expect(f.call).toHaveBeenCalledTimes(1);
-  expect(await readFile(path.join(root, "plan.json"), "utf8")).toBe(plan);
-});
+test.each(["DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"])(
+  "refuses a denied download retry after %s",
+  async (code) => {
+    const f = await fixture([
+      {
+        id: MODEL_ID,
+        state: "failed",
+        error: { code },
+        fits_now: true,
+        availability: { downloadable: false },
+      },
+    ]);
+    expect(
+      await prepareLocalModels(
+        f.instance,
+        { ...f.options, localModel: MODEL_ID },
+        { runLocalModelsDaemon: f.call },
+      ),
+    ).toMatchObject({ details: { code: "LOCAL_MODELS_UNAVAILABLE" } });
+    expect(f.call).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each([
+  { state: "idle", catalog_status: "retired" },
+  {
+    state: "failed",
+    error: { code: "DOWNLOAD_FAILED" },
+    availability: { downloadable: false },
+  },
+])(
+  "a rejected legacy plan ($state) cannot silently adopt a different installed quantization",
+  async (row) => {
+    const f = await fixture([
+      { id: "example:Q6_K", ...row },
+      { id: "example:Q4_K_M", state: "idle" },
+    ]);
+    const root = path.join(f.home, "runtime", "localmodels");
+    await privateDirectory(root);
+    const plan = JSON.stringify({
+      schema: "localmodels.stack-plan/v1",
+      plan_id: "c".repeat(64),
+      llm: { model: { id: "example", quant: "Q6_K" } },
+    });
+    await atomicPrivate(path.join(root, "plan.json"), plan);
+    expect(
+      await prepareLocalModels(f.instance, f.options, {
+        runLocalModelsDaemon: f.call,
+      }),
+    ).toMatchObject({ details: { code: "LOCAL_MODELS_RECOVERY_REQUIRED" } });
+    expect(f.call).toHaveBeenCalledTimes(1);
+    expect(await readFile(path.join(root, "plan.json"), "utf8")).toBe(plan);
+  },
+);

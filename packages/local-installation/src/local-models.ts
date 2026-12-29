@@ -5,7 +5,7 @@ import { sleep } from "@linger/service-kit";
 import { isLocalModelId } from "@linger/service-kit/local-model-id";
 import { sameLocalPiModel } from "@linger/service-kit/local-pi-model";
 import {
-  hasSetupAdmission,
+  canPrepareSetupModel,
   rejectsSetupModel,
   isLibraryModel,
   pickBestFittingSetupModel,
@@ -130,7 +130,6 @@ interface ObservedLibraryModel {
   state: string;
   fitNone: boolean;
   recommended: boolean;
-  downloadable: boolean;
   /** `undefined` when an older library-status/v1 kit omits `fits_now`. */
   fitsNow?: boolean;
   bestForHost?: boolean;
@@ -464,11 +463,7 @@ function observeLibraryStatus(
   const failedModels: ObservedFailedLibraryModel[] = [];
   const allModels: ObservedLibraryModel[] = [];
   for (const entry of parsed.models as Record<string, unknown>[]) {
-    if (!isLibraryModelId(entry?.id) || !hasSetupAdmission(entry)) continue;
-    const availability =
-      entry.availability && typeof entry.availability === "object"
-        ? (entry.availability as { downloadable?: unknown })
-        : undefined;
+    if (!isLibraryModelId(entry?.id) || !canPrepareSetupModel(entry)) continue;
     const qualityScore =
       typeof entry.quality_score === "number" &&
       Number.isSafeInteger(entry.quality_score) &&
@@ -496,7 +491,6 @@ function observeLibraryStatus(
       state: typeof entry.state === "string" ? entry.state : "",
       fitNone: entry.fit === "none",
       recommended: entry.recommended === true,
-      downloadable: availability?.downloadable === true,
       ...(typeof entry.fits_now === "boolean"
         ? { fitsNow: entry.fits_now }
         : {}),
@@ -552,8 +546,7 @@ function buildPlanFromLibrary(
   localModel?: string,
 ): SavedLocalModelPlan | undefined {
   const usable = (m: ObservedLibraryModel): boolean =>
-    m.state === "loaded" ||
-    (!m.fitNone && (m.state === "idle" || m.downloadable));
+    m.state === "loaded" || !m.fitNone;
   const confirmedFitting = library.allModels
     .filter((m) => usable(m) && (m.fitsNow === true || m.state === "loaded"))
     .map((m) => ({ ...m, fits: true }));
@@ -564,10 +557,7 @@ function buildPlanFromLibrary(
     .map((m) => ({ ...m, fits: true }));
   const picked = localModel
     ? isLibraryModel(localModel)
-      ? library.allModels.find(
-          (m) =>
-            m.id === localModel && (m.state !== "absent" || m.downloadable),
-        )
+      ? library.allModels.find((m) => m.id === localModel)
       : undefined
     : ((preferExisting ? library.loadedModels[0] : undefined) ??
       pickBestFittingSetupModel(confirmedFitting) ??

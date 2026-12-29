@@ -1142,6 +1142,20 @@ it("keeps compatible installed and legacy models when new downloads lack admissi
       catalog_status: "deprecated",
       availability: { downloadable: false },
     },
+    {
+      ...row,
+      id: "retry:Q6",
+      state: "failed",
+      error: { code: "LOAD_NO_ROOM" },
+      availability: { downloadable: false },
+    },
+    {
+      ...row,
+      id: "offline:Q6",
+      state: "failed",
+      error: { code: "LOAD_NO_ROOM" },
+      availability: undefined,
+    },
     { ...row, id: "running:Q6", state: "loaded", catalog_status: "retired" },
   ];
   const { models } = setupModelsFromDocuments(
@@ -1150,5 +1164,11 @@ it("keeps compatible installed and legacy models when new downloads lack admissi
   );
   expect(
     models.filter((model) => model.fits).map((model) => model.library),
-  ).toEqual(["legacy:Q4", "installed:Q6", "running:Q6"]);
+  ).toEqual([
+    "legacy:Q4",
+    "installed:Q6",
+    "retry:Q6",
+    "offline:Q6",
+    "running:Q6",
+  ]);
 });

@@ -3156,12 +3156,16 @@ it("does not let a ready stack plan override missing library download permission
                 ...report.stack.plan,
                 llm: {
                   model: { id: "large", quant: "Q6" },
-                  placement: { gpus: [] },
+                  placement: { gpus: [{ index: 4 }] },
                 },
               },
             },
           },
-          library: { schema: "localmodels.library-status/v1", models },
+          library: {
+            schema: "localmodels.library-status/v1",
+            host: { ram_available_bytes: 6e9 },
+            models,
+          },
         }),
       })),
     });
@@ -3169,5 +3173,58 @@ it("does not let a ready stack plan override missing library download permission
     eligible: true,
     libraryModel: small.id,
   });
-  expect((await inspect([planned])).localModels.eligible).toBe(false);
+  const rejected = (await inspect([planned])).localModels;
+  expect.soft(rejected).toMatchObject({
+    state: "unavailable",
+    eligible: false,
+    selectedGpuIndex: null,
+    estimate: {
+      model: "",
+      downloadBytes: null,
+      diskBytes: null,
+      memoryBytes: null,
+    },
+    reasons: [{ code: "plan-unavailable" }],
+  });
+  expect.soft(rejected.libraryModel).toBeUndefined();
+  const stopped = {
+    ...planned,
+    state: "failed",
+    error: { code: "DOWNLOAD_FAILED" },
+    availability: { downloadable: false },
+  };
+  expect.soft((await inspect([stopped])).localModels.eligible).toBe(false);
+  const legacy = {
+    ...small,
+    fit: "unified",
+    fits_now: undefined,
+    download_bytes: 3e9,
+  };
+  expect.soft((await inspect([planned, legacy])).localModels).toMatchObject({
+    eligible: true,
+    state: "ready",
+    libraryModel: small.id,
+    selectedGpuIndex: null,
+    estimate: { downloadBytes: 3e9, model: small.id },
+  });
+  for (const unavailable of [
+    { ...legacy, availability: { downloadable: false } },
+    { ...legacy, fit: "none" },
+    { ...legacy, fits_now: "unknown" },
+  ]) {
+    expect((await inspect([planned, unavailable])).localModels.state).toBe(
+      "unavailable",
+    );
+  }
+  const blocked = { ...legacy, fits_now: false, minimum_unlock_bytes: 8e9 };
+  expect.soft((await inspect([planned, blocked])).localModels).toMatchObject({
+    eligible: false,
+    state: "blocked-now",
+    basis: "capacity",
+    libraryModel: small.id,
+    selectedGpuIndex: null,
+    estimate: { downloadBytes: 3e9, model: small.id, memoryBytes: 8e9 },
+    memory: { ramRequiredBytes: 8e9, ramAvailableBytes: 6e9 },
+    reasons: [{ code: "free-memory-required", requiredBytes: 8e9 }],
+  });
 });

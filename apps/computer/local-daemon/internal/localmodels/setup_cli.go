@@ -260,6 +260,19 @@ func isLibraryStatusDocument(status map[string]any) bool {
 	return schema == statusSchema && hasModels
 }
 
+// A failed load can retry from disk. An interrupted download still needs
+// permission to fetch weights, just like a fresh installation.
+func setupNeedsDownload(row map[string]any) bool {
+	switch row["state"] {
+	case "loaded", "loading", "idle":
+		return false
+	case "failed":
+		return isStoppedDownloadCode(rowErrorCode(row))
+	default:
+		return true
+	}
+}
+
 // Admission for a new download requires both v1 fields. fits_now is
 // optional and governs loading, not pre-downloading.
 func invalidSetupRow(row map[string]any) bool {
@@ -270,7 +283,7 @@ func invalidSetupRow(row map[string]any) bool {
 	if row["catalog_status"] == "retired" {
 		return true
 	}
-	if state == "idle" || state == "failed" && !isStoppedDownloadCode(rowErrorCode(row)) {
+	if !setupNeedsDownload(row) {
 		return false
 	}
 	fit, _ := row["fit"].(string)
@@ -313,7 +326,8 @@ func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDo
 	doc.RamAvailableBytes = ramAvailable
 	doc.DownloadBytes = downloadBytes
 	doc.DiskFreeBytes = diskFree
-	if state == "loaded" || state == "idle" {
+	needsDownload := setupNeedsDownload(row)
+	if !needsDownload {
 		zero := int64(0)
 		doc.DiskBytes = &zero
 	} else {
@@ -329,7 +343,7 @@ func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDo
 		doc.Fits = true
 		return doc, true
 	}
-	if hasDownloadable && !downloadable && state != "idle" {
+	if needsDownload && hasDownloadable && !downloadable {
 		doc.Fits = false
 		if reasonCode != "" {
 			doc.Code = reasonCode
@@ -376,7 +390,7 @@ func checkFromLibraryStatus(modelID string, status map[string]any) (SetupCheckDo
 		}
 		return doc, true
 	}
-	if state != "idle" && downloadBytes != nil && diskFree != nil && *downloadBytes > *diskFree {
+	if needsDownload && downloadBytes != nil && diskFree != nil && *downloadBytes > *diskFree {
 		doc.Fits = false
 		doc.Code = "DISK_INSUFFICIENT"
 		return doc, true
@@ -470,7 +484,7 @@ func Prepare(ctx context.Context, tool Tool, environment map[string]string, mode
 	}
 	state, _ := row["state"].(string)
 	availability, _ := row["availability"].(map[string]any)
-	if state == "absent" && availability["downloadable"] == false {
+	if setupNeedsDownload(row) && availability["downloadable"] == false {
 		doc, _ := checkFromLibraryStatus(modelID, status)
 		return writePrepareError(w, doc.Code, "The chosen local model cannot be downloaded.", nil)
 	}

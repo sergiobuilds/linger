@@ -284,12 +284,12 @@ export function isBlockedOnlyByMemoryOrPlan(
 }
 
 /**
- * Returns library ids whose raw `library-status/v1` row explicitly confirms
- * live fit (`fits_now === true`) or already-running state (`state === "loaded"`),
- * preventing pre-`fits_now` kits from bypassing a real `stack` memory hold.
+ * Older Kits may omit live fit only when replacing a rejected ready plan.
+ * A real stack hold still needs explicit live fit or a running model.
  */
 function libraryConfirmedFittingIds(
   library: Record<string, unknown> | undefined,
+  allowLegacy: boolean,
 ): ReadonlySet<string> {
   const confirmed = new Set<string>();
   if (
@@ -302,7 +302,11 @@ function libraryConfirmedFittingIds(
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const row = raw as Record<string, unknown>;
     if (typeof row.id !== "string" || !isLibraryModel(row.id)) continue;
-    if (row.fits_now === true || row.state === "loaded") {
+    if (
+      row.fits_now === true ||
+      row.state === "loaded" ||
+      (allowLegacy && row.fits_now === undefined)
+    ) {
       confirmed.add(row.id);
     }
   }
@@ -681,7 +685,6 @@ export function resolveSetupLocalModels({
   choices,
   library,
 }: ResolveSetupLocalModelsInput): SetupReport["localModels"] {
-  const plan = stack.plan;
   // Either structured mark means the plan needs memory other programs
   // hold now, which the install-time plan refuses.
   const capacity =
@@ -699,48 +702,59 @@ export function resolveSetupLocalModels({
           ? "ready"
           : "unavailable";
   const upgrade = parseSetupUpgrade(stack.upgrade);
-  const rawLibraryModel = plan ? planLibraryModel(plan) : undefined;
+  const rawLibraryModel = stack.plan ? planLibraryModel(stack.plan) : undefined;
   // A ready legacy stack plan may refer to a row rejected by the library.
   // No library document (older Kits) still leaves the stack plan in charge.
   const invalidPlan =
     stack.available &&
     rawState === "ready" &&
     rejectsSetupModel(library, rawLibraryModel);
-  const rawMemory = stack.memory
-    ? sanitizeMemoryCounts(stack.memory)
-    : undefined;
+  // Discard the rejected model's placement and estimates before comparing
+  // alternatives. Only a real stack hold requires explicit live fit.
+  const plan = invalidPlan ? null : stack.plan;
+  const rawMemory =
+    !invalidPlan && stack.memory
+      ? sanitizeMemoryCounts(stack.memory)
+      : undefined;
   const rawReasons = stack.reasons.map(sanitizeSetupReason);
+  if (invalidPlan && !rawReasons.length) {
+    rawReasons.push({
+      code: "plan-unavailable",
+      message: "The planned local model is unavailable.",
+    });
+  }
   const blockedOnlyByMemory =
     isBlockedOnlyByMemoryOrPlan(rawReasons) ||
     (rawReasons.length === 0 && capacity);
-  const confirmedFittingIds = libraryConfirmedFittingIds(library);
+  const allowLegacy = invalidPlan && !capacity && stack.reasons.length === 0;
+  const confirmedFittingIds = libraryConfirmedFittingIds(library, allowLegacy);
   // Align onboarding eligibility with `library` (`prepareLocalModels` installs
   // via `library download/load`): when legacy `stack` reports a memory or
   // plan-selection block while `library` explicitly confirms a fitting model
   // (`fits_now === true` or `state === "loaded"`), promote it directly.
-  const promotedModel =
-    invalidPlan ||
-    ((!stack.available || rawState !== "ready") && blockedOnlyByMemory)
-      ? pickBestFittingSetupModel(
-          choices.models.filter((option) =>
-            confirmedFittingIds.has(option.library),
-          ),
-        )
-      : undefined;
+  const canReplacePlan =
+    (invalidPlan || !stack.available || rawState !== "ready") &&
+    (!invalidPlan || stack.hardwareCapable !== false) &&
+    blockedOnlyByMemory;
+  const promotedModel = canReplacePlan
+    ? pickBestFittingSetupModel(
+        choices.models.filter((option) =>
+          confirmedFittingIds.has(option.library),
+        ),
+      )
+    : undefined;
   const capableUnfitting =
-    !promotedModel &&
-    (!stack.available || rawState !== "ready") &&
-    blockedOnlyByMemory
+    !promotedModel && canReplacePlan
       ? choices.models.filter((option) => !option.tooLarge && !option.fits)
       : [];
   const state: LocalModelsState = promotedModel
     ? "ready"
-    : invalidPlan
-      ? "unavailable"
-      : rawState === "unavailable" &&
-          stack.hardwareCapable !== false &&
-          capableUnfitting.length > 0
-        ? "blocked-now"
+    : (invalidPlan || rawState === "unavailable") &&
+        stack.hardwareCapable !== false &&
+        capableUnfitting.length > 0
+      ? "blocked-now"
+      : invalidPlan
+        ? "unavailable"
         : rawState;
   const eligible = promotedModel ? true : state === "ready" && stack.available;
   const hardwareCapable =

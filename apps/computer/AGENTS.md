@@ -294,6 +294,9 @@
     and loaded chat bindings when advertised. Before activating, require
     installed idle and loaded rows to retain their id, quantization and Pi
     selector, and loaded rows to retain a usable provider and endpoint.
+    Use the latest committed library after migration. On a mismatch, check
+    the active Kit for a stop or removal awaiting refresh before rejecting a
+    candidate. If that check fails, abort without recording a bad release.
     Market-only edits and hidden downloads do not invalidate an installation.
     An explicit `catalog_status: retired` on a stopped installation maps to
     the existing removable `failed` / `INVALID_STATE` state. Keep running

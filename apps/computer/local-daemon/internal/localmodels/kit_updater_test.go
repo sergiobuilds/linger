@@ -2684,6 +2684,11 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			wantErrPart:    "binding",
 		},
 		{
+			name:           "candidate_drops_a_still_running_engine",
+			liveStatusJSON: strings.Replace(candidate, `"state":"loaded"`, `"state":"idle"`, 1),
+			wantErrPart:    "binding",
+		},
+		{
 			name:           "same_id_different_quant",
 			liveStatusJSON: strings.Replace(candidate, `"quant":"Q4_K_M"`, `"quant":"Q6_K"`, 1),
 			wantErrPart:    "binding",
@@ -3065,7 +3070,11 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 		}
 	})
 
-	t.Run("concurrent_refresh_during_migrate_never_sees_unverified_empty_kit", func(t *testing.T) {
+	type migrationCase struct {
+		name, state               string
+		stale, reject, unreadable bool
+	}
+	checkMigration := func(t *testing.T, tc migrationCase) {
 		t.Parallel()
 		env := setupKitUpdaterTestEnvWithConfig(t, "0.1.0.dev111", fakeKitPythonConfig{
 			StatusJSON: populatedStatus("0.1.0.dev111"),
@@ -3082,14 +3091,21 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 		syncDir := t.TempDir()
 		migrateMarker := filepath.Join(syncDir, "migrate-started")
 		migrateRelease := filepath.Join(syncDir, "migrate-release")
-		wipeArch := buildRunnableKitArchive(t, "0.1.0.dev136", strings.Repeat("2", 40), fakeKitPythonConfig{
+		statusAfter := func(version string) string {
+			return strings.Replace(populatedStatus(version), `"state":"loaded"`, `"state":"`+tc.state+`"`, 1)
+		}
+		liveStatus := statusAfter("0.1.0.dev136")
+		if tc.reject {
+			liveStatus = literalEmptyLiveStatus
+		}
+		arch := buildRunnableKitArchive(t, "0.1.0.dev136", strings.Repeat("2", 40), fakeKitPythonConfig{
 			StatusJSON:      populatedStatus("0.1.0.dev136"),
 			MigrateLogFile:  migrateMarker,
 			MigrateWaitFile: migrateRelease,
 			LiveStateDir:    env.stateDir,
-			LiveStatusJSON:  literalEmptyLiveStatus,
+			LiveStatusJSON:  liveStatus,
 		})
-		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 136, wipeArch, nil, nil)
+		rawManifest, sig := signKitManifestForArchive(t, env.signer, KitChannelNext, 136, arch, nil, nil)
 		target := CurrentKitTarget()
 		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -3097,8 +3113,8 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 				_, _ = w.Write(rawManifest)
 			case "/cli/localmodels/channels/next/manifest.json.sig":
 				_, _ = w.Write([]byte(sig))
-			case "/cli/localmodels/" + wipeArch.version + "/" + target + ".tgz":
-				_, _ = w.Write(wipeArch.archiveBytes)
+			case "/cli/localmodels/" + arch.version + "/" + target + ".tgz":
+				_, _ = w.Write(arch.archiveBytes)
 			default:
 				http.NotFound(w, r)
 			}
@@ -3143,27 +3159,74 @@ func TestKitUpdaterVerifyLiveSwapCatchesSilentCatalogWipeout(t *testing.T) {
 			t.Fatalf("kit migrate did not start: %v", err)
 		}
 
-		// A concurrent Refresh during kit migrate must still hit prevTool (not unverified newTool)
-		// and preserve models.json intact.
-		midSnap := lib.Refresh(context.Background())
-		if !midSnap.Available || len(midSnap.Models) != 1 || midSnap.ToolVersion != "0.1.0.dev111" {
-			t.Fatalf("concurrent Refresh during migrate saw unverified kit or lost models: %+v", midSnap)
+		if tc.state != "loaded" {
+			// Change only the bundled tool's live reply, just as a user stop or
+			// removal would. Both fake launchers read their reply from disk.
+			activeStatus := statusAfter("0.1.0.dev111")
+			if tc.unreadable {
+				activeStatus = `{"schema":"invalid"}`
+			}
+			_, _, files := makeFakeKitPythonAndModuleFiles(t, fakeKitPythonConfig{StatusJSON: activeStatus})
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(env.bundledDir, name), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
+		if !tc.stale {
+			// While migrating, Refresh must still publish the active Kit.
+			midSnap := lib.Refresh(t.Context())
+			if !midSnap.Available || len(midSnap.Models) != 1 || midSnap.ToolVersion != "0.1.0.dev111" || midSnap.Models[0].State != tc.state {
+				t.Fatalf("concurrent Refresh during migrate saw unverified kit or lost models: %+v", midSnap)
+			}
+		}
+		if data, readErr := os.ReadFile(modelsJSONPath); tc.state == "loaded" && (readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b")) {
 			t.Fatalf("concurrent Refresh during migrate wiped models.json: err=%v data=%q", readErr, string(data))
 		}
 
 		if err := os.WriteFile(migrateRelease, []byte("go"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		res := <-done
-		if res.err == nil || res.st.State != KitUpdateStateRolledBack || res.st.ErrorCode != "live_verify_failed" {
+		var res applyResult
+		select {
+		case res = <-done:
+		case <-time.After(15 * time.Second):
+			t.Fatal("activation stalled after migration")
+		}
+		rejected := IsKitRejected(env.toolsRoot, arch.version, arch.sha256)
+		if tc.unreadable {
+			if res.err == nil || res.st.CurrentVersion != "0.1.0.dev111" || rejected {
+				t.Fatalf("inconclusive verification: state=%s rejected=%t err=%v", res.st.State, rejected, res.err)
+			}
+			return
+		}
+		if !tc.reject {
+			if res.err != nil || res.st.State != KitUpdateStateUpToDate || rejected {
+				t.Fatalf("healthy swap: state=%s rejected=%t err=%v", res.st.State, rejected, res.err)
+			}
+			if current := lib.Snapshot(); current == nil || len(current.Models) != 1 || current.Models[0].State != tc.state || current.ToolVersion != arch.version {
+				t.Fatalf("stale snapshot after swap: %+v", current)
+			}
+			return
+		}
+		if !rejected || res.err == nil || res.st.State != KitUpdateStateRolledBack || res.st.ErrorCode != "live_verify_failed" {
 			t.Fatalf("expected rollback on literal empty live status, got st=%+v err=%v", res.st, res.err)
 		}
 		if data, readErr := os.ReadFile(modelsJSONPath); readErr != nil || !strings.Contains(string(data), "localmodels-lib-qwen3-4b") {
 			t.Fatalf("models.json lost localmodels-lib-qwen3-4b after rollback: err=%v data=%q", readErr, string(data))
 		}
-	})
+	}
+	for _, tc := range []migrationCase{
+		{name: "concurrent_refresh_during_migrate_never_sees_unverified_empty_kit", state: "loaded", reject: true},
+		{name: "unchanged_live_binding", state: "loaded"},
+		{name: "unloaded_during_migration", state: "idle"},
+		{name: "removed_during_migration", state: "absent"},
+		{name: "unload_awaiting_refresh", state: "idle", stale: true},
+		{name: "removal_awaiting_refresh", state: "absent", stale: true},
+		{name: "unconfirmed_stop_does_not_blacklist", state: "idle", stale: true, unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkMigration(t, tc) })
+	}
 
 	t.Run("empty_library_stays_empty_and_upgrades_cleanly", func(t *testing.T) {
 		t.Parallel()

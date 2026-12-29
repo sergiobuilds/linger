@@ -497,7 +497,7 @@ func mustRaw(t *testing.T, value any) []byte {
 }
 
 func TestSetupRejectsInvalidAdmissionBeforePreparing(t *testing.T) {
-	for _, field := range []string{"fit", "availability", "downloadable", "denied", "retired"} {
+	for _, field := range []string{"fit", "availability", "downloadable", "denied", "retired", "DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT"} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
 			fake := newFakeTool(t)
@@ -508,6 +508,11 @@ func TestSetupRejectsInvalidAdmissionBeforePreparing(t *testing.T) {
 				row = model(testModel, "idle")
 				row["fits_now"] = true
 				row["catalog_status"] = "retired"
+			case "DOWNLOAD_FAILED", "NETWORK_UNAVAILABLE", "DISK_INSUFFICIENT":
+				row["state"] = "failed"
+				row["error"] = map[string]any{"code": field}
+				row["availability"] = map[string]any{"downloadable": false, "reason": map[string]any{"code": "UNAVAILABLE"}}
+				fake.script("download", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}})
 			case "denied":
 				row["availability"] = map[string]any{"downloadable": false}
 			case "downloadable":
@@ -521,8 +526,10 @@ func TestSetupRejectsInvalidAdmissionBeforePreparing(t *testing.T) {
 				t.Errorf("invalid admission passed check: %+v err=%v", doc, err)
 			}
 			var out bytes.Buffer
-			if err := Prepare(t.Context(), fake.tool, setupEnv(), testModel, PrepareOptions{}, &out); err == nil {
-				t.Error("invalid admission passed prepare")
+			for _, downloadOnly := range []bool{false, true} {
+				if err := Prepare(t.Context(), fake.tool, setupEnv(), testModel, PrepareOptions{DownloadOnly: downloadOnly}, &out); err == nil {
+					t.Errorf("invalid admission passed prepare (downloadOnly=%v)", downloadOnly)
+				}
 			}
 			for _, call := range fake.calls() {
 				if strings.HasPrefix(call, "download ") || strings.HasPrefix(call, "load ") || strings.Contains(call, "stack plan") {
@@ -556,5 +563,23 @@ func TestSetupPreservesPredownloadAndInstalledModels(t *testing.T) {
 	doc, err := CheckSetupModel(t.Context(), fake.tool, setupEnv(), testModel, true)
 	if err != nil || !doc.Fits {
 		t.Fatalf("installed model refused: %+v err=%v", doc, err)
+	}
+	installed["state"] = "failed"
+	installed["error"] = map[string]any{"code": "LOAD_NO_ROOM"}
+	fake.write("status.json", status(installed))
+	doc, err = CheckSetupModel(t.Context(), fake.tool, setupEnv(), testModel, true)
+	if err != nil || !doc.Fits || doc.DiskBytes == nil || *doc.DiskBytes != 0 {
+		t.Fatalf("offline retry refused: %+v err=%v", doc, err)
+	}
+	fake.script("unload", fakeScript{Lines: []fakeLine{{Line: resultLine(testModel)}}})
+	fake.script("load", fakeScript{Lines: []fakeLine{{Line: json.RawMessage(`{"event":"result","ok":true,"model":{"id":"` + testModel + `","state":"loaded"}}`)}}})
+	before := len(fake.calls())
+	out.Reset()
+	if err := Prepare(t.Context(), fake.tool, setupEnv(), testModel, PrepareOptions{}, &out); err != nil {
+		t.Fatalf("offline retry failed: %v: %s", err, out.String())
+	}
+	calls := fake.calls()[before:]
+	if !slices.ContainsFunc(calls, func(s string) bool { return strings.HasPrefix(s, "load ") }) || slices.ContainsFunc(calls, func(s string) bool { return strings.HasPrefix(s, "download ") }) {
+		t.Fatalf("expected offline load: %v", calls)
 	}
 }

@@ -10,6 +10,7 @@ import {
   SETUP_CHECK_SCHEMA,
   type DaemonSetupRun,
 } from "./daemon-setup.js";
+import { isNonRecoverableFailedErrorCode } from "./localmodels-tool.js";
 import { DEFAULT_GPU_SHARING } from "./setup-selection.js";
 
 /** The id `localmodels` uses for a model (aligned with Go `ValidModelID`). */
@@ -265,9 +266,18 @@ export function parseSetupModelEnum<T extends string>(
   return str && allowed.has(str as T) ? (str as T) : undefined;
 }
 
-// New downloads need both v1 admission fields. Existing files can still
-// be used without permission to download another copy.
-export function hasSetupAdmission(row: Record<string, unknown>): boolean {
+// A stopped download needs a new grant. A failed load can retry offline.
+function installedSetupModel(row: Record<string, unknown>): boolean {
+  return (
+    row.state === "idle" ||
+    row.state === "loading" ||
+    row.state === "loaded" ||
+    (row.state === "failed" &&
+      !isNonRecoverableFailedErrorCode(record(row.error)?.code))
+  );
+}
+
+function hasSetupAdmission(row: Record<string, unknown>): boolean {
   if (row.state === "loaded" || row.state === "loading") return true;
   if (
     row.catalog_status === "retired" ||
@@ -275,9 +285,17 @@ export function hasSetupAdmission(row: Record<string, unknown>): boolean {
   )
     return false;
   return (
-    row.state === "idle" ||
+    installedSetupModel(row) ||
     (SETUP_FITS.has(row.fit as SetupModelFit) &&
       typeof record(row.availability)?.downloadable === "boolean")
+  );
+}
+
+export function canPrepareSetupModel(row: Record<string, unknown>): boolean {
+  return (
+    hasSetupAdmission(row) &&
+    (installedSetupModel(row) ||
+      record(row.availability)?.downloadable === true)
   );
 }
 
@@ -295,12 +313,7 @@ export function rejectsSetupModel(
     return false;
   return library.models.some((raw: unknown) => {
     const row = record(raw);
-    return (
-      row?.id === id &&
-      (!hasSetupAdmission(row) ||
-        (row.state === "absent" &&
-          record(row.availability)?.downloadable === false))
-    );
+    return row?.id === id && !canPrepareSetupModel(row);
   });
 }
 
@@ -500,7 +513,7 @@ export function setupModelsFromDocuments(
     const tooLarge =
       !loaded &&
       (fit === "none" ||
-        (model.state !== "idle" && availability?.downloadable === false));
+        (!installedSetupModel(model) && availability?.downloadable === false));
     const fits = loaded || (!tooLarge && model.fits_now !== false);
     const unavailableCode = !fits
       ? parseSetupModelEnum(reason?.code, SETUP_UNAVAILABLE_CODES)
